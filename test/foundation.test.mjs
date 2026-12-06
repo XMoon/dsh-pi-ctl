@@ -88,3 +88,12 @@ test('missing host is a failure and old wire compatibility is not silently accep
   expect(JSON.parse(old.stdout)).toMatchObject({ code: 'CTL_SDK_PROTOCOL' })
   expect(scene.calls().map(row => row.method)).toEqual(['attach', 'attach', 'close'])
 })
+
+test('status and doctor preserve a disconnected carrier identity instead of claiming readiness', () => {
+  const status = scene.run(['--config', scene.config, '--json', 'host', 'status'], { FIXTURE_TRANSPORT: 'reconnecting' })
+  expect(status.status).toBe(4)
+  expect(JSON.parse(status.stdout)).toMatchObject({ kind: 'ok', value: { transport: 'reconnecting', identity: { hostPid: 123 } } })
+  const doctor = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_TRANSPORT: 'reconnecting' })
+  expect(doctor.status).toBe(4)
+  expect(JSON.parse(doctor.stdout)).toMatchObject({ kind: 'ok', value: { host: { transport: 'reconnecting', identity: { hostPid: 123 } } } })
+})

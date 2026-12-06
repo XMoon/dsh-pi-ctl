@@ -15,6 +15,7 @@ export function exitFor(result: Result): number {
         if (result.value.reason === 'timeout') return 5
         if (result.value.reason === 'input-required') return 6
       }
+      if (typeof result.value === 'object' && result.value !== null && 'transport' in result.value && result.value.transport !== 'connected') return 4
       return 0
     }
     case 'accepted': return 0

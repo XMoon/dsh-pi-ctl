@@ -43,8 +43,55 @@ export function consumer() {
     export async function attachNativeClient(opts) {
       record('attach', [opts.profile, opts.dshAnchor, process.env.DSH_HOME])
       if (process.env.FIXTURE_HOST === 'absent') throw Object.assign(new Error('Host unavailable'), { code: 'NATIVE_CLIENT_HOST_UNAVAILABLE' })
+      const success = (method, args, value) => { record(method, args); return { kind: 'ok', value } }
       return {
-        status() { return { kind: 'ok', value: { transport: 'connected', identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
+        status() { return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
+        async listSessions() { return success('listSessions', [], [{ sessionId: 'one', running: false, agentAvailable: false }]) },
+        async searchSessions(query) {
+          record('searchSessions', [query])
+          if (process.env.FIXTURE_SEARCH === 'disabled') return { kind: 'unavailable', code: 'gateway/internal', message: 'Index disabled' }
+          return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
+        },
+        async readSessionInfo(id) { return success('readSessionInfo', [id], { sessionId: id }) },
+        async readSessionState(id) { return success('readSessionState', [id], { active: false, running: false, queue: null, cursor: 12, pendingInput: [] }) },
+        async readSession(id, { signal, ...opts }) { return success('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true }) },
+        async waitSession(id, { signal, ...opts }) { return success('waitSession', [id, opts, signal instanceof AbortSignal], { reason: process.env.FIXTURE_WAIT ?? 'idle', state: { active: true, running: true, queue: [], cursor: 12 }, output: { records: [], truncated: true } }) },
+        async resolvePrompt(id, requestId, { signal, ...opts }) {
+          record('resolvePrompt', [id, requestId, opts, signal instanceof AbortSignal])
+          return process.env.FIXTURE_RESOLVE === 'unknown'
+            ? { kind: 'unknown', code: 'NATIVE_PROMPT_NOT_OBSERVED', message: 'Not observed', requestId }
+            : { kind: 'accepted', requestId, value: { source: 'inbox-insertion', requestId, messageId: 'msg', target: 'next-turn', seq: 3 } }
+        },
+        async openSession(id) {
+          record('openSession', [id])
+          if (process.env.FIXTURE_OPEN === 'rejected') return { kind: 'rejected', code: 'session/not-found', message: 'Not found' }
+          return { kind: 'ok', value: {
+            async prompt({ content, mode, signal, onRequestId }) {
+              onRequestId('official-request')
+              record('prompt', [content, mode, signal instanceof AbortSignal])
+              if (process.env.FIXTURE_PROMPT === 'throw') throw new Error('Reply lost')
+              if (process.env.FIXTURE_PROMPT === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost', requestId: 'official-request' }
+              return { kind: 'accepted', requestId: 'official-request' }
+            },
+            subscribe(listener) {
+              record('subscribe')
+              if (process.env.FIXTURE_FOLLOW === 'early-failure') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' })
+              else {
+                const snapshot = { sessionId: id, running: true, openState: 'open', removed: false }
+                const entry = { type: 'event', event: { type: 'message', seq: 3, data: {} } }
+                for (const [change, revision, entries] of [
+                  [{ kind: 'baseline' }, 1, []],
+                  [{ kind: 'state' }, 1, []],
+                  [{ kind: 'append', entries: [entry] }, 2, [entry]],
+                  [{ kind: 'settle-assistant', attemptId: 'attempt', entry }, 3, [entry]],
+                ]) listener({ kind: 'ok', value: { sessionId: id, snapshot, window: { change, revision, entries, hasMore: false } } })
+                listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' })
+              }
+              return () => record('unsubscribe')
+            },
+            async close() { record('session.close') },
+          } }
+        },
         async close() { record('close') },
       }
     }

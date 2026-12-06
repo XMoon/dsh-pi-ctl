@@ -12,7 +12,6 @@ export function currentStatus(client: NativeClient): NativeClientStatus {
   if (status.value.identity.protocol !== 'dsh-pi-tui/local/3') {
     throw new CliError('CTL_SDK_PROTOCOL', `Native Client protocol ${status.value.identity.protocol} is not qualified; require dsh-pi-tui/local/3`)
   }
-  if (status.value.transport !== 'connected') throw new CliError('CTL_HOST_DISCONNECTED', 'Host carrier is not connected')
   return status.value
 }
 

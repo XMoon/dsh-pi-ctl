@@ -23,7 +23,8 @@ function manifest(path: string): PackageManifest {
 }
 
 function executable(name: string): string | undefined {
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+  if (process.env.PATH === undefined) return undefined
+  for (const dir of process.env.PATH.split(delimiter)) {
     const candidate = resolve(dir, name)
     try {
       if (statSync(candidate).isFile()) {
