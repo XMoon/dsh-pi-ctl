@@ -19,6 +19,7 @@ let outputFailure: Error | undefined
 let cleanupFailed = false
 let streaming = false
 let resultExit = 0
+let finalResult: Result | undefined
 
 function interrupt(code: number): void {
   interrupted ??= code
@@ -34,11 +35,12 @@ function cleanupFailure(error: unknown): void {
 }
 
 function output(result: Result): void {
+  finalResult = result
+  resultExit = exitFor(result)
   if (!outputFailure) {
     if (streaming) process.stdout.write(JSON.stringify({ type: result.kind === 'ok' ? 'end' : 'error', result }) + '\n')
     else process.stdout.write(formatResult(result, Boolean(program.opts<GlobalOptions>().json)))
   }
-  resultExit = exitFor(result)
 }
 
 type Action = (client: NativeClient, status: NativeClientStatus, discovery: Discovery) => Promise<Result>
@@ -244,6 +246,11 @@ try {
 }
 if (outputFailure) {
   process.stderr.write('Output failed: ' + outputFailure.message + '\n')
-  if (resultExit !== 3) resultExit = 1
+  // A failed local output channel cannot revoke an authoritative receipt.
+  if (finalResult?.kind === 'accepted' || finalResult?.kind === 'unknown') {
+    process.stderr.write(JSON.stringify(finalResult) + '\n')
+  } else if (resultExit === 0) {
+    resultExit = 4
+  }
 }
 process.exitCode = resultExit === 3 ? 3 : interrupted ?? (cleanupFailed && resultExit === 0 ? 4 : resultExit)

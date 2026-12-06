@@ -108,10 +108,13 @@ Neither state nor baseline invents a new durable event. A lost generation
 does not resume old handles; explicitly reconnect for a new baseline.
 Follow does not exit on idle. Exit codes: 0 success/admission, 1 explicit
 business failure, 2 arguments/configuration, 3 unknown, 4 runtime/Host/
-connection/incompatibility/stale, 5 wait timeout, 6 input required,
+connection/incompatibility/stale or local output failure, 5 wait timeout, 6 input required,
 130/143 SIGINT/SIGTERM. A known unknown takes precedence over the signal
 exit; a known write result is preserved when cleanup fails (reported on
-stderr). The CLI never automatically approves, starts, restarts, or cancels
+stderr). If stdout fails, the CLI makes a best-effort report of the actual
+accepted/unknown JSON receipt on stderr, retaining its classification (0/3,
+not 1 because of a broken pipe). Never resend solely because output failed.
+The CLI never automatically approves, starts, restarts, or cancels
 the Host. See [the agent skill](skills/dsh-pi-ctl/SKILL.md).
 
 ## Development

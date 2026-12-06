@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 const parent = resolve('.ctl-test')
 mkdirSync(parent, { recursive: true, mode: 0o700 })
@@ -21,6 +21,9 @@ export function consumer() {
     if (source !== undefined) writeFileSync(join(dir, 'index.mjs'), source)
     return dir
   }
+  function start(args, extra = {}) {
+    return spawn(process.execPath, [resolve('dist/cli.js'), ...args], { env: commandEnv(extra), stdio: ['pipe', 'pipe', 'pipe'] })
+  }
   const dshDir = pkg(runtime, '@deepseek-ai/dsh', { version: '0.2.2-rc.5', bin: { dsh: 'bin.js' } })
   const anchor = join(dshDir, 'package.json')
   writeFileSync(join(dshDir, 'bin.js'), '#!/usr/bin/env node\n', { mode: 0o755 })
@@ -38,12 +41,15 @@ export function consumer() {
   writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dependencies: { '@xmoon76/dsh-pi-tui': '1.0.0' } }))
   const sdkDir = pkg(join(profileDir, 'node_modules'), '@xmoon76/dsh-pi-tui', { exports: { './package.json': './package.json', './native-client': './index.mjs' } }, `
     import { appendFileSync } from 'node:fs'
+    import { once } from 'node:events'
     const record = (method, args = []) => appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, args }) + '\\n')
     export const NATIVE_CLIENT_API_VERSION = 1
     export async function attachNativeClient(opts) {
       record('attach', [opts.profile, opts.dshAnchor, process.env.DSH_HOME])
       if (process.env.FIXTURE_HOST === 'absent') throw Object.assign(new Error('Host unavailable'), { code: 'NATIVE_CLIENT_HOST_UNAVAILABLE' })
       const success = (method, args, value) => { record(method, args); return { kind: 'ok', value } }
+      let releaseOpen
+      let closed = false
       return {
         status() { return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
         async listSessions() { return success('listSessions', [], [{ sessionId: 'one', running: false, agentAvailable: false }]) },
@@ -65,10 +71,28 @@ export function consumer() {
         async openSession(id) {
           record('openSession', [id])
           if (process.env.FIXTURE_OPEN === 'rejected') return { kind: 'rejected', code: 'session/not-found', message: 'Not found' }
+          if (process.env.FIXTURE_OPEN === 'pending') {
+            process.stdin.resume()
+            await new Promise(resolve => { releaseOpen = resolve })
+            process.stdin.pause()
+            record('open.settled')
+            return { kind: 'closed', code: 'NATIVE_CLIENT_CLOSED', message: 'Client closed during open' }
+          }
           return { kind: 'ok', value: {
             async prompt({ content, mode, signal, onRequestId }) {
               onRequestId('official-request')
               record('prompt', [content, mode, signal instanceof AbortSignal])
+              if (process.env.FIXTURE_PROMPT === 'wait-input') {
+                await once(process.stdin, 'data')
+                process.stdin.pause()
+              }
+              if (process.env.FIXTURE_PROMPT === 'wait-abort') {
+                process.stdin.resume()
+                if (!signal.aborted) await once(signal, 'abort')
+                process.stdin.pause()
+                record('prompt.aborted')
+                return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost', requestId: 'official-request' }
+              }
               if (process.env.FIXTURE_PROMPT === 'throw') throw new Error('Reply lost')
               if (process.env.FIXTURE_PROMPT === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost', requestId: 'official-request' }
               return { kind: 'accepted', requestId: 'official-request' }
@@ -92,17 +116,25 @@ export function consumer() {
             async close() { record('session.close') },
           } }
         },
-        async close() { record('close') },
+        async close() {
+          if (closed) return
+          closed = true
+          record('close')
+          releaseOpen?.()
+        },
       }
     }
   `)
   const config = join(root, 'config.toml')
   writeFileSync(config, `profile = "${profile}"\ndsh_home = "${dshHome}"\ndsh_anchor = "${anchor}"\n`)
   const env = { ...process.env, XDG_CONFIG_HOME: join(root, 'xdg'), DSH_HOME: undefined, DSH_PI_CTL_PROFILE: undefined }
-  function run(args, extra = {}, input) {
+  function commandEnv(extra) {
     const merged = { ...env, ...extra }
     for (const key of Object.keys(merged)) if (merged[key] === undefined) delete merged[key]
-    const result = spawnSync(process.execPath, [resolve('dist/cli.js'), ...args], { env: merged, encoding: 'utf8', timeout: 15_000, input })
+    return merged
+  }
+  function run(args, extra = {}, input) {
+    const result = spawnSync(process.execPath, [resolve('dist/cli.js'), ...args], { env: commandEnv(extra), encoding: 'utf8', timeout: 15_000, input })
     if (result.error) throw result.error
     return result
   }
@@ -110,5 +142,5 @@ export function consumer() {
     try { return readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) }
     catch (error) { if (error.code === 'ENOENT') return []; throw error }
   }
-  return { root, profile, profileDir, sdkDir, dshHome, anchor, config, env, trace, run, calls, close: () => rmSync(root, { recursive: true, force: true }) }
+  return { root, profile, profileDir, sdkDir, dshHome, anchor, config, env, trace, run, start, calls, close: () => rmSync(root, { recursive: true, force: true }) }
 }

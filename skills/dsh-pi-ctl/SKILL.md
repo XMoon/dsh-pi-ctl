@@ -36,6 +36,8 @@ dsh-pi-ctl session follow "$SID"
   `accepted` proves admission, not completion. `unknown` (exit 3) can still
   have committed. Resolve the same id; never blindly resend. A missing
   request is not evidence of rejection.
+  If stdout fails, inspect stderr for the actual JSON receipt, distinct
+  from the mint witness. Never resend solely because output failed.
 - Wait reports Session state: idle, input-required (6), timeout (5). It
   cannot establish the completion of a particular prompt. Read actual
   history and correlate authoritative request evidence.
@@ -45,6 +47,6 @@ dsh-pi-ctl session follow "$SID"
   state as state, not new journal events. Stop follow with SIGINT, not Agent
   cancellation. Reattach explicitly after a stale generation.
 - Other exits: 0 success/admission, 1 business failure, 2 usage/config,
-  4 runtime/Host/unavailable/stale, 130/143 local signal. Search unavailable
+  4 runtime/Host/unavailable/stale or local output failure, 130/143 local signal. Search unavailable
   is not an empty result. Do not work around the Host's approval or data
   boundaries.

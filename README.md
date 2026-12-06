@@ -97,9 +97,11 @@ follow 始终输出 NDJSON，每行一个类型化帧：
 
 不把 state 或 baseline 当新 durable event；断开/旧 generation 不续写，显式重新
 连接获得新的 baseline。follow 不在 idle 时自动退出。退出码：0 成功/接受，1
-明确业务失败，2 参数或配置错误，3 unknown，4 Runtime/Host/连接/不兼容/失效，
+明确业务失败，2 参数或配置错误，3 unknown，4 Runtime/Host/连接/不兼容/失效或本地输出失败，
 5 wait timeout，6 input-required，130/143 SIGINT/SIGTERM。已知 unknown 优先于信号
 退出码；已知写入结果不会因本地 cleanup 错误丢失，cleanup 失败另报 stderr。
+若 stdout 失败，CLI 尽可能在 stderr 输出已取得的 accepted/unknown JSON receipt，
+保留其结果分类（0/3，不因断管变成 1）；无 receipt 时也不要仅凭输出错误重发。
 CLI 不会自动批准、启动、重启或取消 Host。Agent skill 见
 [skills/dsh-pi-ctl/SKILL.md](skills/dsh-pi-ctl/SKILL.md)。
 

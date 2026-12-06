@@ -1,4 +1,6 @@
 import { beforeEach, afterEach, expect, test } from 'vitest'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { consumer } from './support/consumer.mjs'
 
 let scene
@@ -7,6 +9,33 @@ afterEach(() => scene.close())
 const run = (args, env, input) => scene.run(['--config', scene.config, '--json', 'session', ...args], env, input)
 const body = result => JSON.parse(result.stdout)
 const methods = () => scene.calls().map(row => row.method)
+
+// Synchronize with the actual SDK call boundary in the child, not elapsed time.
+async function interruptSend(env, ready, interrupt) {
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'send', 'one', 'message'], env)
+  const exited = once(child, 'close')
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!methods().includes(ready)) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) {
+        throw new Error('Child did not reach ' + ready + ': ' + stdout + stderr)
+      }
+      await delay(10)
+    }
+    interrupt(child)
+    const [code, signal] = await Promise.race([
+      exited,
+      delay(3000, undefined, { ref: false }).then(() => { throw new Error('Child did not settle: ' + stderr) }),
+    ])
+    return { code, signal, stdout, stderr }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}
 
 test('passive reads route to the exact root methods without opening a Session', () => {
   for (const [args, value] of [
@@ -23,6 +52,36 @@ test('passive reads route to the exact root methods without opening a Session', 
   expect(methods()).toEqual(['attach', 'listSessions', 'close', 'attach', 'searchSessions', 'close', 'attach', 'readSessionInfo', 'close', 'attach', 'readSessionState', 'close', 'attach', 'readSession', 'close'])
   expect(scene.calls().find(row => row.method === 'readSession').args).toEqual(['one', { beforeSeq: 12, throughSeq: -1, maxMessages: 5, turnWindow: { minMessages: 2, minTurns: 1 } }, true])
 })
+
+test('a closed stdout pipe preserves the accepted receipt and never repeats the submission', async () => {
+  const result = await interruptSend({ FIXTURE_PROMPT: 'wait-input' }, 'prompt', child => {
+    child.stdout.destroy()
+    child.stdin.end('release')
+  })
+  expect(result.code, result.stderr).toBe(0)
+  expect(result.signal).toBeNull()
+  expect(result.stderr).toContain('EPIPE')
+  expect(result.stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse))
+    .toContainEqual({ kind: 'accepted', requestId: 'official-request' })
+  expect(methods()).toEqual(['attach', 'openSession', 'prompt', 'session.close', 'close'])
+}, 8000)
+
+test('SIGINT during a pending open closes the Client and settles without submitting a prompt', async () => {
+  const result = await interruptSend({ FIXTURE_OPEN: 'pending' }, 'openSession', child => child.kill('SIGINT'))
+  expect(result.code, result.stdout + result.stderr).toBe(130)
+  expect(result.signal).toBeNull()
+  expect(body(result)).toMatchObject({ kind: 'closed' })
+  expect(methods()).toEqual(['attach', 'openSession', 'close', 'open.settled'])
+}, 8000)
+
+test('SIGINT after mint preserves the SDK unknown receipt and takes precedence over signal exit', async () => {
+  const result = await interruptSend({ FIXTURE_PROMPT: 'wait-abort' }, 'prompt', child => child.kill('SIGINT'))
+  expect(result.code, result.stdout + result.stderr).toBe(3)
+  expect(result.signal).toBeNull()
+  expect(body(result)).toMatchObject({ kind: 'unknown', requestId: 'official-request' })
+  expect(result.stderr).toContain('official-request')
+  expect(methods()).toEqual(['attach', 'openSession', 'prompt', 'prompt.aborted', 'session.close', 'close'])
+}, 8000)
 
 test('disabled search is not a successful empty roster', () => {
   const result = run(['search', 'marker'], { FIXTURE_SEARCH: 'disabled' })
