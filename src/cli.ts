@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { Command, CommanderError, Option } from 'commander'
 import { readFileSync } from 'node:fs'
+import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
 import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions } from '@xmoon76/dsh-pi-tui/native-client'
 import { loadConfig, type GlobalOptions } from './config.js'
 import { discover, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
-import { errorExit, errorResult, exitFor, formatResult, type Result } from './output.js'
+import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
 import { inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
 
@@ -24,6 +25,10 @@ let finalResult: Result | undefined
 function interrupt(code: number): void {
   interrupted ??= code
   controller.abort()
+}
+function hostPath(value: string): string {
+  if (!posix.isAbsolute(value) || value.includes('\0')) throw inputError('Expected an absolute Host POSIX path')
+  return value
 }
 const onInterrupt = () => interrupt(130)
 const onTerminate = () => interrupt(143)
@@ -97,22 +102,29 @@ function readOptions<T extends object>(options: T): T & { signal: AbortSignal } 
   return { ...options, signal }
 }
 
-async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
-  requireMethod(client, 'openSession')
-  if (signal.aborted) return { kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before opening the Session.' }
-  // openSession has no caller signal. Closing our root on interruption releases
-  // an in-flight open; no Host work is cancelled. Join its normal settlement.
+// For SDK operations without a caller signal, interruption closes our root
+// and joins the SDK's settlement. It is not a business cancellation.
+async function untilInterrupted<T>(client: NativeClient, action: () => Promise<T>): Promise<T> {
   let closing: Promise<void> | undefined
-  const abortOpen = () => { closing = client.close().catch(cleanupFailure) }
-  signal.addEventListener('abort', abortOpen, { once: true })
-  let opened
-  try { opened = await client.openSession(id) }
+  const abort = () => { closing = client.close().catch(cleanupFailure) }
+  signal.addEventListener('abort', abort, { once: true })
+  try { return await action() }
   finally {
-    signal.removeEventListener('abort', abortOpen)
+    signal.removeEventListener('abort', abort)
     await closing
   }
+}
+const notDispatched = (): Result => ({ kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.' })
+async function invoke(client: NativeClient, action: () => Promise<Result>): Promise<Result> {
+  if (signal.aborted) return notDispatched()
+  return untilInterrupted(client, action)
+}
+async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
+  requireMethod(client, 'openSession')
+  if (signal.aborted) return notDispatched()
+  const opened = await untilInterrupted(client, () => client.openSession(id))
   if (opened.kind !== 'ok') return opened
-  return await withSession(opened.value, action, cleanupFailure)
+  return await withSession(opened.value, handle => signal.aborted ? Promise.resolve(notDispatched()) : action(handle), cleanupFailure)
 }
 
 const session = program.command('session').description('Read, send to, or observe an existing Session')
@@ -127,6 +139,64 @@ session.command('search <query>').description('Search message content through th
     await runCommand(async client => {
       requireMethod(client, 'searchSessions')
       return client.searchSessions(query, { signal })
+    })
+  })
+
+session.command('create').description('Create a Session in an explicit Host location or the Host default')
+  .addOption(new Option('--workspace <id>', 'Official Workspace id').conflicts('cwd'))
+  .addOption(new Option('--cwd <path>', 'Absolute Host POSIX path').conflicts('workspace'))
+  .option('--preset <id>', 'Agent preset')
+  .option('--id <id>', 'Explicit requested Session id')
+  .action(async (opts: { workspace?: string; cwd?: string; preset?: string; id?: string }) => {
+    const input = {
+      workspaceId: opts.workspace === undefined ? undefined : nonempty(opts.workspace, 'Workspace id'),
+      cwd: opts.cwd === undefined ? undefined : hostPath(opts.cwd),
+      agentPreset: opts.preset === undefined ? undefined : nonempty(opts.preset, 'preset id'),
+      sessionId: opts.id === undefined ? undefined : nonempty(opts.id, 'Session id'),
+    }
+    await runCommand(client => {
+      requireMethod(client, 'createSession')
+      return invoke(client, () => client.createSession(input))
+    })
+  })
+session.command('rename <id> <title>').description('Rename a Session')
+  .action(async (id: string, title: string) => {
+    nonempty(id, 'Session id'); nonempty(title, 'title')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'rename')
+      return invoke(client, () => handle.rename(title))
+    }))
+  })
+for (const [name, archived] of [['archive', true], ['unarchive', false]] as const) {
+  session.command(name + ' <id>').description(archived ? 'Archive a Session without stopping or deleting it' : 'Remove a Session from the archive set')
+    .action(async (id: string) => {
+      nonempty(id, 'Session id')
+      await runCommand(client => {
+        requireMethod(client, 'setSessionArchived')
+        return invoke(client, () => client.setSessionArchived(id, archived))
+      })
+    })
+}
+session.command('cancel <id>').description('Request Agent cancellation (admission only)')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'cancel')
+      return invoke(client, () => handle.cancel())
+    }))
+  })
+const workspace = program.command('workspace').description('Manage official Host Workspaces')
+workspace.command('list').description('Read Workspaces, membership and global archive/pin sets')
+  .action(async () => runCommand(client => {
+    requireMethod(client, 'listWorkspaces')
+    return invoke(client, () => client.listWorkspaces())
+  }))
+workspace.command('create <path>').description('Create a Workspace at an absolute Host path')
+  .action(async (path: string) => {
+    hostPath(path)
+    await runCommand(client => {
+      requireMethod(client, 'createWorkspace')
+      return invoke(client, () => client.createWorkspace(path))
     })
   })
 session.command('info <id>').description('Read passive Session metadata')
@@ -247,7 +317,7 @@ try {
 if (outputFailure) {
   process.stderr.write('Output failed: ' + outputFailure.message + '\n')
   // A failed local output channel cannot revoke an authoritative receipt.
-  if (finalResult?.kind === 'accepted' || finalResult?.kind === 'unknown') {
+  if (isWriteReceipt(finalResult)) {
     process.stderr.write(JSON.stringify(finalResult) + '\n')
   } else if (resultExit === 0) {
     resultExit = 4

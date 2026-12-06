@@ -80,6 +80,18 @@ dsh-pi-ctl session follow "$SID"
 释放引用和 Ctrl-C 不会取消 Agent。CLI 不自动回答审批或问题，不自动重发写入，
 也没有 `send --wait`：Session idle 不等于某个请求执行完成。
 
+## Session 与 Workspace 管理
+
+`session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID]`
+创建会话；不指定位置则由 Host 决定。Host 路径原样传递，不解析为本机路径。
+`workspace list` 返回官方 Workspace roster、成员关系及全局 archive/pin 集合；
+`workspace create /host/path` 创建 Workspace。
+
+`session rename ID TITLE`、`session archive ID`、`session unarchive ID`、
+`session cancel ID` 分别使用官方管理入口。archive 不删除会话、不停止活动；
+cancel 的 accepted 只表示请求获准。create 的 published-with-error 保留实际
+已发布会话 ID，退出 3，不能把它当作未创建。committed 返回实际提交事实。
+
 ## Agent 与脚本合同
 
 `--json` 输出一个 JSON 结果，保留 SDK 的 `kind/code/message/requestId/value`；
@@ -100,8 +112,8 @@ follow 始终输出 NDJSON，每行一个类型化帧：
 明确业务失败，2 参数或配置错误，3 unknown，4 Runtime/Host/连接/不兼容/失效或本地输出失败，
 5 wait timeout，6 input-required，130/143 SIGINT/SIGTERM。已知 unknown 优先于信号
 退出码；已知写入结果不会因本地 cleanup 错误丢失，cleanup 失败另报 stderr。
-若 stdout 失败，CLI 尽可能在 stderr 输出已取得的 accepted/unknown JSON receipt，
-保留其结果分类（0/3，不因断管变成 1）；无 receipt 时也不要仅凭输出错误重发。
+若 stdout 失败，CLI 尽可能在 stderr 输出已取得的 write JSON receipt，
+保留其结果分类（不因断管变成 1）；无 receipt 时也不要仅凭输出错误重发。
 CLI 不会自动批准、启动、重启或取消 Host。Agent skill 见
 [skills/dsh-pi-ctl/SKILL.md](skills/dsh-pi-ctl/SKILL.md)。
 

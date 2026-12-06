@@ -6,6 +6,14 @@ export type Result = {
   readonly message?: string
   readonly value?: unknown
   readonly requestId?: string
+  readonly result?: { readonly kind: string }
+}
+
+export function isWriteReceipt(result: Result | undefined): boolean {
+  return result !== undefined && [
+    'accepted', 'committed', 'confirmed', 'completed', 'published-with-error',
+    'accepted-unverified', 'unknown',
+  ].includes(result.kind)
 }
 
 export function exitFor(result: Result): number {
@@ -18,8 +26,9 @@ export function exitFor(result: Result): number {
       if (typeof result.value === 'object' && result.value !== null && 'transport' in result.value && result.value.transport !== 'connected') return 4
       return 0
     }
-    case 'accepted': return 0
-    case 'unknown': case 'accepted-unverified': return 3
+    case 'accepted': case 'committed': case 'confirmed': return 0
+    case 'completed': return result.result?.kind === 'success' ? 0 : 1
+    case 'unknown': case 'accepted-unverified': case 'published-with-error': return 3
     case 'rejected': case 'not-dispatched': return 1
     case 'unavailable': case 'unsupported': case 'stale': case 'closed': return 4
     default: return 1

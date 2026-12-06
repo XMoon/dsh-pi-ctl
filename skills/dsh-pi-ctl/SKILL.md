@@ -50,3 +50,14 @@ dsh-pi-ctl session follow "$SID"
   4 runtime/Host/unavailable/stale or local output failure, 130/143 local signal. Search unavailable
   is not an empty result. Do not work around the Host's approval or data
   boundaries.
+
+## Session and Workspace management
+
+`workspace list` includes membership and global archive/pin sets.
+`workspace create /absolute/host/path`; `session create --workspace ID` or
+`session create --cwd /absolute/host/path` (optional `--preset ID`, `--id ID`).
+Use `session rename ID TITLE`, `session archive ID`, `session unarchive ID`
+or `session cancel ID` only for the requested mutation. Archive does not
+delete or stop; cancel is admission only. A published-with-error create
+(exit 3) already has a published Session id: retain it and inspect the roster,
+never blindly create another. Committed results are acknowledged facts.

@@ -59,6 +59,24 @@ export function consumer() {
           return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
         },
         async readSessionInfo(id) { return success('readSessionInfo', [id], { sessionId: id }) },
+        async listWorkspaces() {
+          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: 'Project', sessionIds: ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
+        },
+        async createWorkspace(path) {
+          record('createWorkspace', [path])
+          return { kind: 'committed', value: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: true } }
+        },
+        async createSession(input) {
+          record('createSession', [input])
+          if (process.env.FIXTURE_CREATE === 'partial') return { kind: 'published-with-error', sessionId: 'published', requestedSessionId: 'requested', code: 'session/workspace-attach-failed', message: 'Attachment failed' }
+          if (process.env.FIXTURE_CREATE === 'unknown') return { kind: 'unknown', requestedSessionId: 'requested', code: 'gateway/internal', message: 'Reply lost' }
+          return { kind: 'committed', value: { sessionId: 'created' } }
+        },
+        async setSessionArchived(id, archived) {
+          record('setSessionArchived', [id, archived])
+          if (process.env.FIXTURE_ARCHIVE === 'active') return { kind: 'rejected', code: 'workspace/session-active', message: 'Active Session' }
+          return { kind: 'committed', value: { archivedSessionIds: archived ? [id] : [] } }
+        },
         async readSessionState(id) { return success('readSessionState', [id], { active: false, running: false, queue: null, cursor: 12, pendingInput: [] }) },
         async readSession(id, { signal, ...opts }) { return success('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true }) },
         async waitSession(id, { signal, ...opts }) { return success('waitSession', [id, opts, signal instanceof AbortSignal], { reason: process.env.FIXTURE_WAIT ?? 'idle', state: { active: true, running: true, queue: [], cursor: 12 }, output: { records: [], truncated: true } }) },
@@ -79,6 +97,18 @@ export function consumer() {
             return { kind: 'closed', code: 'NATIVE_CLIENT_CLOSED', message: 'Client closed during open' }
           }
           return { kind: 'ok', value: {
+            async rename(title) {
+              record('rename', [title])
+              if (process.env.FIXTURE_RENAME === 'wait-input') {
+                await once(process.stdin, 'data')
+                process.stdin.pause()
+              }
+              return { kind: 'committed', value: { title, seq: 4 } }
+            },
+            async cancel() {
+              record('cancel')
+              return { kind: 'accepted', value: undefined }
+            },
             async prompt({ content, mode, signal, onRequestId }) {
               onRequestId('official-request')
               record('prompt', [content, mode, signal instanceof AbortSignal])

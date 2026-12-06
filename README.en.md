@@ -86,6 +86,21 @@ the Agent. The CLI never answers approvals/questions or retries writes.
 There is no `send --wait`: Session idle does not prove a specific prompt
 completed.
 
+## Session and Workspace management
+
+`session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID]`
+creates a Session; without a location, the Host chooses its default. Host
+paths are passed verbatim, not resolved against the CLI filesystem.
+`workspace list` returns the official registry, membership and global
+archive/pin sets; `workspace create /host/path` creates a Workspace.
+
+`session rename ID TITLE`, `session archive ID`, `session unarchive ID`
+and `session cancel ID` use the official management routes. Archive neither
+deletes a Session nor stops activity; cancel's accepted result is admission
+only. Create's published-with-error preserves the real published Session id
+and exits 3; do not treat it as a failed creation. Committed means the actual
+acknowledged mutation.
+
 ## Agent and scripting contract
 
 `--json` emits one JSON result, retaining SDK
@@ -112,7 +127,7 @@ connection/incompatibility/stale or local output failure, 5 wait timeout, 6 inpu
 130/143 SIGINT/SIGTERM. A known unknown takes precedence over the signal
 exit; a known write result is preserved when cleanup fails (reported on
 stderr). If stdout fails, the CLI makes a best-effort report of the actual
-accepted/unknown JSON receipt on stderr, retaining its classification (0/3,
+write JSON receipt on stderr, retaining its classification (original exit classification,
 not 1 because of a broken pipe). Never resend solely because output failed.
 The CLI never automatically approves, starts, restarts, or cancels
 the Host. See [the agent skill](skills/dsh-pi-ctl/SKILL.md).
