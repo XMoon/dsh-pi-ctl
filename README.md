@@ -108,6 +108,19 @@ UTF-8 offset、next、lossy/gapBefore；不会自动续订。status 是官方终
 完整 descendants snapshot；后者持续 NDJSON，直到中断或终态错误。
 不提供任意子 Agent 控制。停止观察不影响 Host 工作。
 
+## Runtime 配置
+
+`model list`、`preset list`、`permission list` 各自读取独立官方 catalog。
+`model get ID`、`preset get ID`、`permission get ID`、`plan get ID`
+仅返回对应的真实 Session 配置 projection；缺失值不填默认值。
+
+`model set ID PROVIDER MODEL [--reasoning-effort ID]`、`preset set ID PRESET`、
+`permission set ID PRESET`、`plan set ID on|off` 使用各自官方写入入口。
+model 选择有 Host 固有的 best-effort 默认模型保存副作用，提交不保证该保存成功。
+Plan 的 pending 可能表示已接受但尚未应用；保留实际 active/pending。
+`session policy ID` 独立读取 live-only approval/sandbox policy，
+冷会话不可用；未安装的 policy service 不推测默认值。无 policy 写入入口。
+
 ## Agent 与脚本合同
 
 `--json` 输出一个 JSON 结果，保留 SDK 的 `kind/code/message/requestId/value`；

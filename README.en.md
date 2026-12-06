@@ -121,6 +121,22 @@ whole descendant snapshots; follow emits NDJSON until interruption or
 terminal failure. No arbitrary child control. Closing observations does not
 stop Host work.
 
+## Runtime configuration
+
+`model list`, `preset list` and `permission list` each read their independent
+official catalog. `model get ID`, `preset get ID`, `permission get ID` and
+`plan get ID` return only the corresponding actual Session projections;
+absent fields do not become defaults.
+
+`model set ID PROVIDER MODEL [--reasoning-effort ID]`, `preset set ID PRESET`,
+`permission set ID PRESET`, and `plan set ID on|off` use their official
+mutation routes. Model selection intrinsically attempts to save the Host's
+default model; a commit does not confirm that save. A pending Plan result can
+mean accepted but not applied; preserve actual active/pending fields.
+`session policy ID` independently reads live-only approval/sandbox policy;
+cold Sessions are unavailable, and missing services do not imply defaults.
+There is no policy writer.
+
 ## Agent and scripting contract
 
 `--json` emits one JSON result, retaining SDK

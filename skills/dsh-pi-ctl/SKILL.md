@@ -72,3 +72,14 @@ JOB --from BYTE` stops at the opening output high-water target (whole frames).
 Preserve next/lossy/gapBefore. Stop requests (`job stop ID JOB`) are not
 termination. `subagent list ID` and `subagent follow ID` observe whole
 descendant snapshots through the parent. No arbitrary child control.
+
+## Runtime configuration
+
+Model/preset/permission catalogs (`list`) are independent. Use their
+`get ID` and `plan get ID` for actual Session projections, not creation
+metadata or guessed defaults. Explicit writes: `model set ID PROVIDER MODEL
+[--reasoning-effort ID]`, `preset set ID PRESET`, `permission set ID PRESET`,
+`plan set ID on|off`. Model selection also attempts to save the Host default;
+Plan pending is not applied. `session policy ID` reads independent live-only
+approval/sandbox policy, not a writer. Never convert unknown into a rollback
+or replay.

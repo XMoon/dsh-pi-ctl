@@ -59,6 +59,21 @@ export function consumer() {
           return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
         },
         async readSessionInfo(id) { return success('readSessionInfo', [id], { sessionId: id }) },
+        async modelCatalog() { return success('modelCatalog', [], { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] }) },
+        async listPresets() { return success('listPresets', [], { presets: [{ id: 'standard' }] }) },
+        async permissionCatalog() { return success('permissionCatalog', [], { options: [{ value: 'ask', name: 'Ask' }], defaultOptions: [], defaultPreset: 'ask' }) },
+        async readConfiguration(id, { signal }) {
+          return success('readConfiguration', [id, signal instanceof AbortSignal], process.env.FIXTURE_CONFIG === 'missing' ? {} : {
+            modelSelection: { lastUsed: { provider: 'p', model: 'old' }, next: { provider: 'p', model: 'next' } },
+            currentModel: { provider: 'p', model: 'old' },
+            agentPreset: null, permissions: { currentValue: 'ask' }, plan: { active: false, pending: true },
+          })
+        },
+        async readSessionPolicy(id, { signal }) {
+          record('readSessionPolicy', [id, signal instanceof AbortSignal])
+          if (process.env.FIXTURE_POLICY === 'cold') return { kind: 'unavailable', code: 'NATIVE_POLICY_UNAVAILABLE', message: 'No live policy' }
+          return { kind: 'ok', value: { kind: 'ready', sessionId: id, approval: { state: 'ready', effective: 'ask' }, sandbox: { state: 'unavailable', reason: 'service-not-installed' } } }
+        },
         async listWorkspaces() {
           return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: 'Project', sessionIds: ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
         },
@@ -125,6 +140,15 @@ export function consumer() {
               }
               return { kind: 'committed', value: { title, seq: 4 } }
             },
+            async selectModel(input) { record('selectModel', [input]); return { kind: 'committed', value: input } },
+            async selectPreset(id) { record('selectPreset', [id]); return { kind: 'committed', value: id } },
+            async selectPermissionPreset(id) {
+              record('selectPermissionPreset', [id])
+              return process.env.FIXTURE_PERMISSION === 'unknown'
+                ? { kind: 'unknown', commandId: 'official-command', code: 'NATIVE_CONFIG_READBACK_FAILED', message: 'Readback failed' }
+                : { kind: 'committed', value: { currentValue: id } }
+            },
+            async selectPlanMode(active) { record('selectPlanMode', [active]); return { kind: 'committed', value: { active: !active, pending: true } } },
             async updateQueue(item, action) {
               record('updateQueue', [item, action])
               return process.env.FIXTURE_QUEUE === 'unknown'

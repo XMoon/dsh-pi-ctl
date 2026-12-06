@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration } from '@xmoon76/dsh-pi-tui/native-client'
 import { loadConfig, type GlobalOptions } from './config.js'
 import { discover, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
@@ -27,6 +27,72 @@ function interrupt(code: number): void {
   interrupted ??= code
   controller.abort()
 }
+
+const model = program.command('model').description('Inspect or select the official Session model')
+const preset = program.command('preset').description('Inspect or select the official Agent preset')
+const permission = program.command('permission').description('Inspect or select the official permission preset')
+const plan = program.command('plan').description('Inspect or select official Plan mode')
+for (const [resource, method] of [[model, 'modelCatalog'], [preset, 'listPresets'], [permission, 'permissionCatalog']] as const) {
+  resource.command('list').description('Read this independent official catalog')
+    .action(async () => runCommand(client => {
+      requireMethod(client, method)
+      return invoke(client, () => client[method]())
+    }))
+}
+for (const [resource, keys] of [
+  [model, ['modelSelection', 'currentModel']],
+  [preset, ['agentPreset']],
+  [permission, ['permissions']],
+  [plan, ['plan']],
+] as const satisfies readonly (readonly [Command, readonly (keyof NativeSessionConfiguration)[]])[]) {
+  resource.command('get <id>').description('Read this exact passive configuration projection')
+    .action(async (id: string) => {
+      nonempty(id, 'Session id')
+      await runCommand(async client => {
+        requireMethod(client, 'readConfiguration')
+        const result = await client.readConfiguration(id, { signal })
+        if (result.kind !== 'ok') return result
+        const fields = keys.filter(key => result.value[key] !== undefined)
+        if (fields.length === 0) return { kind: 'unavailable', code: 'CTL_CONFIGURATION_UNAVAILABLE', message: 'The requested official configuration projection is absent.' }
+        return { kind: 'ok', value: Object.fromEntries(fields.map(key => [key, result.value[key]])) }
+      })
+    })
+}
+model.command('set <id> <provider> <model>').description('Select the Session model (the Host may also save its default)')
+  .option('--reasoning-effort <id>', 'Official reasoning effort id')
+  .action(async (id: string, provider: string, modelId: string, opts: { reasoningEffort?: string }) => {
+    nonempty(id, 'Session id'); nonempty(provider, 'provider'); nonempty(modelId, 'model')
+    if (opts.reasoningEffort !== undefined) nonempty(opts.reasoningEffort, 'reasoning effort')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectModel')
+      return invoke(client, () => handle.selectModel({ provider, model: modelId, reasoningEffort: opts.reasoningEffort }))
+    }))
+  })
+preset.command('set <id> <preset>').description('Select an official Agent preset')
+  .action(async (id: string, presetId: string) => {
+    nonempty(id, 'Session id'); nonempty(presetId, 'preset id')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectPreset')
+      return invoke(client, () => handle.selectPreset(presetId))
+    }))
+  })
+permission.command('set <id> <preset>').description('Select an official permission preset')
+  .action(async (id: string, presetId: string) => {
+    nonempty(id, 'Session id'); nonempty(presetId, 'permission preset id')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectPermissionPreset')
+      return invoke(client, () => handle.selectPermissionPreset(presetId))
+    }))
+  })
+plan.command('set <id> <mode>').description('Request official Plan mode (on or off; may be queued)')
+  .action(async (id: string, mode: string) => {
+    nonempty(id, 'Session id')
+    if (mode !== 'on' && mode !== 'off') throw inputError('Plan mode must be on or off')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectPlanMode')
+      return invoke(client, () => handle.selectPlanMode(mode === 'on'))
+    }))
+  })
 function emitFrame(frame: object): void {
   if (!outputFailure) process.stdout.write(JSON.stringify(frame) + '\n')
 }
@@ -132,6 +198,14 @@ async function owned(client: NativeClient, id: string, action: (session: NativeS
 }
 
 const session = program.command('session').description('Read, send to, or observe an existing Session')
+session.command('policy <id>').description('Read the independent live-only Session policy (no policy mutation)')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand(async client => {
+      requireMethod(client, 'readSessionPolicy')
+      return client.readSessionPolicy(id, { signal })
+    })
+  })
 session.command('list').description('List Sessions in Host order')
   .action(async () => runCommand(async client => {
     requireMethod(client, 'listSessions')
