@@ -1,4 +1,6 @@
 import { beforeEach, afterEach, expect, test } from 'vitest'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { consumer } from './support/consumer.mjs'
 
 let scene
@@ -65,6 +67,38 @@ test('Job follow reports real failure without replay; Job stop is one admission,
   expect(body(stopped)).toEqual({ kind: 'accepted', value: { outcome: 'requested' } })
   expect(operations()).toEqual([{ method: 'followJob', args: ['one', 'job', null, true] }, { method: 'job.return', args: [] }, { method: 'stopJob', args: ['one', 'job'] }])
 })
+
+test('SIGINT while Job follow awaits output aborts and releases observation without stopping the Job', async () => {
+  const child = scene.start(['--config', scene.config, '--json', 'job', 'follow', 'one', 'job'], { FIXTURE_JOB_FOLLOW: 'wait-abort' })
+  const exited = once(child, 'close')
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!scene.calls().some(row => row.method === 'job.waiting')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) {
+        throw Error('Job follow did not reach pending output: ' + stdout + stderr)
+      }
+      await delay(10)
+    }
+    expect(child.exitCode).toBeNull()
+    expect(child.signalCode).toBeNull()
+    expect(child.kill('SIGINT')).toBe(true)
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('Job follow did not settle after SIGINT') })])
+    expect(code, stdout + stderr).toBe(130)
+    expect(signal).toBeNull()
+    const emitted = frames({ stdout })
+    expect(emitted.map(row => row.type)).toEqual(['opened', 'output', 'error'])
+    expect(emitted[0]).toMatchObject({ job: { id: 'job', status: 'running' } })
+    expect(emitted.at(-1)).toMatchObject({ result: { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED' } })
+    expect(scene.calls().map(row => row.method)).toEqual(['attach', 'followJob', 'job.waiting', 'job.aborted', 'job.return', 'close'])
+    expect(operations()).toContainEqual({ method: 'job.aborted', args: [true] })
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
 
 test('subagent list and follow retain whole official descendant snapshots and release only their owned observation', () => {
   const list = run(['subagent', 'list', 'one'])

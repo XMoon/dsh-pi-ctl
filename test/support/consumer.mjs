@@ -125,6 +125,19 @@ export function consumer() {
           try {
             yield { kind: 'ok', value: { type: 'opened', job, from: from ?? 0 } }
             yield { kind: 'ok', value: { type: 'output', chunks: [{ at: 4, text: 'test', gapBefore: true }], next: 8, lossy: true } }
+            if (process.env.FIXTURE_JOB_FOLLOW === 'wait-abort') {
+              process.stdin.resume()
+              try {
+                const aborted = signal.aborted ? Promise.resolve() : once(signal, 'abort')
+                record('job.waiting')
+                await aborted
+                record('job.aborted', [signal.aborted])
+              } finally {
+                process.stdin.pause()
+              }
+              yield { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED', message: 'The read was cancelled by the caller.' }
+              return
+            }
             if (process.env.FIXTURE_JOB_FOLLOW === 'stale') yield { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost stream' }
             else yield { kind: 'ok', value: { type: 'status', job: { ...job, status: 'completed', finishedAt: 2 } } }
           } finally { record('job.return') }
