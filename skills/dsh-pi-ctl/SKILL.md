@@ -61,3 +61,14 @@ or `session cancel ID` only for the requested mutation. Archive does not
 delete or stop; cancel is admission only. A published-with-error create
 (exit 3) already has a published Session id: retain it and inspect the roster,
 never blindly create another. Committed results are acknowledged facts.
+
+## Work management
+
+Use `queue list ID` for passive queue state, then edit/remove/steer by actual
+queue item id, not rpcId. Recheck state after admission.
+`job list ID` includes Session-owned and unowned jobs only.
+`job follow ID JOB --from BYTE` streams authoritative frames; `job logs ID
+JOB --from BYTE` stops at the opening output high-water target (whole frames).
+Preserve next/lossy/gapBefore. Stop requests (`job stop ID JOB`) are not
+termination. `subagent list ID` and `subagent follow ID` observe whole
+descendant snapshots through the parent. No arbitrary child control.

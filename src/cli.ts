@@ -11,6 +11,7 @@ import { withClient, withSession, requireMethod } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
 import { inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
+import { observeJob, observeSnapshots } from './observations.js'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string
 const program = new Command()
@@ -25,6 +26,9 @@ let finalResult: Result | undefined
 function interrupt(code: number): void {
   interrupted ??= code
   controller.abort()
+}
+function emitFrame(frame: object): void {
+  if (!outputFailure) process.stdout.write(JSON.stringify(frame) + '\n')
 }
 function hostPath(value: string): string {
   if (!posix.isAbsolute(value) || value.includes('\0')) throw inputError('Expected an absolute Host POSIX path')
@@ -141,6 +145,75 @@ session.command('search <query>').description('Search message content through th
       return client.searchSessions(query, { signal })
     })
   })
+
+const queue = program.command('queue').description('Read or change the official Session inbox')
+queue.command('list <id>').description('Read passive queue state (null means no live Agent)')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand(async client => {
+      requireMethod(client, 'readSessionState')
+      return client.readSessionState(id, { signal })
+    })
+  })
+queue.command('edit <id> <item> <text>').description('Edit an inbox item with text')
+  .action(async (id: string, item: string, text: string) => {
+    nonempty(id, 'Session id'); nonempty(item, 'queue item id'); nonempty(text, 'text')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'updateQueue')
+      return invoke(client, () => handle.updateQueue(item, { kind: 'edit', content: [{ type: 'text', text }] }))
+    }))
+  })
+for (const kind of ['remove', 'steer'] as const) {
+  queue.command(kind + ' <id> <item>').description(kind === 'remove' ? 'Remove an inbox item' : 'Move an inbox item to steering')
+    .action(async (id: string, item: string) => {
+      nonempty(id, 'Session id'); nonempty(item, 'queue item id')
+      await runCommand(client => owned(client, id, handle => {
+        requireMethod(handle, 'updateQueue')
+        return invoke(client, () => handle.updateQueue(item, { kind }))
+      }))
+    })
+}
+const job = program.command('job').description('Observe Session-owned and unowned Jobs')
+job.command('list <id>').description('Read one official whole-set Job roster')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand(client => {
+      requireMethod(client, 'observeJobs')
+      return observeSnapshots(listener => client.observeJobs(id, listener), signal)
+    })
+  })
+for (const name of ['follow', 'logs'] as const) {
+  job.command(name + ' <id> <job-id>').description(name === 'follow' ? 'Follow official Job output until terminal status' : 'Read retained Job output through the opening high-water offset')
+    .option('--from <byte>', 'Absolute UTF-8 byte offset', integer(0))
+    .action(async (id: string, jobId: string, opts: { from?: number }) => {
+      streaming = true
+      nonempty(id, 'Session id'); nonempty(jobId, 'Job id')
+      await runCommand(client => {
+        requireMethod(client, 'followJob')
+        return observeJob(client, id, jobId, opts.from, name === 'logs', signal, emitFrame)
+      })
+    })
+}
+job.command('stop <id> <job-id>').description('Request human Job kill (admission only)')
+  .action(async (id: string, jobId: string) => {
+    nonempty(id, 'Session id'); nonempty(jobId, 'Job id')
+    await runCommand(client => {
+      requireMethod(client, 'stopJob')
+      return invoke(client, () => client.stopJob(id, jobId))
+    })
+  })
+const subagent = program.command('subagent').description('Observe descendants of an owned Session')
+for (const name of ['list', 'follow'] as const) {
+  subagent.command(name + ' <id>').description(name === 'list' ? 'Read one descendant snapshot' : 'Observe descendant snapshots as NDJSON')
+    .action(async (id: string) => {
+      streaming = name === 'follow'
+      nonempty(id, 'Session id')
+      await runCommand(client => owned(client, id, handle => {
+        requireMethod(handle, 'observeSubagents')
+        return observeSnapshots(listener => handle.observeSubagents(listener), signal, streaming ? emitFrame : undefined)
+      }))
+    })
+}
 
 session.command('create').description('Create a Session in an explicit Host location or the Host default')
   .addOption(new Option('--workspace <id>', 'Official Workspace id').conflicts('cwd'))
@@ -286,9 +359,7 @@ session.command('follow <id>').description('Observe live Session changes as NDJS
   .action(async (id: string) => {
     streaming = true
     nonempty(id, 'Session id')
-    await runCommand(async client => owned(client, id, handle => followSession(handle, signal, frame => {
-      if (!outputFailure) process.stdout.write(JSON.stringify(frame) + '\n')
-    })))
+    await runCommand(async client => owned(client, id, handle => followSession(handle, signal, emitFrame)))
   })
 
 process.on('SIGINT', onInterrupt)

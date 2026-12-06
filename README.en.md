@@ -101,6 +101,26 @@ only. Create's published-with-error preserves the real published Session id
 and exits 3; do not treat it as a failed creation. Committed means the actual
 acknowledged mutation.
 
+## Work management
+
+`queue list ID` returns official Session state (null queue for a cold Session).
+`queue edit ID ITEM TEXT`, `queue remove ID ITEM`, and `queue steer ID ITEM`
+address the queue item's id (not rpcId). Accepted is admission only; reread
+state for the actual result.
+
+`job list ID` obtains one official whole-set roster of Session-owned and
+unowned Jobs. `job follow ID JOB [--from BYTE]` emits opened/output/status
+NDJSON. `job logs ID JOB [--from BYTE]` releases observation once it reaches
+the opening output.total, preserving whole frames (which may include later
+bytes; not an exact truncation). Both retain absolute UTF-8 offsets, next,
+lossy and gapBefore; neither auto-resumes. Terminal status is the official
+projection, not proof of lossless output or OS resource exit.
+`job stop ID JOB` requests kill, not confirmed termination.
+`subagent list ID` and `subagent follow ID` retain the parent Session for
+whole descendant snapshots; follow emits NDJSON until interruption or
+terminal failure. No arbitrary child control. Closing observations does not
+stop Host work.
+
 ## Agent and scripting contract
 
 `--json` emits one JSON result, retaining SDK
@@ -127,8 +147,7 @@ connection/incompatibility/stale or local output failure, 5 wait timeout, 6 inpu
 130/143 SIGINT/SIGTERM. A known unknown takes precedence over the signal
 exit; a known write result is preserved when cleanup fails (reported on
 stderr). If stdout fails, the CLI makes a best-effort report of the actual
-write JSON receipt on stderr, retaining its classification (original exit classification,
-not 1 because of a broken pipe). Never resend solely because output failed.
+JSON write receipt on stderr, retaining the original outcome classification. Never resend solely because output failed.
 The CLI never automatically approves, starts, restarts, or cancels
 the Host. See [the agent skill](skills/dsh-pi-ctl/SKILL.md).
 

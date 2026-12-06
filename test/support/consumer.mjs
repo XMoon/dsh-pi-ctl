@@ -78,6 +78,26 @@ export function consumer() {
           return { kind: 'committed', value: { archivedSessionIds: archived ? [id] : [] } }
         },
         async readSessionState(id) { return success('readSessionState', [id], { active: false, running: false, queue: null, cursor: 12, pendingInput: [] }) },
+        observeJobs(id, listener) {
+          record('observeJobs', [id])
+          if (process.env.FIXTURE_JOBS === 'stale') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'No current roster' })
+          else listener({ kind: 'ok', value: [{ id: 'job', kind: 'shell', label: 'work', status: 'running', startedAt: 1 }] })
+          return () => record('jobs.unsubscribe')
+        },
+        async *followJob(id, jobId, { from, signal }) {
+          record('followJob', [id, jobId, from ?? null, signal instanceof AbortSignal])
+          const job = { id: jobId, kind: 'shell', label: 'work', status: 'running', startedAt: 1, output: { earliest: 4, total: 8 } }
+          try {
+            yield { kind: 'ok', value: { type: 'opened', job, from: from ?? 0 } }
+            yield { kind: 'ok', value: { type: 'output', chunks: [{ at: 4, text: 'test', gapBefore: true }], next: 8, lossy: true } }
+            if (process.env.FIXTURE_JOB_FOLLOW === 'stale') yield { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost stream' }
+            else yield { kind: 'ok', value: { type: 'status', job: { ...job, status: 'completed', finishedAt: 2 } } }
+          } finally { record('job.return') }
+        },
+        async stopJob(id, jobId) {
+          record('stopJob', [id, jobId])
+          return { kind: 'accepted', value: { outcome: 'requested' } }
+        },
         async readSession(id, { signal, ...opts }) { return success('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true }) },
         async waitSession(id, { signal, ...opts }) { return success('waitSession', [id, opts, signal instanceof AbortSignal], { reason: process.env.FIXTURE_WAIT ?? 'idle', state: { active: true, running: true, queue: [], cursor: 12 }, output: { records: [], truncated: true } }) },
         async resolvePrompt(id, requestId, { signal, ...opts }) {
@@ -104,6 +124,22 @@ export function consumer() {
                 process.stdin.pause()
               }
               return { kind: 'committed', value: { title, seq: 4 } }
+            },
+            async updateQueue(item, action) {
+              record('updateQueue', [item, action])
+              return process.env.FIXTURE_QUEUE === 'unknown'
+                ? { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+                : { kind: 'accepted', value: undefined }
+            },
+            observeSubagents(listener) {
+              record('observeSubagents')
+              const snapshot = { parentSessionId: id, parentAvailable: true, descendants: [{ kind: 'child', id: 'child', mode: 'continuable', activity: 'running', hasChildren: false, parentId: id, depth: 1 }] }
+              listener({ kind: 'ok', value: snapshot })
+              if (process.env.FIXTURE_SUBAGENTS === 'follow') {
+                listener({ kind: 'ok', value: { ...snapshot, descendants: [{ ...snapshot.descendants[0], activity: 'inactive' }] } })
+                listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost generation' })
+              }
+              return () => record('subagents.unsubscribe')
             },
             async cancel() {
               record('cancel')

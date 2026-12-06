@@ -92,6 +92,22 @@ dsh-pi-ctl session follow "$SID"
 cancel 的 accepted 只表示请求获准。create 的 published-with-error 保留实际
 已发布会话 ID，退出 3，不能把它当作未创建。committed 返回实际提交事实。
 
+## Work 管理
+
+`queue list ID` 返回官方 Session 状态（冷会话 queue 为 null）；
+`queue edit ID ITEM TEXT`、`queue remove ID ITEM`、`queue steer ID ITEM`
+以 queue item 的 id（非 rpcId）操作，accepted 仅表示准入，需重读状态。
+
+`job list ID` 返回该 Session 自有及 unowned Job 的一次 whole-set roster。
+`job follow ID JOB [--from BYTE]` 输出 NDJSON 的 opened/output/status；
+`job logs ID JOB [--from BYTE]` 在达到打开时的 output.total 后释放观察
+（保留完整原始帧，可能包含稍后的字节，不保证精确截断）。两者保留 absolute
+UTF-8 offset、next、lossy/gapBefore；不会自动续订。status 是官方终态投影，
+不证明无丢失或 OS 资源已退出。`job stop ID JOB` 只请求 kill，不保证已停止。
+`subagent list ID` 及 `subagent follow ID` 持有父 Session 观察，返回
+完整 descendants snapshot；后者持续 NDJSON，直到中断或终态错误。
+不提供任意子 Agent 控制。停止观察不影响 Host 工作。
+
 ## Agent 与脚本合同
 
 `--json` 输出一个 JSON 结果，保留 SDK 的 `kind/code/message/requestId/value`；
@@ -112,8 +128,8 @@ follow 始终输出 NDJSON，每行一个类型化帧：
 明确业务失败，2 参数或配置错误，3 unknown，4 Runtime/Host/连接/不兼容/失效或本地输出失败，
 5 wait timeout，6 input-required，130/143 SIGINT/SIGTERM。已知 unknown 优先于信号
 退出码；已知写入结果不会因本地 cleanup 错误丢失，cleanup 失败另报 stderr。
-若 stdout 失败，CLI 尽可能在 stderr 输出已取得的 write JSON receipt，
-保留其结果分类（不因断管变成 1）；无 receipt 时也不要仅凭输出错误重发。
+若 stdout 失败，CLI 尽可能在 stderr 输出已取得的 JSON write receipt，
+保留原结果分类（不因断管变成业务失败）；无 receipt 时也不要仅凭输出错误重发。
 CLI 不会自动批准、启动、重启或取消 Host。Agent skill 见
 [skills/dsh-pi-ctl/SKILL.md](skills/dsh-pi-ctl/SKILL.md)。
 
