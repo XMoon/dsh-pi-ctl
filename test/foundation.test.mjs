@@ -79,6 +79,22 @@ test('a real package-bin symlink is accepted but a nearby unrelated executable i
   expect(scene.calls().filter(row => row.method === 'attach')).toHaveLength(1)
 })
 
+test('recognized package-manager shim targets must match the resolved DSH package bin', () => {
+  const bin = join(scene.root, 'runtime', 'node_modules', '.bin')
+  mkdirSync(bin)
+  writeFileSync(scene.config, `profile="${scene.profile}"\ndsh_home="${scene.dshHome}"\n`)
+  for (const marker of ['# aube-bin-shim v2 target=', '# cmd-shim-target=']) {
+    writeFileSync(join(bin, 'dsh'), '#!/bin/sh\n' + marker + '../@deepseek-ai/dsh/bin.js\n', { mode: 0o755 })
+    const result = scene.run(['--config', scene.config, '--json', 'host', 'status'], { PATH: bin })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+  }
+  writeFileSync(join(bin, 'other'), '#!/bin/sh\n', { mode: 0o755 })
+  writeFileSync(join(bin, 'dsh'), '#!/bin/sh\n# cmd-shim-target=other\n', { mode: 0o755 })
+  const rejected = scene.run(['--config', scene.config, '--json', 'doctor'], { PATH: bin })
+  expect(rejected.status).toBe(4)
+  expect(scene.calls().filter(row => row.method === 'attach')).toHaveLength(2)
+})
+
 test('missing host is a failure and old wire compatibility is not silently accepted', () => {
   const absent = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_HOST: 'absent' })
   expect(absent.status).toBe(4)

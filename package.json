@@ -1,6 +1,6 @@
 {
   "name": "@xmoon76/dsh-pi-ctl",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Agent-first local CLI for an existing DeepSeek Harness PiTUI daemon",
@@ -13,7 +13,8 @@
   },
   "files": [
     "dist/",
-    "skills/"
+    "skills/",
+    "README.en.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
@@ -29,5 +30,9 @@
     "@types/node": "24.19.4",
     "typescript": "5.9.3",
     "vitest": "5.1.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XMoon/dsh-pi-ctl.git"
   }
 }

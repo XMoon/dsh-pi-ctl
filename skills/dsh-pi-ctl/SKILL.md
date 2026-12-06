@@ -1,0 +1,50 @@
+---
+name: dsh-pi-ctl
+description: Inspect, message, observe and reconcile existing DeepSeek Harness PiTUI daemon Sessions through the local dsh-pi-ctl CLI.
+---
+
+# Manage an existing Session
+
+Use the user's configured Profile (or explicit `--profile`) and DSH home.
+Never guess a Profile or target Session; identify it from the user's request
+and the official roster. If the selected Host or SDK is unavailable, report
+the reason. Do not install/upgrade plugins, change profiles, start/restart
+the Host or enable its search index without separate authorization.
+
+Use `--json` for one-shot commands; retain the actual result kind and exit
+status. The following commands use the selected Profile:
+
+```sh
+dsh-pi-ctl --json doctor
+dsh-pi-ctl --json host status
+dsh-pi-ctl --json session list
+dsh-pi-ctl --json session search 'literal query'
+dsh-pi-ctl --json session info "$SID"
+dsh-pi-ctl --json session status "$SID"
+dsh-pi-ctl --json session read "$SID" --max-messages 50
+dsh-pi-ctl --json session send "$SID" 'text'
+dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
+dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
+dsh-pi-ctl session follow "$SID"
+```
+
+## Submission and observation
+
+- Send only when authorized. Default queue does not steer the current turn;
+  use explicit `--steer` only for that intent. Use `--stdin` for multiline text.
+- Save the official requestId (stderr mint witness is not an ACK).
+  `accepted` proves admission, not completion. `unknown` (exit 3) can still
+  have committed. Resolve the same id; never blindly resend. A missing
+  request is not evidence of rejection.
+- Wait reports Session state: idle, input-required (6), timeout (5). It
+  cannot establish the completion of a particular prompt. Read actual
+  history and correlate authoritative request evidence.
+- Passive list/info/status/read/search/wait/resolve do not activate a
+  Session. Follow opens a retained observation, emits NDJSON baseline/state/
+  append/settle-assistant/error/end; treat baseline as a replacement cut and
+  state as state, not new journal events. Stop follow with SIGINT, not Agent
+  cancellation. Reattach explicitly after a stale generation.
+- Other exits: 0 success/admission, 1 business failure, 2 usage/config,
+  4 runtime/Host/unavailable/stale, 130/143 local signal. Search unavailable
+  is not an empty result. Do not work around the Host's approval or data
+  boundaries.

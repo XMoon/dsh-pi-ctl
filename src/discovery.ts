@@ -44,17 +44,13 @@ function packageAnchor(entry: string): string {
   const bin = realpathSync(join(dirname(anchor), pkg.bin.dsh))
   if (entry === bin) return anchor
 
-  // Generated Aube shims declare their exact relative target in the header.
-  // pnpm shims invoke the package bin relative to their own .bin directory.
+  // Qualified Aube and pnpm shims declare the exact relative bin target.
   // Do not accept a nearby package simply because Node can resolve it.
   if (basename(entry) !== 'dsh' || basename(dirname(entry)) !== '.bin') throw new Error('Unrecognized DSH launcher')
   const script = readFileSync(entry, 'utf8')
-  const aube = /^# aube-bin-shim v2 target=([^\r\n]+)$/m.exec(script)?.[1]
-  if (aube && realpathSync(resolve(dirname(entry), aube)) === bin) return anchor
-  const target = '$basedir/../' + DSH + '/' + pkg.bin.dsh
-  if (script.startsWith('#!/bin/sh\n') && script.includes('basedir=') &&
-      script.includes('exec ') && script.includes('"' + target + '"') &&
-      realpathSync(resolve(dirname(entry), '../', DSH, pkg.bin.dsh)) === bin) return anchor
+  const target = /^# aube-bin-shim v2 target=([^\r\n]+)$/m.exec(script)?.[1]
+    ?? /^# cmd-shim-target=([^\r\n]+)$/m.exec(script)?.[1]
+  if (script.startsWith('#!/bin/sh\n') && target && realpathSync(resolve(dirname(entry), target)) === bin) return anchor
   throw new Error('Unrecognized DSH launcher; configure dsh_anchor with the installed DSH package.json')
 }
 

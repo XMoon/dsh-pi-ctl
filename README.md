@@ -1,0 +1,116 @@
+# dsh-pi-ctl
+
+面向 Agent 和脚本的 DeepSeek Harness PiTUI 本地 Daemon 管理 CLI。直接使用所选
+Profile 已安装的 Native Client，不安装第二套 DSH/SDK，不启动 Host，不读取私有
+会话存储。
+
+[English](README.en.md)
+
+## 前置条件
+
+- Node.js 24.9 或以上的 24.x，DSH `0.2.2-rc.5`。
+- 用户指定的 Profile 已安装合格的 PiTUI Native Client（API 1、Host protocol
+  `dsh-pi-tui/local/3`，含 [#1068](https://github.com/XMoon/dsh-pi-tui/pull/1068)）。
+  已发布的旧 0.5.9 制品并不自动满足这一条件。
+- Linux 或 macOS 上已有同用户运行的 Daemon。CLI 不支持 Windows Native Host，
+  不自动启动、修复或升级 Daemon。
+
+当前为本地 v0.1.0 发布候选，尚未发布到 npm。macOS 的真实 Host 路径已验证；
+Linux 的真实 Host 发布资格须另行核验。开发机上使用 `mise run setup`、
+`mise run check`，构建后可用 `npm pack` 生成候选，再安装该 tarball：
+
+```sh
+npm install -g ./xmoon76-dsh-pi-ctl-0.1.0.tgz
+```
+
+## 配置和连接
+
+Profile 必须由用户提供。默认读取
+`$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`，未设置 XDG 路径则读取
+`~/.config/dsh-pi-ctl/config.toml`；不会搜索当前项目中的配置文件。
+
+```toml
+profile = "pi-tui-dev"
+# dsh_home = "~/.dsh"
+# dsh_anchor = "/absolute/path/to/@deepseek-ai/dsh/package.json"
+```
+
+`--profile` > `DSH_PI_CTL_PROFILE` > `profile`；
+`--dsh-home` > `DSH_HOME` > `dsh_home` > DSH 默认 Home。
+`--config <path>` 指定其他 TOML 文件（文件必须存在）。
+显式相对路径以调用时的 cwd 解析。未配置 `dsh_anchor` 时从 PATH 上实际选中的
+`dsh` launcher 发现 Runtime；支持合格的包入口 symlink、mise shim 和已识别的
+包管理器 wrapper。不识别的 wrapper 请显式配置 anchor，不会尝试其他安装。
+Native SDK 从该 Home 的所选 Profile 加载，而非 CLI 的依赖目录。
+
+```sh
+dsh --profile pi-tui-dev daemon start
+dsh-pi-ctl --profile pi-tui-dev doctor --json
+dsh-pi-ctl host status --json
+dsh-pi-ctl session list --json
+```
+
+`doctor` 仅诊断配置、安装发现、SDK 与实际 Host；`host status` 返回已认证
+Host 的身份和连接状态。两者都不会启动或修改 Host。
+
+## Session 命令
+
+| 命令 | 语义 |
+| --- | --- |
+| `session list` | Host 顺序的会话列表 |
+| `session search <query>` | 官方消息内容搜索；索引未启用会明确失败 |
+| `session info <id>` | 被动读取会话元数据 |
+| `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
+| `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns` |
+| `session wait <id>` | 等待 idle / input-required / timeout；`--timeout-ms`、`--after-seq`、`--max-messages` |
+| `session send <id> [text]` | 一次文本投递；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 二选一 |
+| `session resolve <id> <request-id>` | 对账原请求的接受证据；`--max-messages`、`--page-limit` |
+| `session follow <id>` | 实时 NDJSON 观察，直到中断或真实终态错误；不是冷会话被动读取 |
+
+```sh
+dsh-pi-ctl --json session send "$SID" "继续处理"
+printf '%s\n' '请先汇报当前进度' | dsh-pi-ctl --json session send "$SID" --steer --stdin
+dsh-pi-ctl --json session read "$SID" --max-messages 20
+dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
+dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
+dsh-pi-ctl session follow "$SID"
+```
+
+被动命令不会打开或激活会话。send/follow 只持有本次调用自己的 Session 引用；
+释放引用和 Ctrl-C 不会取消 Agent。CLI 不自动回答审批或问题，不自动重发写入，
+也没有 `send --wait`：Session idle 不等于某个请求执行完成。
+
+## Agent 与脚本合同
+
+`--json` 输出一个 JSON 结果，保留 SDK 的 `kind/code/message/requestId/value`；
+人类模式为可读的结构化输出。send 在 stderr 提前报告官方 mint 的 requestId，
+这不是接受 ACK。接受结果仅证明官方 admission，unknown 表示尚不能证明结果；
+保留原 ID，通过 resolve 对账，**不要自动重发**。read 保留实际 cursor/records/
+hasMore，wait 保留实际 reason/state/output/truncated，search unavailable 不是空列表。
+
+follow 始终输出 NDJSON，每行一个类型化帧：
+
+- `baseline`：完整当前 window cut（entries、revision、hasMore、snapshot）。
+- `state`：同一 revision 也可能发生的真实状态变更。
+- `append`、`settle-assistant`：官方 journal delta（后者保留 attemptId/entry）。
+- `error`：真实终态错误及 result；`end`：本地中断结束。
+
+不把 state 或 baseline 当新 durable event；断开/旧 generation 不续写，显式重新
+连接获得新的 baseline。follow 不在 idle 时自动退出。退出码：0 成功/接受，1
+明确业务失败，2 参数或配置错误，3 unknown，4 Runtime/Host/连接/不兼容/失效，
+5 wait timeout，6 input-required，130/143 SIGINT/SIGTERM。已知 unknown 优先于信号
+退出码；已知写入结果不会因本地 cleanup 错误丢失，cleanup 失败另报 stderr。
+CLI 不会自动批准、启动、重启或取消 Host。Agent skill 见
+[skills/dsh-pi-ctl/SKILL.md](skills/dsh-pi-ctl/SKILL.md)。
+
+## 开发
+
+```sh
+mise run setup
+mise run check
+```
+
+测试使用 Vitest；普通测试验证 CLI 到外部 SDK 合同边界，不需要真正的 DSH。
+真实安装/Host 资格需使用单独的测试 Profile，不能对用户工作会话投递测试消息。
+运行时依赖仅 Commander 与 smol-toml；公开 SDK 类型是锁定的开发期生成声明，
+不随 CLI 制品发布。

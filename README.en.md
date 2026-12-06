@@ -1,0 +1,128 @@
+# dsh-pi-ctl
+
+An agent-first local daemon-management CLI for DeepSeek Harness PiTUI. It uses
+the Native Client already installed in the selected Profile: no second DSH/SDK
+installation, automatic Host launch, or private Session storage access.
+
+[简体中文](README.md)
+
+## Prerequisites
+
+- Node 24.9 or later within Node 24, DSH `0.2.2-rc.5`.
+- A user-selected Profile with a qualified PiTUI Native Client (API 1, Host
+  protocol `dsh-pi-tui/local/3`, including [#1068](https://github.com/XMoon/dsh-pi-tui/pull/1068)).
+  The older published 0.5.9 artifact does not automatically meet this requirement.
+- An already-running same-user daemon on Linux or macOS. Windows Native Host
+  is not supported. The CLI never starts, repairs or upgrades the daemon.
+
+This is a local v0.1.0 release candidate, not an npm release. The real macOS
+Host path is qualified; real Linux Host release qualification is still required.
+Use `mise run setup`, `mise run check`, then `npm pack` to build a candidate
+and install that tarball:
+
+```sh
+npm install -g ./xmoon76-dsh-pi-ctl-0.1.0.tgz
+```
+
+## Configuration and connection
+
+The Profile is user-provided, never guessed. The default configuration is
+`$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`, or
+`~/.config/dsh-pi-ctl/config.toml` when XDG is unset. No project-local
+configuration search occurs.
+
+```toml
+profile = "pi-tui-dev"
+# dsh_home = "~/.dsh"
+# dsh_anchor = "/absolute/path/to/@deepseek-ai/dsh/package.json"
+```
+
+`--profile` > `DSH_PI_CTL_PROFILE` > `profile`;
+`--dsh-home` > `DSH_HOME` > `dsh_home` > official DSH default.
+`--config <path>` selects an existing TOML file. Explicit relative paths are
+relative to the invocation cwd. Without `dsh_anchor`, resolve the actual
+selected `dsh` on PATH: qualified package-bin symlinks, mise shims and
+recognized package-manager wrappers. Unknown wrappers require an explicit
+installed anchor; other installations are not searched. The SDK belongs to
+the selected Profile under that DSH home, not the CLI's dependencies.
+
+```sh
+dsh --profile pi-tui-dev daemon start
+dsh-pi-ctl --profile pi-tui-dev doctor --json
+dsh-pi-ctl host status --json
+dsh-pi-ctl session list --json
+```
+
+`doctor` diagnoses configuration, installation, SDK and the actual Host;
+`host status` returns authenticated Host identity and carrier state. Neither
+starts or modifies the Host.
+
+## Session commands
+
+| Command | Meaning |
+| --- | --- |
+| `session list` | Sessions in Host order |
+| `session search <query>` | Official message-content search; a disabled index is an explicit failure |
+| `session info <id>` | Passive Session metadata |
+| `session status <id>` | Passive active/running/queue/cursor/pendingInput |
+| `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns` |
+| `session wait <id>` | Idle / input-required / timeout; `--timeout-ms`, `--after-seq`, `--max-messages` |
+| `session send <id> [text]` | One text submission; queue default, mutually exclusive `--queue` / `--steer`, one text argument or `--stdin` |
+| `session resolve <id> <request-id>` | Reconcile original acceptance evidence; `--max-messages`, `--page-limit` |
+| `session follow <id>` | Live NDJSON until interrupted or terminal failure; not a cold passive read |
+
+```sh
+dsh-pi-ctl --json session send "$SID" "Continue"
+printf '%s\n' 'Report the current progress first' | dsh-pi-ctl --json session send "$SID" --steer --stdin
+dsh-pi-ctl --json session read "$SID" --max-messages 20
+dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
+dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
+dsh-pi-ctl session follow "$SID"
+```
+
+Passive commands do not open or activate Sessions. Send/follow retain only
+this invocation's own Session reference. Closing or Ctrl-C does not cancel
+the Agent. The CLI never answers approvals/questions or retries writes.
+There is no `send --wait`: Session idle does not prove a specific prompt
+completed.
+
+## Agent and scripting contract
+
+`--json` emits one JSON result, retaining SDK
+`kind/code/message/requestId/value`; human output is readable structured text.
+Send reports the official minted requestId on stderr before dispatch, not
+an acceptance ACK. Acceptance proves admission only. Unknown means the
+outcome is not proven: preserve the original id, reconcile via resolve, and
+**never automatically resend**. Read preserves cursor/records/hasMore, wait
+preserves reason/state/output/truncated, and search unavailable is not empty.
+
+Follow always emits NDJSON, one typed frame per line:
+
+- `baseline`: complete current cut (entries, revision, hasMore, snapshot).
+- `state`: actual state changes, possibly at the same revision.
+- `append`, `settle-assistant`: official journal deltas, with attemptId/entry
+  for settlement.
+- `error`: terminal failure and result; `end`: local interruption.
+
+Neither state nor baseline invents a new durable event. A lost generation
+does not resume old handles; explicitly reconnect for a new baseline.
+Follow does not exit on idle. Exit codes: 0 success/admission, 1 explicit
+business failure, 2 arguments/configuration, 3 unknown, 4 runtime/Host/
+connection/incompatibility/stale, 5 wait timeout, 6 input required,
+130/143 SIGINT/SIGTERM. A known unknown takes precedence over the signal
+exit; a known write result is preserved when cleanup fails (reported on
+stderr). The CLI never automatically approves, starts, restarts, or cancels
+the Host. See [the agent skill](skills/dsh-pi-ctl/SKILL.md).
+
+## Development
+
+```sh
+mise run setup
+mise run check
+```
+
+Vitest verifies CLI behavior at the external SDK boundary without requiring
+DSH for ordinary tests. Real installation/Host qualification needs a separate
+test Profile; never send qualification prompts to a user's working Sessions.
+Only Commander and smol-toml are runtime dependencies. The pinned public SDK
+declarations are build-time inputs, not shipped with the CLI.
