@@ -1,0 +1,42 @@
+import { codeOf, messageOf, CliError } from './errors.js'
+
+export type Result = {
+  readonly kind: string
+  readonly code?: string
+  readonly message?: string
+  readonly value?: unknown
+  readonly requestId?: string
+}
+
+export function exitFor(result: Result): number {
+  switch (result.kind) {
+    case 'ok': {
+      if (typeof result.value === 'object' && result.value !== null && 'reason' in result.value) {
+        if (result.value.reason === 'timeout') return 5
+        if (result.value.reason === 'input-required') return 6
+      }
+      return 0
+    }
+    case 'accepted': return 0
+    case 'unknown': case 'accepted-unverified': return 3
+    case 'rejected': case 'not-dispatched': return 1
+    case 'unavailable': case 'unsupported': case 'stale': case 'closed': return 4
+    default: return 1
+  }
+}
+
+export function errorResult(error: unknown): Result {
+  return { kind: 'error', code: codeOf(error) ?? 'CTL_FAILED', message: messageOf(error) }
+}
+
+export function errorExit(error: unknown): number {
+  if (error instanceof CliError) return error.exitCode
+  if (codeOf(error) === 'NATIVE_CLIENT_INVALID_INPUT') return 2
+  return 4
+}
+
+export function formatResult(result: Result, json: boolean): string {
+  if (json) return JSON.stringify(result) + '\n'
+  if (result.kind === 'accepted' && result.requestId !== undefined) return `accepted ${result.requestId} (acceptance only)\n`
+  return JSON.stringify(result, null, 2) + '\n'
+}
