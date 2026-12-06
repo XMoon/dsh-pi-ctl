@@ -49,7 +49,11 @@ export function consumer() {
       if (process.env.FIXTURE_HOST === 'absent') throw Object.assign(new Error('Host unavailable'), { code: 'NATIVE_CLIENT_HOST_UNAVAILABLE' })
       const success = (method, args, value) => { record(method, args); return { kind: 'ok', value } }
       let releaseOpen
+      let releaseMutation
       let closed = false
+      const capture = { opaque: 'not-output-data' }
+      const settings = { effective: { enabled: false, allowedModels: [] }, inherited: { enabled: false, allowedModels: [] }, writable: true, revision: 2, expected: capture }
+      const parts = content => content.map(part => part.type === 'text' ? part : { ...part, bytes: Array.from(part.bytes) })
       return {
         status() { return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
         async listSessions() { return success('listSessions', [], [{ sessionId: 'one', running: false, agentAvailable: false }]) },
@@ -59,6 +63,22 @@ export function consumer() {
           return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
         },
         async readSessionInfo(id) { return success('readSessionInfo', [id], { sessionId: id }) },
+        async readFile(id, { signal, ...input }) {
+          return success('readFile', [id, input, signal instanceof AbortSignal], { absolutePath: '/host/data.bin', version: 'official-version', bytes: 10, offset: input.range?.offset ?? 0, data: Uint8Array.of(0, 255, 128, 10), eof: false })
+        },
+        async readAttachment(id, ref, { signal }) {
+          return success('readAttachment', [id, ref, signal instanceof AbortSignal], { attachment: ref, data: Uint8Array.of(0, 255, 128, 10) })
+        },
+        async readSubagentModelSettings({ signal }) {
+          return success('readSubagentModelSettings', [signal instanceof AbortSignal], settings)
+        },
+        async setSubagentModelSettings({ expected, enabled, allowedModels }) {
+          record('setSubagentModelSettings', [expected === capture, enabled, allowedModels])
+          if (expected !== capture) return { kind: 'rejected', code: 'NATIVE_SETTINGS_EXPECTED_FOREIGN', message: 'Wrong capture' }
+          if (process.env.FIXTURE_SETTINGS === 'conflict') return { kind: 'rejected', code: 'settings/conflict', message: 'Conflict' }
+          if (process.env.FIXTURE_SETTINGS === 'unverified') return { kind: 'accepted-unverified', code: 'NATIVE_SETTINGS_READBACK_MISMATCH', message: 'Readback mismatch' }
+          return { kind: 'confirmed', value: { ...settings, effective: { enabled, allowedModels }, revision: 3 } }
+        },
         async modelCatalog() { return success('modelCatalog', [], { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] }) },
         async listPresets() { return success('listPresets', [], { presets: [{ id: 'standard' }] }) },
         async permissionCatalog() { return success('permissionCatalog', [], { options: [{ value: 'ask', name: 'Ask' }], defaultOptions: [], defaultPreset: 'ask' }) },
@@ -134,11 +154,27 @@ export function consumer() {
           return { kind: 'ok', value: {
             async rename(title) {
               record('rename', [title])
+              if (process.env.FIXTURE_RENAME === 'pending') {
+                process.stdin.resume()
+                await new Promise(resolve => { releaseMutation = resolve })
+                process.stdin.pause()
+                record('rename.settled')
+                return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+              }
               if (process.env.FIXTURE_RENAME === 'wait-input') {
                 await once(process.stdin, 'data')
                 process.stdin.pause()
               }
               return { kind: 'committed', value: { title, seq: 4 } }
+            },
+            async commands() { return success('commands', [], [{ definitionId: 'official', name: 'inspect', description: 'Inspect', input: { hint: 'value', attachments: true } }]) },
+            async skills() { return success('skills', [], [{ name: 'helpful', description: 'Helpful', modelInvocable: true }]) },
+            async command({ line, attachments, signal }) {
+              record('command', [line, parts(attachments ?? []), signal instanceof AbortSignal])
+              if (process.env.FIXTURE_COMMAND === 'missing') return { kind: 'not-matched' }
+              if (process.env.FIXTURE_COMMAND === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+              if (process.env.FIXTURE_COMMAND === 'error') return { kind: 'completed', commandId: 'official-command', result: { kind: 'error', text: 'Handler failed' } }
+              return { kind: 'completed', commandId: 'official-command', result: { kind: 'success', text: 'Done' } }
             },
             async selectModel(input) { record('selectModel', [input]); return { kind: 'committed', value: input } },
             async selectPreset(id) { record('selectPreset', [id]); return { kind: 'committed', value: id } },
@@ -171,7 +207,7 @@ export function consumer() {
             },
             async prompt({ content, mode, signal, onRequestId }) {
               onRequestId('official-request')
-              record('prompt', [content, mode, signal instanceof AbortSignal])
+              record('prompt', [parts(content), mode, signal instanceof AbortSignal])
               if (process.env.FIXTURE_PROMPT === 'wait-input') {
                 await once(process.stdin, 'data')
                 process.stdin.pause()
@@ -211,6 +247,7 @@ export function consumer() {
           closed = true
           record('close')
           releaseOpen?.()
+          releaseMutation?.()
         },
       }
     }

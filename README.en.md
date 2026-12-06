@@ -67,7 +67,7 @@ starts or modifies the Host.
 | `session status <id>` | Passive active/running/queue/cursor/pendingInput |
 | `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns` |
 | `session wait <id>` | Idle / input-required / timeout; `--timeout-ms`, `--after-seq`, `--max-messages` |
-| `session send <id> [text]` | One text submission; queue default, mutually exclusive `--queue` / `--steer`, one text argument or `--stdin` |
+| `session send <id> [text]` | One text/attachment submission; queue default, mutually exclusive `--queue` / `--steer`, mutually exclusive text argument or `--stdin`, optional attachments |
 | `session resolve <id> <request-id>` | Reconcile original acceptance evidence; `--max-messages`, `--page-limit` |
 | `session follow <id>` | Live NDJSON until interrupted or terminal failure; not a cold passive read |
 
@@ -137,6 +137,46 @@ mean accepted but not applied; preserve actual active/pending fields.
 cold Sessions are unavailable, and missing services do not imply defaults.
 There is no policy writer.
 
+## Commands, skills, files and attachments
+
+`command list ID` and `command run ID '/literal command'` use the official
+Host catalog and execution route; `skill list ID` returns descriptors only.
+Invoke skills via `session send ID '/skill-name ...'`. Completed preserves the
+official commandId and success/error; not-matched has no fabricated id;
+unknown is never retried.
+
+Both send and command run accept repeatable `--attachment '<JSON>'`.
+Paths are local to the CLI; image MIME must be explicit, and file names default
+to basename. Local bytes are read before attachment to the Host, which owns
+staging and authorization. Parts retain argument order; send's text precedes
+attachments and may be omitted for attachment-only input. The SDK refuses
+file-bearing input for a known native child.
+
+```sh
+dsh-pi-ctl --json session send "$SID" "Inspect these" \
+  --attachment '{"type":"image","path":"photo.png","mediaType":"image/png"}' \
+  --attachment '{"type":"file","path":"report.bin","name":"report.bin"}'
+dsh-pi-ctl --json command run "$SID" '/inspect' \
+  --attachment '{"type":"file","path":"report.bin"}'
+dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --offset 0 --length 4096
+dsh-pi-ctl --json attachment read "$SID" "$IMAGE_REF_JSON"
+```
+
+`file read ID HOST_PATH [--base-file PATH --offset N --length N]` delegates
+paths and ranges to the Host; `attachment read ID REF_JSON` accepts the full
+official image reference, not just an id. Both are passive and emit base64
+data with encoding: base64 and SDK metadata. Neither auto-pages nor overwrites
+local files. Not-dispatched proves the business call was not sent, not that
+any staged bytes have been immediately removed.
+
+`subagent models get` reads effective/inherited/writable/revision;
+`subagent models set --enabled true --allowed-models
+'[{"provider":"provider-id","model":"model-id"}]'` uses one original capture
+in the same Client to write both fields once. Disabled may use an empty array.
+Confirmed is official confirmation; accepted-unverified (exit 3) is neither
+failure nor confirmation; conflicts are not retried. This setting affects
+future fresh top-level Sessions, not existing Agent policy.
+
 ## Agent and scripting contract
 
 `--json` emits one JSON result, retaining SDK
@@ -158,7 +198,7 @@ Follow always emits NDJSON, one typed frame per line:
 Neither state nor baseline invents a new durable event. A lost generation
 does not resume old handles; explicitly reconnect for a new baseline.
 Follow does not exit on idle. Exit codes: 0 success/admission, 1 explicit
-business failure, 2 arguments/configuration, 3 unknown, 4 runtime/Host/
+business failure, 2 arguments/configuration, 3 unknown/accepted-unverified/partial publication, 4 runtime/Host/
 connection/incompatibility/stale or local output failure, 5 wait timeout, 6 input required,
 130/143 SIGINT/SIGTERM. A known unknown takes precedence over the signal
 exit; a known write result is preserved when cleanup fails (reported on

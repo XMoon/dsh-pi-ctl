@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute } from '@xmoon76/dsh-pi-tui/native-client'
 import { loadConfig, type GlobalOptions } from './config.js'
 import { discover, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
@@ -12,6 +12,7 @@ import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Res
 import { inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
 import { observeJob, observeSnapshots } from './observations.js'
+import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string
 const program = new Command()
@@ -28,71 +29,6 @@ function interrupt(code: number): void {
   controller.abort()
 }
 
-const model = program.command('model').description('Inspect or select the official Session model')
-const preset = program.command('preset').description('Inspect or select the official Agent preset')
-const permission = program.command('permission').description('Inspect or select the official permission preset')
-const plan = program.command('plan').description('Inspect or select official Plan mode')
-for (const [resource, method] of [[model, 'modelCatalog'], [preset, 'listPresets'], [permission, 'permissionCatalog']] as const) {
-  resource.command('list').description('Read this independent official catalog')
-    .action(async () => runCommand(client => {
-      requireMethod(client, method)
-      return invoke(client, () => client[method]())
-    }))
-}
-for (const [resource, keys] of [
-  [model, ['modelSelection', 'currentModel']],
-  [preset, ['agentPreset']],
-  [permission, ['permissions']],
-  [plan, ['plan']],
-] as const satisfies readonly (readonly [Command, readonly (keyof NativeSessionConfiguration)[]])[]) {
-  resource.command('get <id>').description('Read this exact passive configuration projection')
-    .action(async (id: string) => {
-      nonempty(id, 'Session id')
-      await runCommand(async client => {
-        requireMethod(client, 'readConfiguration')
-        const result = await client.readConfiguration(id, { signal })
-        if (result.kind !== 'ok') return result
-        const fields = keys.filter(key => result.value[key] !== undefined)
-        if (fields.length === 0) return { kind: 'unavailable', code: 'CTL_CONFIGURATION_UNAVAILABLE', message: 'The requested official configuration projection is absent.' }
-        return { kind: 'ok', value: Object.fromEntries(fields.map(key => [key, result.value[key]])) }
-      })
-    })
-}
-model.command('set <id> <provider> <model>').description('Select the Session model (the Host may also save its default)')
-  .option('--reasoning-effort <id>', 'Official reasoning effort id')
-  .action(async (id: string, provider: string, modelId: string, opts: { reasoningEffort?: string }) => {
-    nonempty(id, 'Session id'); nonempty(provider, 'provider'); nonempty(modelId, 'model')
-    if (opts.reasoningEffort !== undefined) nonempty(opts.reasoningEffort, 'reasoning effort')
-    await runCommand(client => owned(client, id, handle => {
-      requireMethod(handle, 'selectModel')
-      return invoke(client, () => handle.selectModel({ provider, model: modelId, reasoningEffort: opts.reasoningEffort }))
-    }))
-  })
-preset.command('set <id> <preset>').description('Select an official Agent preset')
-  .action(async (id: string, presetId: string) => {
-    nonempty(id, 'Session id'); nonempty(presetId, 'preset id')
-    await runCommand(client => owned(client, id, handle => {
-      requireMethod(handle, 'selectPreset')
-      return invoke(client, () => handle.selectPreset(presetId))
-    }))
-  })
-permission.command('set <id> <preset>').description('Select an official permission preset')
-  .action(async (id: string, presetId: string) => {
-    nonempty(id, 'Session id'); nonempty(presetId, 'permission preset id')
-    await runCommand(client => owned(client, id, handle => {
-      requireMethod(handle, 'selectPermissionPreset')
-      return invoke(client, () => handle.selectPermissionPreset(presetId))
-    }))
-  })
-plan.command('set <id> <mode>').description('Request official Plan mode (on or off; may be queued)')
-  .action(async (id: string, mode: string) => {
-    nonempty(id, 'Session id')
-    if (mode !== 'on' && mode !== 'off') throw inputError('Plan mode must be on or off')
-    await runCommand(client => owned(client, id, handle => {
-      requireMethod(handle, 'selectPlanMode')
-      return invoke(client, () => handle.selectPlanMode(mode === 'on'))
-    }))
-  })
 function emitFrame(frame: object): void {
   if (!outputFailure) process.stdout.write(JSON.stringify(frame) + '\n')
 }
@@ -289,6 +225,72 @@ for (const name of ['list', 'follow'] as const) {
     })
 }
 
+const model = program.command('model').description('Inspect or select the official Session model')
+const preset = program.command('preset').description('Inspect or select the official Agent preset')
+const permission = program.command('permission').description('Inspect or select the official permission preset')
+const plan = program.command('plan').description('Inspect or select official Plan mode')
+for (const [resource, method] of [[model, 'modelCatalog'], [preset, 'listPresets'], [permission, 'permissionCatalog']] as const) {
+  resource.command('list').description('Read this independent official catalog')
+    .action(async () => runCommand(client => {
+      requireMethod(client, method)
+      return invoke(client, () => client[method]())
+    }))
+}
+for (const [resource, keys] of [
+  [model, ['modelSelection', 'currentModel']],
+  [preset, ['agentPreset']],
+  [permission, ['permissions']],
+  [plan, ['plan']],
+] as const satisfies readonly (readonly [Command, readonly (keyof NativeSessionConfiguration)[]])[]) {
+  resource.command('get <id>').description('Read this exact passive configuration projection')
+    .action(async (id: string) => {
+      nonempty(id, 'Session id')
+      await runCommand(async client => {
+        requireMethod(client, 'readConfiguration')
+        const result = await client.readConfiguration(id, { signal })
+        if (result.kind !== 'ok') return result
+        const fields = keys.filter(key => result.value[key] !== undefined)
+        if (fields.length === 0) return { kind: 'unavailable', code: 'CTL_CONFIGURATION_UNAVAILABLE', message: 'The requested official configuration projection is absent.' }
+        return { kind: 'ok', value: Object.fromEntries(fields.map(key => [key, result.value[key]])) }
+      })
+    })
+}
+model.command('set <id> <provider> <model>').description('Select the Session model (the Host may also save its default)')
+  .option('--reasoning-effort <id>', 'Official reasoning effort id')
+  .action(async (id: string, provider: string, modelId: string, opts: { reasoningEffort?: string }) => {
+    nonempty(id, 'Session id'); nonempty(provider, 'provider'); nonempty(modelId, 'model')
+    if (opts.reasoningEffort !== undefined) nonempty(opts.reasoningEffort, 'reasoning effort')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectModel')
+      return invoke(client, () => handle.selectModel({ provider, model: modelId, reasoningEffort: opts.reasoningEffort }))
+    }))
+  })
+preset.command('set <id> <preset>').description('Select an official Agent preset')
+  .action(async (id: string, presetId: string) => {
+    nonempty(id, 'Session id'); nonempty(presetId, 'preset id')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectPreset')
+      return invoke(client, () => handle.selectPreset(presetId))
+    }))
+  })
+permission.command('set <id> <preset>').description('Select an official permission preset')
+  .action(async (id: string, presetId: string) => {
+    nonempty(id, 'Session id'); nonempty(presetId, 'permission preset id')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectPermissionPreset')
+      return invoke(client, () => handle.selectPermissionPreset(presetId))
+    }))
+  })
+plan.command('set <id> <mode>').description('Request official Plan mode (on or off; may be queued)')
+  .action(async (id: string, mode: string) => {
+    nonempty(id, 'Session id')
+    if (mode !== 'on' && mode !== 'off') throw inputError('Plan mode must be on or off')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'selectPlanMode')
+      return invoke(client, () => handle.selectPlanMode(mode === 'on'))
+    }))
+  })
+
 session.command('create').description('Create a Session in an explicit Host location or the Host default')
   .addOption(new Option('--workspace <id>', 'Official Workspace id').conflicts('cwd'))
   .addOption(new Option('--cwd <path>', 'Absolute Host POSIX path').conflicts('workspace'))
@@ -401,20 +403,27 @@ session.command('resolve <id> <request-id>').description('Reconcile the original
       return client.resolvePrompt(id, requestId, readOptions(opts))
     })
   })
-session.command('send <id> [text]').description('Submit one text prompt; report admission, never completion')
+session.command('send <id> [text]').description('Submit one prompt; report admission, never completion')
   .addOption(new Option('--queue', 'Queue for the next turn (default)').conflicts('steer'))
   .addOption(new Option('--steer', 'Steer the active turn').conflicts('queue'))
   .option('--stdin', 'Read UTF-8 prompt text from stdin')
-  .action(async (id: string, argument: string | undefined, opts: { steer?: boolean; stdin?: boolean }) => {
+  .option('--attachment <json>', 'Repeatable ordered local file/image descriptor', collectAttachment, [])
+  .action(async (id: string, argument: string | undefined, opts: { steer?: boolean; stdin?: boolean; attachment: string[] }) => {
     nonempty(id, 'Session id')
-    if (Boolean(opts.stdin) === (argument !== undefined)) throw inputError('Supply exactly one text argument or --stdin')
-    const text = nonempty(opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : argument!, 'prompt')
+    if (opts.stdin && argument !== undefined) throw inputError('Text argument and --stdin are mutually exclusive')
+    const text = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : argument
+    if (text !== undefined) nonempty(text, 'prompt')
+    const content: NativePromptPart[] = [
+      ...(text === undefined ? [] : [{ type: 'text' as const, text }]),
+      ...await readAttachments(opts.attachment, signal),
+    ]
+    if (content.length === 0) throw inputError('Supply text, --stdin or an attachment')
     await runCommand(async client => owned(client, id, async handle => {
       requireMethod(handle, 'prompt')
       let requestId: string | undefined
       try {
         return await handle.prompt({
-          content: [{ type: 'text', text }],
+          content,
           mode: opts.steer ? 'steer' : 'queue',
           signal,
           onRequestId: value => {
@@ -434,6 +443,99 @@ session.command('follow <id>').description('Observe live Session changes as NDJS
     streaming = true
     nonempty(id, 'Session id')
     await runCommand(async client => owned(client, id, handle => followSession(handle, signal, emitFrame)))
+  })
+
+const commands = program.command('command').description('Discover or execute an explicit Host command')
+commands.command('list <id>').description('Read the owned Session command catalog')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'commands')
+      return invoke(client, () => handle.commands())
+    }))
+  })
+commands.command('run <id> <line>').description('Execute one complete literal Host slash command')
+  .option('--attachment <json>', 'Repeatable ordered local file/image descriptor', collectAttachment, [])
+  .action(async (id: string, line: string, opts: { attachment: string[] }) => {
+    nonempty(id, 'Session id')
+    if (!line.startsWith('/')) throw inputError('Supply a complete slash command line')
+    const attachments = await readAttachments(opts.attachment, signal)
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'command')
+      return handle.command({ line, attachments, signal })
+    }))
+  })
+program.command('skill').description('Inspect official human-invocable skills')
+  .command('list <id>').description('Read skill descriptors; invoke skills with literal Session prompts')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand(client => owned(client, id, handle => {
+      requireMethod(handle, 'skills')
+      return invoke(client, () => handle.skills())
+    }))
+  })
+
+program.command('file').description('Read Host workspace bytes')
+  .command('read <id> <path>').description('Read one Host byte range as base64 JSON')
+  .option('--base-file <path>', 'Host base file')
+  .option('--offset <n>', 'Byte offset', integer(0))
+  .option('--length <n>', 'Byte length', integer(0))
+  .action(async (id: string, path: string, opts: { baseFile?: string; offset?: number; length?: number }) => {
+    nonempty(id, 'Session id'); nonempty(path, 'Host path')
+    if (opts.baseFile !== undefined) nonempty(opts.baseFile, 'Host base file')
+    await runCommand(async client => {
+      requireMethod(client, 'readFile')
+      const result = await client.readFile(id, { path, baseFile: opts.baseFile, range: opts.offset === undefined && opts.length === undefined ? undefined : { offset: opts.offset, length: opts.length }, signal })
+      if (result.kind !== 'ok') return result
+      return { kind: 'ok', value: { ...result.value, data: Buffer.from(result.value.data).toString('base64'), encoding: 'base64' } }
+    })
+  })
+program.command('attachment').description('Read a complete official stored image reference')
+  .command('read <id> <ref-json>').description('Read an image authorized by the Host as base64 JSON')
+  .action(async (id: string, raw: string) => {
+    nonempty(id, 'Session id')
+    const ref = imageRef(raw)
+    await runCommand(async client => {
+      requireMethod(client, 'readAttachment')
+      const result = await client.readAttachment(id, ref, { signal })
+      if (result.kind !== 'ok') return result
+      return { kind: 'ok', value: { ...result.value, data: Buffer.from(result.value.data).toString('base64'), encoding: 'base64' } }
+    })
+  })
+
+function settingsProjection(value: NativeSubagentModelSettings): Omit<NativeSubagentModelSettings, 'expected'> {
+  const { expected: _expected, ...projection } = value
+  return projection
+}
+const models = subagent.command('models').description('Inspect or update the two-field subagent model-selection setting')
+models.command('get').description('Read effective/inherited settings without the opaque writer capture')
+  .action(async () => runCommand(async client => {
+    requireMethod(client, 'readSubagentModelSettings')
+    const result = await client.readSubagentModelSettings({ signal })
+    return result.kind === 'ok' ? { kind: 'ok', value: settingsProjection(result.value) } : result
+  }))
+models.command('set').description('Write both settings fields against one same-root original read')
+  .requiredOption('--enabled <boolean>', 'true or false')
+  .requiredOption('--allowed-models <json>', 'Ordered JSON array of provider/model routes')
+  .action(async (opts: { enabled: string; allowedModels: string }) => {
+    if (opts.enabled !== 'true' && opts.enabled !== 'false') throw inputError('--enabled must be true or false')
+    const enabled = opts.enabled === 'true'
+    const routes = jsonInput(opts.allowedModels, 'allowed models')
+    if (!Array.isArray(routes) || routes.some(route => typeof route !== 'object' || route === null || Array.isArray(route)
+      || typeof route.provider !== 'string' || !route.provider || typeof route.model !== 'string' || !route.model
+      || Object.keys(route).some(key => key !== 'provider' && key !== 'model'))) throw inputError('Allowed models must be an array of provider/model objects')
+    const allowedModels: NativeSubagentAllowedModelRoute[] = routes
+    if (enabled && allowedModels.length === 0) throw inputError('Enabled selection requires at least one allowed model')
+    await runCommand(async client => {
+      requireMethod(client, 'readSubagentModelSettings')
+      requireMethod(client, 'setSubagentModelSettings')
+      const read = await client.readSubagentModelSettings({ signal })
+      if (read.kind !== 'ok') return read
+      return invoke(client, async () => {
+        const result = await client.setSubagentModelSettings({ expected: read.value.expected, enabled, allowedModels })
+        return result.kind === 'confirmed' ? { kind: 'confirmed', value: settingsProjection(result.value) } : result
+      })
+    })
   })
 
 process.on('SIGINT', onInterrupt)

@@ -83,3 +83,19 @@ metadata or guessed defaults. Explicit writes: `model set ID PROVIDER MODEL
 Plan pending is not applied. `session policy ID` reads independent live-only
 approval/sandbox policy, not a writer. Never convert unknown into a rollback
 or replay.
+
+## Commands, files and settings
+
+`command list ID`, `command run ID '/literal command'`, `skill list ID`.
+Completed retains commandId and nested success/error; unknown has no invented
+id, not-matched is distinct. Invoke skills through literal Session prompts.
+For send/run, repeat `--attachment '{"type":"file","path":"local.bin"}'` or
+`--attachment '{"type":"image","path":"local.png","mediaType":"image/png"}'`.
+Local paths are not Host paths; parts preserve order. Do not bypass SDK staging
+or file-bearing child refusal. `file read ID HOST_PATH --offset N --length N`
+and `attachment read ID REF_JSON` return passive base64 data and official
+metadata, never local files. Use complete official image reference JSON.
+`subagent models get` / `subagent models set --enabled true --allowed-models
+'[{"provider":"p","model":"m"}]'` uses a same-root read and two-field CAS.
+Do not invent a capture from revision, retry conflicts or treat
+accepted-unverified as confirmed. Settings apply to future Sessions.

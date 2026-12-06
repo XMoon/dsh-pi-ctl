@@ -67,5 +67,8 @@ test('configuration sets use exact owned methods, retain commit or queued Plan r
   expect(body(unknown)).toMatchObject({ kind: 'unknown', commandId: 'official-command' })
   expect(operations()).toHaveLength(18)
   expect(run(['plan', 'set', 'one', 'maybe']).status).toBe(2)
+  const syntax = run(['model', 'set', 'one', 'p'])
+  expect(syntax.status).toBe(2)
+  expect(body(syntax).kind).toBe('error')
   expect(operations()).toHaveLength(18)
 })

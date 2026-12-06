@@ -63,7 +63,7 @@ Host 的身份和连接状态。两者都不会启动或修改 Host。
 | `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
 | `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns` |
 | `session wait <id>` | 等待 idle / input-required / timeout；`--timeout-ms`、`--after-seq`、`--max-messages` |
-| `session send <id> [text]` | 一次文本投递；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 二选一 |
+| `session send <id> [text]` | 一次投递（文本/附件）；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 互斥，支持附件 |
 | `session resolve <id> <request-id>` | 对账原请求的接受证据；`--max-messages`、`--page-limit` |
 | `session follow <id>` | 实时 NDJSON 观察，直到中断或真实终态错误；不是冷会话被动读取 |
 
@@ -121,6 +121,41 @@ Plan 的 pending 可能表示已接受但尚未应用；保留实际 active/pend
 `session policy ID` 独立读取 live-only approval/sandbox policy，
 冷会话不可用；未安装的 policy service 不推测默认值。无 policy 写入入口。
 
+## 命令、技能、文件与附件
+
+`command list ID` / `command run ID '/literal command'` 使用官方 Host
+命令目录和执行入口；`skill list ID` 只返回技能描述，调用技能通过
+`session send ID '/skill-name ...'`。command 的 completed 保留官方
+commandId 与 success/error，not-matched 不伪造 ID，unknown 不重发。
+
+send 和 command run 均支持重复 `--attachment '<JSON>'`。路径是 CLI 本地
+文件路径，图片必须显式声明 MIME；普通文件默认使用 basename。先读取
+本地字节，再连接 Host，由 SDK 负责正式 staging/权限；附件按给定顺序，
+send 的文本在附件之前，也可只发送附件。文件型子 Agent 输入由 SDK 拒绝。
+
+```sh
+dsh-pi-ctl --json session send "$SID" "Inspect these" \
+  --attachment '{"type":"image","path":"photo.png","mediaType":"image/png"}' \
+  --attachment '{"type":"file","path":"report.bin","name":"report.bin"}'
+dsh-pi-ctl --json command run "$SID" '/inspect' \
+  --attachment '{"type":"file","path":"report.bin"}'
+dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --offset 0 --length 4096
+dsh-pi-ctl --json attachment read "$SID" "$IMAGE_REF_JSON"
+```
+
+`file read ID HOST_PATH [--base-file PATH --offset N --length N]` 的路径、范围
+由 Host 解析；`attachment read ID REF_JSON` 接受完整官方图片引用（不只是 ID）。
+两者被动读取，data 为 base64，encoding 为 base64，保留 SDK 元数据，
+不自动翻页或覆盖本地文件。not-dispatched 只证明业务未发出，不保证
+已 staging 的文件即时删除。
+
+`subagent models get` 读取 effective/inherited/writable/revision；
+`subagent models set --enabled true --allowed-models
+'[{"provider":"provider-id","model":"model-id"}]'` 在同一 Client 内读原 capture
+并一次写两字段。disabled 可使用空数组；confirmed 为官方确认，
+accepted-unverified（退出 3）不等于失败或已确认，conflict 不重试。
+该设置影响未来新建顶层 Session，不重写已有 Agent policy。
+
 ## Agent 与脚本合同
 
 `--json` 输出一个 JSON 结果，保留 SDK 的 `kind/code/message/requestId/value`；
@@ -138,7 +173,7 @@ follow 始终输出 NDJSON，每行一个类型化帧：
 
 不把 state 或 baseline 当新 durable event；断开/旧 generation 不续写，显式重新
 连接获得新的 baseline。follow 不在 idle 时自动退出。退出码：0 成功/接受，1
-明确业务失败，2 参数或配置错误，3 unknown，4 Runtime/Host/连接/不兼容/失效或本地输出失败，
+明确业务失败，2 参数或配置错误，3 unknown/accepted-unverified/部分发布，4 Runtime/Host/连接/不兼容/失效或本地输出失败，
 5 wait timeout，6 input-required，130/143 SIGINT/SIGTERM。已知 unknown 优先于信号
 退出码；已知写入结果不会因本地 cleanup 错误丢失，cleanup 失败另报 stderr。
 若 stdout 失败，CLI 尽可能在 stderr 输出已取得的 JSON write receipt，

@@ -99,3 +99,27 @@ test('stdout failure after a committed mutation retains the exact commit receipt
     await exited
   }
 }, 8000)
+
+test('signal during an unsignalled SDK write closes the owned root, preserving unknown settlement', async () => {
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'rename', 'one', 'new title'], { FIXTURE_RENAME: 'pending' })
+  const exited = once(child, 'close')
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!operations().some(row => row.method === 'rename')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('rename not reached: ' + stderr)
+      await delay(10)
+    }
+    child.kill('SIGINT')
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('rename not settled') })])
+    expect(code, stdout + stderr).toBe(3)
+    expect(signal).toBeNull()
+    expect(JSON.parse(stdout)).toMatchObject({ kind: 'unknown' })
+    expect(scene.calls().map(row => row.method)).toEqual(['attach', 'openSession', 'rename', 'close', 'rename.settled', 'session.close'])
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
