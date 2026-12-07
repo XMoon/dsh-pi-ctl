@@ -9,21 +9,15 @@ installation, automatic Host launch, or private Session storage access.
 ## Prerequisites
 
 - Node 24.9 or later within Node 24, DSH `0.2.2-rc.5`.
-- A user-selected Profile with a qualified PiTUI Native Client (API 1, Host
-  protocol `dsh-pi-tui/local/3`, including [#1068](https://github.com/XMoon/dsh-pi-tui/pull/1068)).
-  The older published 0.5.9 artifact does not automatically meet this requirement.
+- A user-selected Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui) installed,
+  whose Native Client supports API 1 and Host protocol `dsh-pi-tui/local/3`.
 - An already-running same-user daemon on Linux or macOS. Windows Native Host
   is not supported. The CLI never starts, repairs or upgrades the daemon.
 
-This is a local v0.1.0 release candidate, not an npm release. The real macOS
-Host path is qualified; real Linux Host release qualification is still required.
-The first release will follow a qualified public PiTUI release, with the
-actual minimum compatible version confirmed then. After publication, install
-with `npm install -g @xmoon76/dsh-pi-ctl`. For now, use `mise run setup`,
-`mise run check`, then `npm pack` to build and install the local candidate:
+## Installation
 
 ```sh
-npm install -g ./xmoon76-dsh-pi-ctl-0.1.0.tgz
+npm install -g @xmoon76/dsh-pi-ctl
 ```
 
 ## Configuration and connection

@@ -1,6 +1,6 @@
 # Changelog / 更新日志
 
-## 0.1.0 (unreleased / 尚未发布)
+## 0.1.0
 
 ### English
 
@@ -20,9 +20,9 @@ daemon, using the Native Client installed in the selected DSH Profile.
 - JSON results preserve admission, unknown and partial-publication semantics;
   interruption releases local observations without implicitly cancelling Host work.
 
-Requires Node 24, DSH 0.2.2-rc.5 and a qualified PiTUI Native Client
-(API 1, local/3). The exact public PiTUI compatibility floor will be set
-after its qualifying release. Linux Host qualification remains pending.
+Requires Node 24.9 or later within Node 24, DSH 0.2.2-rc.5 and a PiTUI
+Native Client supporting API 1 and Host protocol `dsh-pi-tui/local/3`.
+Supports Linux and macOS.
 
 ### 简体中文
 
@@ -42,6 +42,5 @@ Native Client 管理已有 PiTUI Daemon。
 - JSON 保留接受、unknown、部分发布等真实语义；中断只释放本地观察，
   不隐式取消 Host 工作。
 
-需要 Node 24、DSH 0.2.2-rc.5 及合格的 PiTUI Native Client
-（API 1、local/3）。正式 PiTUI 兼容版本下限待其合格制品发布后确定，
-Linux Host 资格仍待验证。
+需要 Node 24.9 或以上的 24.x、DSH 0.2.2-rc.5 及支持 API 1 和 Host protocol
+`dsh-pi-tui/local/3` 的 PiTUI Native Client。支持 Linux 和 macOS。

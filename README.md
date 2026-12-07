@@ -9,20 +9,15 @@ Profile 已安装的 Native Client，不安装第二套 DSH/SDK，不启动 Host
 ## 前置条件
 
 - Node.js 24.9 或以上的 24.x，DSH `0.2.2-rc.5`。
-- 用户指定的 Profile 已安装合格的 PiTUI Native Client（API 1、Host protocol
-  `dsh-pi-tui/local/3`，含 [#1068](https://github.com/XMoon/dsh-pi-tui/pull/1068)）。
-  已发布的旧 0.5.9 制品并不自动满足这一条件。
+- 用户指定的 Profile 已安装 [PiTUI](https://github.com/XMoon/dsh-pi-tui)，其 Native
+  Client 支持 API 1 和 Host protocol `dsh-pi-tui/local/3`。
 - Linux 或 macOS 上已有同用户运行的 Daemon。CLI 不支持 Windows Native Host，
   不自动启动、修复或升级 Daemon。
 
-当前为本地 v0.1.0 发布候选，尚未发布到 npm。macOS 的真实 Host 路径已验证；
-Linux 的真实 Host 发布资格须另行核验。首发将跟随合格的 PiTUI 正式发布，
-届时明确实际最低兼容版本。首发后可通过 `npm install -g @xmoon76/dsh-pi-ctl`
-安装。当前仅安装本地候选：开发机上使用 `mise run setup`、
-`mise run check`，构建后可用 `npm pack` 生成 tarball：
+## 安装
 
 ```sh
-npm install -g ./xmoon76-dsh-pi-ctl-0.1.0.tgz
+npm install -g @xmoon76/dsh-pi-ctl
 ```
 
 ## 配置和连接
