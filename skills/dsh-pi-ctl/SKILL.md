@@ -28,6 +28,12 @@ dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
 ```
 
+Default search matches Session ID/title/cwd and member Workspace name/path
+without the content index. Use `--content` for indexed message content;
+`--all` returns separate result envelopes at `value.metadata` and
+`value.content`, with a nonzero exit if either fails. Keep successful
+metadata results even if content search is unavailable.
+
 ## Submission and observation
 
 - Send only when authorized. Default queue does not steer the current turn;

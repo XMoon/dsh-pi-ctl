@@ -55,7 +55,7 @@ Host 的身份和连接状态。两者都不会启动或修改 Host。
 | 命令 | 语义 |
 | --- | --- |
 | `session list` | Host 顺序的会话列表 |
-| `session search <query>` | 官方消息内容搜索；索引未启用会明确失败 |
+| `session search <query> [--content\|--all]` | 默认搜索会话元数据，无需内容索引；可选内容搜索或两者 |
 | `session info <id>` | 被动读取会话元数据 |
 | `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
 | `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns` |
@@ -168,7 +168,13 @@ accepted-unverified（退出 3）不等于失败或已确认，conflict 不重�
 人类模式为可读的结构化输出。send 在 stderr 提前报告官方 mint 的 requestId，
 这不是接受 ACK。接受结果仅证明官方 admission，unknown 表示尚不能证明结果；
 保留原 ID，通过 resolve 对账，**不要自动重发**。read 保留实际 cursor/records/
-hasMore，wait 保留实际 reason/state/output/truncated，search unavailable 不是空列表。
+hasMore，wait 保留实际 reason/state/output/truncated。
+
+默认 search 在官方会话列表和 Workspace 成员关系中，按 ID、标题、cwd、
+Workspace 名称或路径进行不区分大小写的子串匹配，返回 `value.items`。
+`--content` 使用官方消息内容索引，保留命中片段及 hasMore；索引不可用时
+明确失败。`--all` 在 `value.metadata` 和 `value.content` 中分别保留两种
+完整结果，任一失败均返回非零退出码，不将 unavailable 当作空列表。
 
 follow 始终输出 NDJSON，每行一个类型化帧：
 

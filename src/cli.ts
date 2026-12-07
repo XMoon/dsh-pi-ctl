@@ -160,12 +160,42 @@ session.command('list').description('List Sessions in Host order')
     requireMethod(client, 'listSessions')
     return client.listSessions({ signal })
   }))
-session.command('search <query>').description('Search message content through the Host index')
-  .action(async (query: string) => {
+async function searchMetadata(client: NativeClient, query: string): Promise<Result> {
+  requireMethod(client, 'listSessions')
+  requireMethod(client, 'listWorkspaces')
+  const sessions = await client.listSessions({ signal })
+  if (sessions.kind !== 'ok') return sessions
+  if (signal.aborted) return notDispatched()
+  const workspaces = await untilInterrupted(client, () => client.listWorkspaces())
+  if (workspaces.kind !== 'ok') return workspaces
+  const needle = query.trim().toLowerCase()
+  const matches = (value: string | undefined) => value?.toLowerCase().includes(needle) ?? false
+  const members = new Set(workspaces.value.items
+    .filter(row => matches(row.title) || matches(row.path))
+    .flatMap(row => row.sessionIds))
+  return { kind: 'ok', value: { items: sessions.value.filter(row =>
+    matches(row.sessionId) || matches(row.title) || matches(row.cwd) || members.has(row.sessionId)) } }
+}
+
+async function searchContent(client: NativeClient, query: string): Promise<Result> {
+  if (typeof client.searchSessions !== 'function') {
+    return { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: 'Installed Native Client does not support searchSessions' }
+  }
+  return client.searchSessions(query, { signal })
+}
+
+session.command('search <query>').description('Search Session metadata (no content index required)')
+  .addOption(new Option('--content', 'Search indexed message content only').conflicts('all'))
+  .addOption(new Option('--all', 'Search metadata and indexed content separately').conflicts('content'))
+  .action(async (query: string, opts: { content?: boolean; all?: boolean }) => {
     nonempty(query, 'query')
     await runCommand(async client => {
-      requireMethod(client, 'searchSessions')
-      return client.searchSessions(query, { signal })
+      if (opts.content) return searchContent(client, query)
+      const metadata = await searchMetadata(client, query)
+      if (!opts.all) return metadata
+      const content = signal.aborted ? notDispatched() : await searchContent(client, query)
+      const outcome = metadata.kind !== 'ok' ? metadata : content
+      return { ...outcome, value: { metadata, content } }
     })
   })
 

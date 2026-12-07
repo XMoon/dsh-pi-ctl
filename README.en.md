@@ -58,7 +58,7 @@ starts or modifies the Host.
 | Command | Meaning |
 | --- | --- |
 | `session list` | Sessions in Host order |
-| `session search <query>` | Official message-content search; a disabled index is an explicit failure |
+| `session search <query> [--content\|--all]` | Metadata search without a content index; optionally search content or both |
 | `session info <id>` | Passive Session metadata |
 | `session status <id>` | Passive active/running/queue/cursor/pendingInput |
 | `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns` |
@@ -194,7 +194,14 @@ Send reports the official minted requestId on stderr before dispatch, not
 an acceptance ACK. Acceptance proves admission only. Unknown means the
 outcome is not proven: preserve the original id, reconcile via resolve, and
 **never automatically resend**. Read preserves cursor/records/hasMore, wait
-preserves reason/state/output/truncated, and search unavailable is not empty.
+preserves reason/state/output/truncated.
+
+Default search matches Session ID, title, cwd, and the official member
+Workspace name or path by case-insensitive substring, returning
+`value.items`. `--content` uses the official message index and preserves
+snippets and hasMore; an unavailable index is an explicit failure.
+`--all` retains the independent result envelopes in `value.metadata`
+and `value.content`; either failure returns a nonzero exit, not an empty list.
 
 Follow always emits NDJSON, one typed frame per line:
 

@@ -56,7 +56,17 @@ export function consumer() {
       const parts = content => content.map(part => part.type === 'text' ? part : { ...part, bytes: Array.from(part.bytes) })
       return {
         status() { return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
-        async listSessions() { return success('listSessions', [], [{ sessionId: 'one', running: false, agentAvailable: false }]) },
+        async listSessions() {
+          if (process.env.FIXTURE_SEARCH_ROSTER === 'unavailable') {
+            record('listSessions')
+            return { kind: 'unavailable', code: 'gateway/internal', message: 'No current roster' }
+          }
+          return success('listSessions', [], process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? [
+            { sessionId: 'one', title: 'Build Release', cwd: '/host/release', running: false, agentAvailable: false },
+            { sessionId: 'two', title: 'Other', cwd: '/host/other', running: false, agentAvailable: false },
+            { sessionId: 'three', cwd: '/host/project', running: false, agentAvailable: false },
+          ] : [{ sessionId: 'one', running: false, agentAvailable: false }])
+        },
         async searchSessions(query) {
           record('searchSessions', [query])
           if (process.env.FIXTURE_SEARCH === 'disabled') return { kind: 'unavailable', code: 'gateway/internal', message: 'Index disabled' }
@@ -99,7 +109,7 @@ export function consumer() {
             record('listWorkspaces')
             return { kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'No current registry' }
           }
-          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: 'Project', sessionIds: ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
+          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? 'Project Cabinet' : 'Project', sessionIds: ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
         },
         async createWorkspace(path) {
           record('createWorkspace', [path])

@@ -40,7 +40,7 @@ async function interruptSend(env, ready, interrupt) {
 test('passive reads route to the exact root methods without opening a Session', () => {
   for (const [args, value] of [
     [['list'], [{ sessionId: 'one', running: false }]],
-    [['search', 'exact query'], { items: [{ sessionId: 'one', snippet: 'exact query' }] }],
+    [['search', 'exact query', '--content'], { items: [{ sessionId: 'one', snippet: 'exact query' }] }],
     [['info', 'one'], { sessionId: 'one' }],
     [['status', 'one'], { active: false, queue: null }],
     [['read', 'one', '--before-seq', '12', '--through-seq', '-1', '--max-messages', '5', '--min-messages', '2', '--min-turns', '1'], { cursor: 12, hasMore: true }],
@@ -84,9 +84,60 @@ test('SIGINT after mint preserves the SDK unknown receipt and takes precedence o
 }, 8000)
 
 test('disabled search is not a successful empty roster', () => {
-  const result = run(['search', 'marker'], { FIXTURE_SEARCH: 'disabled' })
+  const result = run(['search', 'marker', '--content'], { FIXTURE_SEARCH: 'disabled' })
   expect(result.status).toBe(4)
   expect(body(result)).toMatchObject({ kind: 'unavailable', code: 'gateway/internal' })
+})
+
+test('default search uses only official roster metadata and Workspace membership even with a disabled content index', () => {
+  const env = { FIXTURE_SEARCH_ROSTER: 'metadata', FIXTURE_SEARCH: 'disabled' }
+  for (const [query, ids] of [
+    [' TWO ', ['two']],
+    ['BUILD', ['one']],
+    ['/host/other', ['two']],
+    ['Project', ['one', 'three']],
+    ['Cabinet', ['one']],
+    ['/host/project', ['one', 'three']],
+    ['not found', []],
+  ]) {
+    const result = run(['search', query], env)
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(body(result).kind).toBe('ok')
+    expect(body(result).value.items.map(row => row.sessionId)).toEqual(ids)
+  }
+  expect(methods()).toEqual(Array(7).fill(['attach', 'listSessions', 'listWorkspaces', 'close']).flat())
+})
+
+test('metadata search preserves roster failures rather than reporting no matches', () => {
+  for (const env of [{ FIXTURE_SEARCH_ROSTER: 'unavailable' }, { FIXTURE_WORKSPACES: 'unavailable' }]) {
+    const result = run(['search', 'one'], env)
+    expect(result.status).toBe(4)
+    expect(body(result).kind).toBe('unavailable')
+    expect(body(result)).not.toHaveProperty('value')
+  }
+  expect(methods()).toEqual(['attach', 'listSessions', 'close', 'attach', 'listSessions', 'listWorkspaces', 'close'])
+})
+
+test('all search keeps independent metadata and content results and reports incomplete search as nonzero', () => {
+  for (const mode of ['enabled', 'disabled']) {
+    const result = run(['search', ' BUILD ', '--all'], { FIXTURE_SEARCH_ROSTER: 'metadata', FIXTURE_SEARCH: mode })
+    expect(result.status).toBe(mode === 'disabled' ? 4 : 0)
+    expect(body(result)).toMatchObject({
+      kind: mode === 'disabled' ? 'unavailable' : 'ok',
+      value: {
+        metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+        content: mode === 'disabled' ? { kind: 'unavailable', code: 'gateway/internal' } : {
+          kind: 'ok', value: { items: [{ sessionId: 'one', snippet: ' BUILD ' }], hasMore: false },
+        },
+      },
+    })
+  }
+  const unavailable = run(['search', 'BUILD', '--all'], { FIXTURE_WORKSPACES: 'unavailable' })
+  expect(unavailable.status).toBe(4)
+  expect(body(unavailable)).toMatchObject({ kind: 'unavailable', value: { metadata: { kind: 'unavailable' }, content: { kind: 'ok' } } })
+  expect(methods()).toEqual(Array(3).fill(['attach', 'listSessions', 'listWorkspaces', 'searchSessions', 'close']).flat())
+  expect(run(['search', 'BUILD', '--all', '--content']).status).toBe(2)
+  expect(methods()).toHaveLength(15)
 })
 
 test('wait keeps the official stopping reason and output and maps distinct exits', () => {
