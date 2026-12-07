@@ -5,7 +5,7 @@ import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
 import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute } from '@xmoon76/dsh-pi-tui/native-client'
-import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type GlobalOptions } from './config.js'
+import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
 import { smartInstall } from './install.js'
@@ -132,6 +132,12 @@ for (const [entry, description] of [
 }
 
 const settings = program.command('config').description('Inspect or manage CLI configuration')
+function saveConfigEdit(config: Config, stored: Config['stored']): void {
+  saveConfig(config, stored)
+  if (config.stored.profile !== undefined && config.stored.dsh_home !== stored.dsh_home) {
+    process.stderr.write('The saved Profile may not be valid in the new DSH home. Check config profiles or run config select.\n')
+  }
+}
 settings.action(() => {
   const config = loadConfig(program.opts<GlobalOptions>())
   output({ kind: 'ok', value: { path: config.configPath, ...configView(config) } })
@@ -148,7 +154,7 @@ settings.command('set <key> <value>').description('Set a persistent CLI configur
     const field = configKey(key)
     const config = loadConfig(program.opts<GlobalOptions>(), process.env, true)
     const stored = storedValue(field, value)
-    saveConfig(config, { ...config.stored, [field]: stored })
+    saveConfigEdit(config, { ...config.stored, [field]: stored })
     output({ kind: 'ok', value: { key: field, stored, path: config.configPath } })
   })
 settings.command('unset <key>').description('Remove a persistent CLI configuration value')
@@ -156,8 +162,9 @@ settings.command('unset <key>').description('Remove a persistent CLI configurati
     const field = configKey(key)
     const config = loadConfig(program.opts<GlobalOptions>())
     if (Object.hasOwn(config.stored, field)) {
-      delete config.stored[field]
-      saveConfig(config, config.stored)
+      const stored = { ...config.stored }
+      delete stored[field]
+      saveConfigEdit(config, stored)
     }
     output({ kind: 'ok', value: { key: field, path: config.configPath } })
   })

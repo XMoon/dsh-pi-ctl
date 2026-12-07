@@ -48,10 +48,16 @@ export async function smartInstall(
   const runtime = await profileEnvironment(selected)
   const current = installed(runtime, selected.profile)
   const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal)
+  const guidance = [
+    ...(plan.upgradeDshRecommended ? [`DSH ${plan.recommendedDsh} is recommended. Upgrade DSH with its original installation manager (mise, npm, pnpm or source); CTL does not upgrade DSH.`] : []),
+    'Before changing DSH runtime or Host protocol, or first updating a Host that predates the root-owned runtime, finish active work, back up the Profile and data, explicitly stop the old Host, update, then start it with the supported pairing.',
+    'For a root-owned Host with the same DSH runtime and compatible wire protocol, the package update can leave the Host running; explicitly run daemon restart to adopt the installed build. CTL never automatically stops, starts or restarts the Host during installation.',
+  ]
   const value = {
     profile: selected.profile, dshHome: runtime.dshHome, installed: current.version,
     enabled: current.enabled, ...plan,
     downgrade: plan.target !== null && current.version !== null && semver.gt(current.version, plan.target),
+    guidance,
   }
   if (!plan.compatible || plan.target === null) return { kind: 'rejected', code: 'CTL_NO_COMPATIBLE_RELEASE', message: plan.problems.join('; '), value }
   if (options.check) return { kind: 'ok', value }
@@ -66,11 +72,11 @@ export async function smartInstall(
   }
   if (options.human) {
     process.stderr.write(formatResult({ kind: 'ok', value }, false))
-    if (plan.upgradeDshRecommended) process.stderr.write(`DSH ${plan.recommendedDsh} is recommended. Upgrade DSH with its existing package manager first, or continue with this compatible release.\n`)
-    process.stderr.write('Finish active work before incompatible upgrades. CTL does not restart the Host.\n')
     if (!/^y(es)?$/i.test((await chooseLine(`Install PiTUI ${plan.target}? [y/N] `, signal)).trim())) {
       throw new CliError('CTL_SELECTION_CANCELLED', 'Installation cancelled.', 2)
     }
+  } else {
+    for (const advice of guidance) process.stderr.write(advice + '\n')
   }
   const invocation = officialInvocation({ ...selected, dshHome: runtime.dshHome }, [
     'plugin', '--profile', selected.profile, '--', 'add', SDK + '@' + plan.target,

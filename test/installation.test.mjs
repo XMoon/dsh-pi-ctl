@@ -89,6 +89,9 @@ test('online check resolves a published compatible version without attaching or 
     const result = run(['--json', ...args])
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(body(result).value).toMatchObject({ target: '0.5.9', compatible: true, nativeCompatibility: 'not-verified', installed: '1.0.0', downgrade: true })
+    const guidance = body(result).value.guidance.join('\n')
+    expect(guidance).toMatch(/DSH runtime or Host protocol.*predates the root-owned runtime.*back up.*stop.*update.*start/)
+    expect(guidance).toMatch(/root-owned Host.*same DSH runtime.*wire protocol.*daemon restart/)
   }
   expect(readFileSync(scene.config, 'utf8')).toBe(before)
   expect(installerCalls()).toEqual([])
@@ -100,6 +103,7 @@ test('older DSH gets the published historical pairing and upgrade advice, but no
   const result = run(['--json', 'install', '--check'])
   expect(result.status).toBe(0)
   expect(body(result).value).toMatchObject({ target: '0.5.5', historical: true, upgradeDshRecommended: true, recommendedDsh: current })
+  expect(body(result).value.guidance.join('\n')).toContain('DSH ' + current)
   const rejected = run(['--profile', 'new', 'install'])
   expect(rejected.status).toBe(1)
   expect(body(rejected).code).toBe('CTL_HISTORICAL_REQUIRES_VERSION')
@@ -115,6 +119,7 @@ test('unsupported or unlisted DSH, wrong requested version, and failed metadata 
     const result = run(['--json', 'upgrade', '--check'])
     expect(result.status).toBe(1)
     expect(body(result).value).toMatchObject({ compatible: false, target: null })
+    if (dsh === '0.2.2-rc.2') expect(body(result).value.guidance.join('\n')).toMatch(/recommended.*original installation manager/)
   }
   runtime(current)
   expect(run(['--json', 'install', '0.5.5', '--check']).status).toBe(1)
@@ -128,6 +133,8 @@ test('installation dispatches one exact version and reads it back; same version 
   const result = run(['--profile', 'new', 'install', '--', '--no-progress'])
   expect(result.status, result.stdout + result.stderr).toBe(0)
   expect(body(result).value).toMatchObject({ installed: '0.5.9', changed: true, enabled: true })
+  expect(result.stderr).toMatch(/back up.*stop.*update.*start/)
+  expect(result.stderr).toMatch(/same DSH runtime.*daemon restart/)
   expect(installerCalls()).toEqual([[
     'plugin', '--profile', 'new', '--', 'add', name + '@0.5.9', '--save-exact',
     '--registry=https://registry.npmjs.org/', '--config.@xmoon76:registry=https://registry.npmjs.org/', '--no-progress',

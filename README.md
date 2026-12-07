@@ -25,7 +25,11 @@ dsh-pi-ctl install
 Runtime 和 npm 元数据选择 PiTUI 版本；`upgrade --check` 查看推荐版本，
 `upgrade` 执行兼容升级。可显式指定精确版本或 npm Tag（如 `next`）。
 旧 DSH 优先建议通过原安装管理器升级，也可明确选择历史兼容版。
-CTL 不自动升级 DSH，不自动重启 Host；不兼容升级前应先结束正在运行的工作。
+跨 DSH Runtime 或 Host 协议升级，或首次更新早于 root-owned runtime 的旧 Host 时，
+先结束运行中的工作、备份 Profile 和数据、显式停止旧 Host，再更新并以受支持的配对启动。
+同 Runtime、同协议的 root-owned Host 可在安装新包时继续运行；采用新 build 需要显式执行
+`daemon restart`。参见 [PiTUI Daemon 指南](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/daemon.md)。
+CTL 不升级 DSH，安装时不自动启动、停止或重启 Host。
 
 ```sh
 dsh-pi-ctl upgrade --check
@@ -89,7 +93,8 @@ dsh-pi-ctl config unset dsh_home
 dsh-pi-ctl config path
 ```
 
-Config 命令仅修改 CLI 自身配置；临时全局参数或环境变量不写回默认值。
+Config 命令仅修改 CLI 自身配置；更改持久 DSH Home 后原 Profile 可能失效，
+请通过 `config profiles` 核对或执行 `config select`。临时全局参数或环境变量不写回默认值。
 
 ```sh
 dsh-pi-ctl daemon start

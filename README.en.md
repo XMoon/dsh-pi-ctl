@@ -28,9 +28,14 @@ published PiTUI releases against the DSH compatibility matrix, actual
 runtime and npm metadata. `upgrade --check` previews the recommendation;
 `upgrade` installs the compatible version. An exact version or npm tag
 such as `next` is optional. Older DSH releases may require upgrading DSH
-with its original package manager, or explicitly selecting a historical
-compatible PiTUI version. CTL does not upgrade DSH or restart the Host.
-Finish active work before incompatible upgrades.
+with its original installation manager, or explicitly selecting a historical
+compatible PiTUI version. Before changing DSH runtime or Host protocol, or
+first updating a Host that predates the root-owned runtime, finish active work,
+back up the Profile and data, explicitly stop the old Host, update, then start
+it with the supported pairing. A same-runtime, same-protocol root-owned Host
+can remain running during package installation; explicitly run `daemon restart`
+to adopt the installed build. See the [PiTUI daemon guide](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/daemon.md).
+CTL never upgrades DSH or automatically starts, stops or restarts the Host during installation.
 
 ```sh
 dsh-pi-ctl upgrade --check
@@ -101,8 +106,9 @@ dsh-pi-ctl config unset dsh_home
 dsh-pi-ctl config path
 ```
 
-Config commands manage only CLI settings. Temporary global options or
-environment overrides do not write back defaults.
+Config commands manage only CLI settings. Changing the saved DSH home may
+invalidate the saved Profile; check `config profiles` or run `config select`.
+Temporary global options or environment overrides do not write back defaults.
 
 ```sh
 dsh-pi-ctl daemon start
