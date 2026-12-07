@@ -1,24 +1,36 @@
 # dsh-pi-ctl
 
-面向 Agent 和脚本的 DeepSeek Harness PiTUI 本地 Daemon 管理 CLI。直接使用所选
-Profile 已安装的 Native Client，不安装第二套 DSH/SDK，不启动 Host，不读取私有
-会话存储。
+DeepSeek Harness PiTUI 的统一命令行入口，支持交互启动和 Agent 自动化。
+原生启动委派官方 DSH；业务命令直接使用所选 Profile 已安装的 Native Client，
+不安装第二套 DSH/SDK，不隐式启动 Host，不读取私有会话存储。
 
 [English](README.en.md) · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
 
 ## 前置条件
 
-- Node.js 24.9 或以上的 24.x，DSH `0.2.2-rc.5`。
+- Node.js 24.9 或以上的 24.x，Linux 或 macOS，已安装 DSH。
+- Native 业务命令需要 DSH `0.2.2-rc.5`。
 - 用户指定的 Profile 已安装 [PiTUI](https://github.com/XMoon/dsh-pi-tui)，其 Native
   Client 支持 API 1 和 Host protocol `dsh-pi-tui/local/3`。
-- Linux 或 macOS 上已有同用户运行的 Daemon。CLI 不支持 Windows Native Host，
-  不自动启动、修复或升级 Daemon。
+- Native 业务命令需要同用户运行的 Daemon；TUI 启动遵循 PiTUI 的 backend 配置。
 
 ## 安装
 
 ```sh
 npm install -g @xmoon76/dsh-pi-ctl
 ```
+
+## 启动 PiTUI
+
+```sh
+dsh-pi-ctl
+dsh-pi-ctl -c
+dsh-pi-ctl --session
+dsh-pi-ctl tui --session my-project --preset standard
+```
+
+无参数时仅在交互终端启动。将 CTL 全局选项放在 `tui` 前，后续参数原样交给官方
+DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于委派命令。
 
 ## 配置和连接
 

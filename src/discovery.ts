@@ -58,14 +58,17 @@ function packageAnchor(entry: string): string {
 export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: string; launcher: string } {
   let entry: string
   let anchor: string
+  let launcher: string
   if (config.dshAnchor !== undefined) {
     anchor = realpathSync(config.dshAnchor)
     const pkg = manifest(anchor)
     if (typeof pkg.bin?.dsh !== 'string') throw new Error('Invalid DSH package manifest')
     entry = realpathSync(join(dirname(anchor), pkg.bin.dsh))
+    launcher = entry
   } else {
-    const launcher = executable('dsh')
-    if (launcher === undefined) throw new Error('No executable dsh found on PATH; configure dsh_anchor')
+    const found = executable('dsh')
+    if (found === undefined) throw new Error('No executable dsh found on PATH; configure dsh_anchor')
+    launcher = found
     entry = realpathSync(launcher)
     if (entry !== launcher && basename(entry) === 'mise') {
       entry = realpathSync(execFileSync(entry, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
@@ -74,7 +77,7 @@ export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: 
   }
   const dsh = manifest(anchor)
   if (basename(anchor) !== 'package.json' || dsh.name !== DSH || typeof dsh.version !== 'string') throw new Error('Invalid DSH package manifest')
-  return { dshAnchor: anchor, dshVersion: dsh.version, launcher: entry }
+  return { dshAnchor: anchor, dshVersion: dsh.version, launcher }
 }
 
 export async function profileEnvironment(config: Config, runtime = locateRuntime(config)) {

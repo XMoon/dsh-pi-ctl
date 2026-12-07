@@ -1,24 +1,39 @@
 # dsh-pi-ctl
 
-An agent-first local daemon-management CLI for DeepSeek Harness PiTUI. It uses
-the Native Client already installed in the selected Profile: no second DSH/SDK
-installation, automatic Host launch, or private Session storage access.
+A unified CLI for DeepSeek Harness PiTUI, built for interactive use and agent
+automation. Launches use the official DSH entry; Native commands use the
+selected Profile's installed Native Client, without a second runtime, implicit
+Host startup, or private Session storage access.
 
 [简体中文](README.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
 ## Prerequisites
 
-- Node 24.9 or later within Node 24, DSH `0.2.2-rc.5`.
+- Node 24.9 or later within Node 24, Linux or macOS, and an installed DSH.
+- Native commands require DSH `0.2.2-rc.5`.
 - A user-selected Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui) installed,
   whose Native Client supports API 1 and Host protocol `dsh-pi-tui/local/3`.
-- An already-running same-user daemon on Linux or macOS. Windows Native Host
-  is not supported. The CLI never starts, repairs or upgrades the daemon.
+- Native commands require an existing same-user daemon. Interactive launch
+  respects PiTUI's backend configuration.
 
 ## Installation
 
 ```sh
 npm install -g @xmoon76/dsh-pi-ctl
 ```
+
+## Launch PiTUI
+
+```sh
+dsh-pi-ctl
+dsh-pi-ctl -c
+dsh-pi-ctl --session
+dsh-pi-ctl tui --session my-project --preset standard
+```
+
+No-argument launch requires an interactive terminal. Put CTL global options
+before `tui`; following arguments are passed unchanged to official DSH/PiTUI.
+Use `tui --help` for upstream help. CTL `--json` is not for delegated commands.
 
 ## Configuration and connection
 

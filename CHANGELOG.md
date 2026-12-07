@@ -4,8 +4,8 @@
 
 ### English
 
-Initial release of the independent Agent-first CLI for an existing PiTUI
-daemon, using the Native Client installed in the selected DSH Profile.
+Initial release of the unified PiTUI CLI for interactive launch and agent
+automation, using official DSH delegation and the selected Profile's Native Client.
 
 - TOML configuration commands, interactive Profile discovery and selection,
   automatic runtime discovery, doctor and Host status.
@@ -28,8 +28,7 @@ Supports Linux and macOS.
 
 ### 简体中文
 
-首个独立的 Agent-first CLI 版本，直接使用指定 DSH Profile 中安装的
-Native Client 管理已有 PiTUI Daemon。
+首个统一 PiTUI CLI 版本，支持官方交互启动和基于所选 Profile Native Client 的自动化。
 
 - TOML 配置管理、交互式 Profile 发现及选择、Runtime 自动发现、doctor 及 Host 状态查询。
 - Session 列表、无需索引的元数据搜索及可选内容搜索、被动读取、
