@@ -8,11 +8,36 @@ beforeEach(() => {
   scene = consumer()
   // The executable is the external launcher substitute, not a second parser.
   writeFileSync(join(dirname(scene.anchor), 'bin.js'), `#!/usr/bin/env node
-console.log(JSON.stringify({ argv: process.argv.slice(2), pid: process.pid, cwd: process.cwd(), home: process.env.DSH_HOME }))
+import { readFileSync } from 'node:fs'
+if (process.argv[4] === 'acp' && process.argv[5] === 'stdio') process.stdout.write(readFileSync(0))
+else console.log(JSON.stringify({ argv: process.argv.slice(2), pid: process.pid, cwd: process.cwd(), home: process.env.DSH_HOME }))
 process.exitCode = 7
 `, { mode: 0o755 })
   const runtime = JSON.parse(readFileSync(scene.anchor, 'utf8'))
   writeFileSync(scene.anchor, JSON.stringify({ ...runtime, version: '0.2.1-rc.5' }))
+})
+
+test('official management commands preserve the Profile and all upstream arguments', () => {
+  for (const entry of ['daemon', 'web', 'acp', 'plugin']) {
+    const args = ['status', '--unknown', 'a b', '', '--', '--profile', '世界']
+    const result = scene.run(['--config', scene.config, entry, ...args])
+    const expected = entry === 'plugin'
+      ? ['plugin', '--profile', scene.profile, '--', ...args]
+      : ['--profile', scene.profile, entry, ...args]
+    expect(result.status, result.stderr).toBe(7)
+    expect(JSON.parse(result.stdout).argv).toEqual(expected)
+    expect(JSON.parse(result.stdout).pid).toBe(result.pid)
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('ACP stdio retains input and output without CTL framing', () => {
+  const payload = 'hello\0世界\n'
+  const result = scene.run(['--config', scene.config, 'acp', 'stdio'], {}, payload)
+  expect(result.stdout).toBe(payload)
+  expect(result.stderr).toBe('')
+  expect(result.status).toBe(7)
+  expect(scene.calls()).toEqual([])
 })
 afterEach(() => scene.close())
 

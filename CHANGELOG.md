@@ -9,6 +9,7 @@ automation, using official DSH delegation and the selected Profile's Native Clie
 
 - TOML configuration commands, interactive Profile discovery and selection,
   automatic runtime discovery, doctor and Host status.
+- Transparent official daemon, Web, ACP and plugin management delegation.
 - Session listing, index-independent metadata search and optional content search,
   passive reads, queue/steer prompt submission,
   NDJSON follow, wait and request-ID acceptance reconciliation.
@@ -31,6 +32,7 @@ Supports Linux and macOS.
 首个统一 PiTUI CLI 版本，支持官方交互启动和基于所选 Profile Native Client 的自动化。
 
 - TOML 配置管理、交互式 Profile 发现及选择、Runtime 自动发现、doctor 及 Host 状态查询。
+- 官方 daemon、Web、ACP 和插件管理命令透明委派。
 - Session 列表、无需索引的元数据搜索及可选内容搜索、被动读取、
   queue/steer 消息投递、NDJSON 实时观察、
   wait 及基于 requestId 的接受结果对账。

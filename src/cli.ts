@@ -7,7 +7,7 @@ import { text as streamText } from 'node:stream/consumers'
 import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
-import { delegationRoute, delegate } from './delegation.js'
+import { delegationRoute, delegationArguments, delegate } from './delegation.js'
 import { discover, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
@@ -89,6 +89,15 @@ program
 
 program.command('tui [args...]').description('Launch PiTUI and forward official arguments')
   .action(() => { throw inputError('Place CTL global options before the official command.') })
+for (const [entry, description] of [
+  ['daemon', 'Delegate official daemon management'],
+  ['web', 'Delegate official Web frontend management'],
+  ['acp', 'Delegate official ACP listener or stdio'],
+  ['plugin', 'Delegate official Profile plugin management'],
+]) {
+  program.command(`${entry} [args...]`).description(description!)
+    .action(() => { throw inputError('Place CTL global options before the official command.') })
+}
 
 const settings = program.command('config').description('Inspect or manage CLI configuration')
 settings.action(() => {
@@ -660,13 +669,13 @@ try {
     if (parsed.unknown.length || parsed.operands.length) throw inputError('Invalid global options')
     const options = program.opts<GlobalOptions>()
     if (options.json) throw inputError('Official commands preserve upstream output; omit the CTL --json option.')
-    const canSelect = interactive(false)
+    const canSelect = interactive(false) && !(route.entry === 'acp' && route.args[0] === 'stdio')
     if (route.implicit && !canSelect) {
       program.outputHelp({ error: true })
       throw inputError('No interactive terminal. Specify a command or use --help.')
     }
     const config = await selectProfile(loadConfig(options), canSelect, controller.signal)
-    await delegate(config, ['--profile', config.profile, ...route.args], controller.signal)
+    await delegate(config, delegationArguments(route, config.profile), controller.signal)
   }
 } catch (error) {
   if (error instanceof CommanderError) {

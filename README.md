@@ -34,6 +34,10 @@ DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于�
 
 ## 配置和连接
 
+`daemon`、`web`、`acp`、`plugin` 也使用官方 CLI 委派。CTL 全局选项放在前面，
+后续参数及退出状态归 DSH。`plugin` 通过 DSH 的 pnpm 入口转发参数；
+`acp stdio` 必须明确或预先配置 Profile，不提示、不输出 CTL 自身内容。
+
 首次在交互终端使用时，CLI 从有效 DSH_HOME 发现已安装并启用的 PiTUI Profile；
 一个候选自动选择，多个由用户选择。默认配置保存所选 Home 和 Profile。
 非交互或 `--json` 模式必须明确提供或预先配置 Profile。默认读取

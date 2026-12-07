@@ -5,9 +5,14 @@ import { CliError, inputError } from './errors.js'
 
 export interface Delegation {
   prefix: string[]
-  entry: 'tui'
+  entry: 'tui' | 'daemon' | 'web' | 'acp' | 'plugin'
   args: string[]
   implicit: boolean
+}
+
+export function delegationArguments(route: Delegation, profile: string): string[] {
+  if (route.entry === 'plugin') return ['plugin', '--profile', profile, '--', ...route.args]
+  return ['--profile', profile, ...(route.entry === 'tui' ? [] : [route.entry]), ...route.args]
 }
 
 // Find the ownership boundary, not the upstream grammar. Commander still
@@ -27,6 +32,9 @@ export function delegationRoute(program: Command, argv: string[]): Delegation | 
   if (rest.length === 0) return { prefix, entry: 'tui', args: [], implicit: true }
   const first = rest[0]!
   if (first === 'tui') return { prefix, entry: 'tui', args: rest.slice(1), implicit: false }
+  if (first === 'daemon' || first === 'web' || first === 'acp' || first === 'plugin') {
+    return { prefix, entry: first, args: rest.slice(1), implicit: false }
+  }
   if (['-c', '--continue', '--session', '--preset'].includes(first.split('=', 1)[0]!)) {
     return { prefix, entry: 'tui', args: rest, implicit: false }
   }

@@ -35,6 +35,11 @@ No-argument launch requires an interactive terminal. Put CTL global options
 before `tui`; following arguments are passed unchanged to official DSH/PiTUI.
 Use `tui --help` for upstream help. CTL `--json` is not for delegated commands.
 
+`daemon`, `web`, `acp` and `plugin` also delegate to the official CLI. Put CTL
+global options first; the remaining arguments and exit status belong to DSH.
+`plugin` forwards its arguments through DSH's pnpm entry. `acp stdio` requires
+an explicit or configured Profile and never prompts or writes CTL output.
+
 ## Configuration and connection
 
 On first interactive use, discover installed and enabled PiTUI Profiles in
