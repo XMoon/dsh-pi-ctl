@@ -91,10 +91,15 @@ completed.
 ## Session and Workspace management
 
 `session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID]`
-creates a Session; without a location, the Host chooses its default. Host
-paths are passed verbatim, not resolved against the CLI filesystem.
+creates a Session. With `--cwd`, the Host canonicalizes the path and creates
+or reuses its Workspace, then creates a member Session. Host paths are passed
+verbatim, not resolved against the CLI filesystem. Without a location, the Host
+chooses its default without a membership guarantee. The cwd JSON result retains
+the committed Workspace result in `workspace`; an unresolved Workspace
+(`phase: "workspace"`) prevents Session creation. Session failure does not
+roll back a Workspace commit.
 `workspace list` returns the official registry, membership and global
-archive/pin sets; `workspace create /host/path` creates a Workspace.
+archive/pin sets; `workspace create /host/path` creates or reuses a Workspace.
 
 `session rename ID TITLE`, `session archive ID`, `session unarchive ID`
 and `session cancel ID` use the official management routes. Archive neither
@@ -102,6 +107,11 @@ deletes a Session nor stops activity; cancel's accepted result is admission
 only. Create's published-with-error preserves the real published Session id
 and exits 3; do not treat it as a failed creation. Committed means the actual
 acknowledged mutation.
+Ordinary Session writes (send, rename, queue mutations, configuration selection,
+command execution) read the official archive set before opening the Session.
+Archived or unavailable archive facts refuse the write; explicitly unarchive
+first. Reads and explicit stop controls remain available. This is CLI admission,
+not an atomic cross-Client write fence.
 
 ## Work management
 
@@ -109,6 +119,9 @@ acknowledged mutation.
 `queue edit ID ITEM TEXT`, `queue remove ID ITEM`, and `queue steer ID ITEM`
 address the queue item's id (not rpcId). Accepted is admission only; reread
 state for the actual result.
+Edit only replaces a currently queued text-only item. Attachment-bearing,
+nonqueued, missing or unreadable items are refused. The check uses an official
+pre-write snapshot, not a concurrent CAS.
 
 `job list ID` obtains one official whole-set roster of Session-owned and
 unowned Jobs. `job follow ID JOB [--from BYTE]` emits opened/output/status

@@ -25,7 +25,6 @@ test('Session create forwards exactly the selected Host location or the official
   for (const [args, input] of [
     [[], {}],
     [['--workspace', 'ws', '--preset', 'standard', '--id', 'requested'], { workspaceId: 'ws', agentPreset: 'standard', sessionId: 'requested' }],
-    [['--cwd', '/host/a/../b'], { cwd: '/host/a/../b' }],
   ]) {
     const result = run(['session', 'create', ...args])
     expect(result.status, result.stdout + result.stderr).toBe(0)
@@ -35,7 +34,35 @@ test('Session create forwards exactly the selected Host location or the official
   for (const args of [['session', 'create', '--workspace', 'ws', '--cwd', '/host'], ['session', 'create', '--cwd', 'relative'], ['workspace', 'create', 'relative']]) {
     expect(run(args).status).toBe(2)
   }
-  expect(operations()).toHaveLength(3)
+  expect(operations()).toHaveLength(2)
+})
+
+test('cwd creates or reuses the official Workspace before creating a member Session', () => {
+  const path = '/host/a/../b'
+  for (const mode of ['new', 'existing']) {
+    const result = run(['session', 'create', '--cwd', path, '--preset', 'standard', '--id', 'requested'], { FIXTURE_WORKSPACE: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(body(result)).toEqual({ kind: 'committed', value: { sessionId: 'created' }, workspace: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: mode === 'new' } })
+    expect(operations().slice(-2)).toEqual([{ method: 'createWorkspace', args: [path] }, { method: 'createSession', args: [{ workspaceId: 'ws', agentPreset: 'standard', sessionId: 'requested' }] }])
+  }
+  expect(operations()).toHaveLength(4)
+})
+
+test('cwd does not create a Session after an unresolved Workspace and retains a committed Workspace on partial or unknown Session creation', () => {
+  for (const [mode, exit] of [['unknown', 3], ['rejected', 1]]) {
+    const result = run(['session', 'create', '--cwd', '/host/project'], { FIXTURE_WORKSPACE: mode })
+    expect(result.status).toBe(exit)
+    expect(body(result)).toMatchObject({ kind: mode, phase: 'workspace' })
+  }
+  expect(operations()).toEqual(Array(2).fill({ method: 'createWorkspace', args: ['/host/project'] }))
+  for (const mode of ['partial', 'unknown']) {
+    const result = run(['session', 'create', '--cwd', '/host/project', '--id', 'requested'], { FIXTURE_CREATE: mode })
+    expect(result.status).toBe(3)
+    expect(body(result)).toMatchObject({ kind: mode === 'partial' ? 'published-with-error' : 'unknown', requestedSessionId: 'requested', workspace: { workspace: { workspaceId: 'ws' }, created: true } })
+    if (mode === 'partial') expect(body(result).sessionId).toBe('published')
+    expect(operations().slice(-2)).toEqual([{ method: 'createWorkspace', args: ['/host/project'] }, { method: 'createSession', args: [{ workspaceId: 'ws', sessionId: 'requested' }] }])
+  }
+  expect(operations()).toHaveLength(6)
 })
 
 test('partial Session publication and unknown create retain identity and never retry', () => {
@@ -70,6 +97,7 @@ test('rename and cancellation preserve distinct committed and admission receipts
   expect(cancel.status, cancel.stdout + cancel.stderr).toBe(0)
   expect(body(cancel)).toEqual({ kind: 'accepted' })
   expect(operations()).toEqual([
+    { method: 'listWorkspaces', args: [] },
     { method: 'openSession', args: ['one'] }, { method: 'rename', args: [title] }, { method: 'session.close', args: [] },
     { method: 'openSession', args: ['one'] }, { method: 'cancel', args: [] }, { method: 'session.close', args: [] },
   ])
@@ -93,12 +121,37 @@ test('stdout failure after a committed mutation retains the exact commit receipt
     expect(signal).toBeNull()
     expect(stderr).toContain('EPIPE')
     expect(stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse)).toContainEqual({ kind: 'committed', value: { title: 'new title', seq: 4 } })
-    expect(scene.calls().map(row => row.method)).toEqual(['attach', 'openSession', 'rename', 'session.close', 'close'])
+    expect(scene.calls().map(row => row.method)).toEqual(['attach', 'listWorkspaces', 'openSession', 'rename', 'session.close', 'close'])
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     await exited
   }
 }, 8000)
+
+test('archived Sessions refuse every ordinary targeted write before opening, but remain readable and allow explicit controls', () => {
+  const writes = [
+    ['session', 'send', 'old', 'text'], ['session', 'rename', 'old', 'title'],
+    ['queue', 'edit', 'old', 'item', 'text'], ['queue', 'remove', 'old', 'item'], ['queue', 'steer', 'old', 'item'],
+    ['model', 'set', 'old', 'p', 'm'], ['preset', 'set', 'old', 'standard'],
+    ['permission', 'set', 'old', 'ask'], ['plan', 'set', 'old', 'on'], ['command', 'run', 'old', '/inspect'],
+  ]
+  for (const args of writes) {
+    const result = run(args)
+    expect(result.status, args.join(' ') + result.stdout + result.stderr).toBe(1)
+    expect(body(result)).toMatchObject({ kind: 'rejected', code: 'CTL_SESSION_ARCHIVED' })
+  }
+  expect(operations()).toEqual(Array(writes.length).fill({ method: 'listWorkspaces', args: [] }))
+  const unavailable = run(['session', 'send', 'one', 'text'], { FIXTURE_WORKSPACES: 'unavailable' })
+  expect(unavailable.status).toBe(4)
+  expect(body(unavailable)).toMatchObject({ kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE' })
+  expect(operations().at(-1)).toEqual({ method: 'listWorkspaces', args: [] })
+  expect(operations()).toHaveLength(writes.length + 1)
+  for (const args of [['session', 'read', 'old'], ['session', 'cancel', 'old'], ['job', 'stop', 'old', 'job'], ['session', 'unarchive', 'old']]) {
+    const result = run(args)
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+  }
+  expect(operations().slice(writes.length + 1).map(row => row.method)).toEqual(['readSession', 'openSession', 'cancel', 'session.close', 'stopJob', 'setSessionArchived'])
+})
 
 test('signal during an unsignalled SDK write closes the owned root, preserving unknown settlement', async () => {
   const child = scene.start(['--config', scene.config, '--json', 'session', 'rename', 'one', 'new title'], { FIXTURE_RENAME: 'pending' })
@@ -117,7 +170,7 @@ test('signal during an unsignalled SDK write closes the owned root, preserving u
     expect(code, stdout + stderr).toBe(3)
     expect(signal).toBeNull()
     expect(JSON.parse(stdout)).toMatchObject({ kind: 'unknown' })
-    expect(scene.calls().map(row => row.method)).toEqual(['attach', 'openSession', 'rename', 'close', 'rename.settled', 'session.close'])
+    expect(scene.calls().map(row => row.method)).toEqual(['attach', 'listWorkspaces', 'openSession', 'rename', 'close', 'rename.settled', 'session.close'])
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     await exited

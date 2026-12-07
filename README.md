@@ -85,20 +85,29 @@ dsh-pi-ctl session follow "$SID"
 ## Session 与 Workspace 管理
 
 `session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID]`
-创建会话；不指定位置则由 Host 决定。Host 路径原样传递，不解析为本机路径。
+创建会话；`--cwd` 由 Host 规范化路径并创建或复用 Workspace，再创建其成员 Session。
+Host 路径原样传递，不解析为本机路径。不指定位置则使用 Host 默认，不保证 Workspace 归属。
+`--cwd` 的 JSON 结果保留官方 Workspace 提交结果（`workspace` 字段）及 Session 结果；
+Workspace 未确定时不创建 Session（`phase: "workspace"`），Session 创建失败时不回滚 Workspace。
 `workspace list` 返回官方 Workspace roster、成员关系及全局 archive/pin 集合；
-`workspace create /host/path` 创建 Workspace。
+`workspace create /host/path` 创建或复用 Workspace。
 
 `session rename ID TITLE`、`session archive ID`、`session unarchive ID`、
 `session cancel ID` 分别使用官方管理入口。archive 不删除会话、不停止活动；
 cancel 的 accepted 只表示请求获准。create 的 published-with-error 保留实际
 已发布会话 ID，退出 3，不能把它当作未创建。committed 返回实际提交事实。
+普通 Session 写入（投递、重命名、Queue 修改、配置选择、命令执行）在打开会话前
+读取官方归档集合；已归档或归档事实不可用时拒绝写入。先显式反归档再写入，
+不自动反归档或重试。读取和显式停止控制不受此限制。这是 CLI 准入检查，
+并非跨 Client 原子写入保护。
 
 ## Work 管理
 
 `queue list ID` 返回官方 Session 状态（冷会话 queue 为 null）；
 `queue edit ID ITEM TEXT`、`queue remove ID ITEM`、`queue steer ID ITEM`
 以 queue item 的 id（非 rpcId）操作，accepted 仅表示准入，需重读状态。
+edit 仅允许当前 queued 的纯文本条目；附件、其他 placement、缺失或不可读条目
+不会被替换。此检查基于写入前的官方快照，不是并发 CAS。
 
 `job list ID` 返回该 Session 自有及 unowned Job 的一次 whole-set roster。
 `job follow ID JOB [--from BYTE]` 输出 NDJSON 的 opened/output/status；

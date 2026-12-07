@@ -63,7 +63,7 @@ test('a closed stdout pipe preserves the accepted receipt and never repeats the 
   expect(result.stderr).toContain('EPIPE')
   expect(result.stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse))
     .toContainEqual({ kind: 'accepted', requestId: 'official-request' })
-  expect(methods()).toEqual(['attach', 'openSession', 'prompt', 'session.close', 'close'])
+  expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close'])
 }, 8000)
 
 test('SIGINT during a pending open closes the Client and settles without submitting a prompt', async () => {
@@ -71,7 +71,7 @@ test('SIGINT during a pending open closes the Client and settles without submitt
   expect(result.code, result.stdout + result.stderr).toBe(130)
   expect(result.signal).toBeNull()
   expect(body(result)).toMatchObject({ kind: 'closed' })
-  expect(methods()).toEqual(['attach', 'openSession', 'close', 'open.settled'])
+  expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'close', 'open.settled'])
 }, 8000)
 
 test('SIGINT after mint preserves the SDK unknown receipt and takes precedence over signal exit', async () => {
@@ -80,7 +80,7 @@ test('SIGINT after mint preserves the SDK unknown receipt and takes precedence o
   expect(result.signal).toBeNull()
   expect(body(result)).toMatchObject({ kind: 'unknown', requestId: 'official-request' })
   expect(result.stderr).toContain('official-request')
-  expect(methods()).toEqual(['attach', 'openSession', 'prompt', 'prompt.aborted', 'session.close', 'close'])
+  expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'prompt', 'prompt.aborted', 'session.close', 'close'])
 }, 8000)
 
 test('disabled search is not a successful empty roster', () => {
@@ -116,7 +116,7 @@ test('send uses exact UTF-8 input, default queue and explicit steer, then releas
   const second = run(['send', 'one', '--steer', '--stdin'], {}, '第一行\nsecond\n')
   expect(second.status, second.stdout + second.stderr).toBe(0)
   expect(body(second)).toEqual({ kind: 'accepted', requestId: 'official-request' })
-  expect(methods()).toEqual(['attach', 'openSession', 'prompt', 'session.close', 'close', 'attach', 'openSession', 'prompt', 'session.close', 'close'])
+  expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close', 'attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close'])
   expect(scene.calls().filter(row => row.method === 'prompt').map(row => row.args)).toEqual([
     [[{ type: 'text', text: '  hello 世界  ' }], 'queue', true],
     [[{ type: 'text', text: '第一行\nsecond\n' }], 'steer', true],
@@ -130,7 +130,7 @@ test('uncertain send outcomes preserve the minted id and never retry', () => {
     expect(result.status).toBe(3)
     expect(body(result)).toMatchObject({ kind: 'unknown', requestId: 'official-request' })
   }
-  expect(methods()).toEqual(['attach', 'openSession', 'prompt', 'session.close', 'close', 'attach', 'openSession', 'prompt', 'session.close', 'close'])
+  expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close', 'attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close'])
 })
 
 test('invalid command inputs never attach; a rejected open never dispatches a prompt', () => {
@@ -147,7 +147,7 @@ test('invalid command inputs never attach; a rejected open never dispatches a pr
   const result = run(['send', 'missing', 'message'], { FIXTURE_OPEN: 'rejected' })
   expect(result.status).toBe(1)
   expect(body(result)).toMatchObject({ kind: 'rejected', code: 'session/not-found' })
-  expect(methods()).toEqual(['attach', 'openSession', 'close'])
+  expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'close'])
 })
 
 test('follow preserves baseline, same-revision state, append and settle; terminal failure releases the subscription', () => {

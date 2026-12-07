@@ -95,11 +95,17 @@ export function consumer() {
           return { kind: 'ok', value: { kind: 'ready', sessionId: id, approval: { state: 'ready', effective: 'ask' }, sandbox: { state: 'unavailable', reason: 'service-not-installed' } } }
         },
         async listWorkspaces() {
+          if (process.env.FIXTURE_WORKSPACES === 'unavailable') {
+            record('listWorkspaces')
+            return { kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'No current registry' }
+          }
           return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: 'Project', sessionIds: ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
         },
         async createWorkspace(path) {
           record('createWorkspace', [path])
-          return { kind: 'committed', value: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: true } }
+          if (process.env.FIXTURE_WORKSPACE === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          if (process.env.FIXTURE_WORKSPACE === 'rejected') return { kind: 'rejected', code: 'workspace/path-invalid', message: 'Invalid path' }
+          return { kind: 'committed', value: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: process.env.FIXTURE_WORKSPACE !== 'existing' } }
         },
         async createSession(input) {
           record('createSession', [input])
@@ -112,7 +118,18 @@ export function consumer() {
           if (process.env.FIXTURE_ARCHIVE === 'active') return { kind: 'rejected', code: 'workspace/session-active', message: 'Active Session' }
           return { kind: 'committed', value: { archivedSessionIds: archived ? [id] : [] } }
         },
-        async readSessionState(id) { return success('readSessionState', [id], { active: false, running: false, queue: null, cursor: 12, pendingInput: [] }) },
+        async readSessionState(id) {
+          const mode = process.env.FIXTURE_QUEUE_STATE
+          if (mode === 'unavailable') {
+            record('readSessionState', [id])
+            return { kind: 'unavailable', code: 'NATIVE_SESSION_STATE_UNAVAILABLE', message: 'No current state' }
+          }
+          const queue = !mode ? null : mode === 'missing' ? [] : [{
+            id: 'inbox-item', placement: mode === 'steering' ? 'steering' : 'queued',
+            content: [{ type: 'text', text: 'original' }, ...(mode === 'attachment' ? [{ type: 'image', attachment: { attachmentId: 'existing' } }] : [])],
+          }]
+          return success('readSessionState', [id], { active: Boolean(mode), running: Boolean(mode), queue, cursor: 12, pendingInput: [] })
+        },
         observeJobs(id, listener) {
           record('observeJobs', [id])
           if (process.env.FIXTURE_JOBS === 'stale') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'No current roster' })

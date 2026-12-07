@@ -27,7 +27,7 @@ test('Host command and skill catalogs are distinct owned reads; command outcome 
     expect(execution.status, execution.stdout + execution.stderr).toBe(exit)
     expect(body(execution)).toMatchObject(result)
     if (mode === 'missing' || mode === 'unknown') expect(body(execution)).not.toHaveProperty('commandId')
-    expect(operations().slice(-3)).toEqual([{ method: 'openSession', args: ['one'] }, { method: 'command', args: ['/inspect  literal  ', [], true] }, { method: 'session.close', args: [] }])
+    expect(operations().slice(-4)).toEqual([{ method: 'listWorkspaces', args: [] }, { method: 'openSession', args: ['one'] }, { method: 'command', args: ['/inspect  literal  ', [], true] }, { method: 'session.close', args: [] }])
   }
   expect(operations().map(row => row.method).slice(0, 6)).toEqual(['openSession', 'commands', 'session.close', 'openSession', 'skills', 'session.close'])
   expect(operations().filter(row => row.method === 'command')).toHaveLength(4)
@@ -49,7 +49,7 @@ test('ordered local image/file bytes reach prompt and command without text rewri
   const command = run(['command', 'run', 'one', '/inspect', ...attachments])
   expect(command.status, command.stdout + command.stderr).toBe(0)
   expect(operations().at(-2)).toEqual({ method: 'command', args: ['/inspect', expected, true] })
-  expect(operations().map(row => row.method)).toEqual(['openSession', 'prompt', 'session.close', 'openSession', 'prompt', 'session.close', 'openSession', 'command', 'session.close'])
+  expect(operations().map(row => row.method)).toEqual(['listWorkspaces', 'openSession', 'prompt', 'session.close', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'listWorkspaces', 'openSession', 'command', 'session.close'])
 })
 
 test('malformed or unreadable attachments fail before Host attach and command lines are not repaired', () => {

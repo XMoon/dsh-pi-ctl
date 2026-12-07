@@ -7,13 +7,14 @@ export type Result = {
   readonly value?: unknown
   readonly requestId?: string
   readonly result?: { readonly kind: string }
+  readonly workspace?: unknown
 }
 
 export function isWriteReceipt(result: Result | undefined): boolean {
-  return result !== undefined && [
+  return result !== undefined && (result.workspace !== undefined || [
     'accepted', 'committed', 'confirmed', 'completed', 'published-with-error',
     'accepted-unverified', 'unknown',
-  ].includes(result.kind)
+  ].includes(result.kind))
 }
 
 export function exitFor(result: Result): number {

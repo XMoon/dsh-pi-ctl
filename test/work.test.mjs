@@ -20,7 +20,7 @@ test('queue list preserves null on cold Sessions and edits use actual inbox item
     [['remove', 'one', 'inbox-item'], { kind: 'remove' }],
     [['steer', 'one', 'inbox-item'], { kind: 'steer' }],
   ]) {
-    const result = run(['queue', ...args])
+    const result = run(['queue', ...args], { FIXTURE_QUEUE_STATE: 'text' })
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(body(result)).toEqual({ kind: 'accepted' })
     expect(operations().at(-2)).toEqual({ method: 'updateQueue', args: ['inbox-item', action] })
@@ -31,6 +31,23 @@ test('queue list preserves null on cold Sessions and edits use actual inbox item
   expect(body(unknown).kind).toBe('unknown')
   expect(operations().filter(row => row.method === 'updateQueue')).toHaveLength(4)
   expect(operations()[0]).toEqual({ method: 'readSessionState', args: ['one'] })
+  expect(operations().map(row => row.method).slice(1, 6)).toEqual(['listWorkspaces', 'openSession', 'readSessionState', 'updateQueue', 'session.close'])
+})
+
+test('queue edit refuses attachment-bearing, nonqueued, absent or unreadable original items without replacing content', () => {
+  for (const [mode, exit, code] of [
+    ['attachment', 1, 'CTL_QUEUE_ITEM_NOT_TEXT'],
+    ['steering', 1, 'CTL_QUEUE_ITEM_NOT_QUEUED'],
+    ['missing', 1, 'CTL_QUEUE_ITEM_NOT_QUEUED'],
+    ['', 1, 'CTL_QUEUE_ITEM_NOT_QUEUED'],
+    ['unavailable', 4, 'NATIVE_SESSION_STATE_UNAVAILABLE'],
+  ]) {
+    const result = run(['queue', 'edit', 'one', 'inbox-item', 'replacement'], { FIXTURE_QUEUE_STATE: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result).code).toBe(code)
+    expect(operations().slice(-4).map(row => row.method)).toEqual(['listWorkspaces', 'openSession', 'readSessionState', 'session.close'])
+  }
+  expect(operations().filter(row => row.method === 'updateQueue')).toEqual([])
 })
 
 test('Job list reads one whole-set snapshot and releases the root subscription even on a synchronous stale result', () => {

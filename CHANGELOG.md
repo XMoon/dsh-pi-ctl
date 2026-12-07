@@ -10,8 +10,9 @@ daemon, using the Native Client installed in the selected DSH Profile.
 - TOML configuration, automatic runtime discovery, doctor and Host status.
 - Session listing, search, passive reads, queue/steer prompt submission,
   NDJSON follow, wait and request-ID acceptance reconciliation.
-- Session creation, rename, archive/unarchive, cancellation and Workspace management.
-- Inbox editing, removal and steering; Job roster, logs, follow and stop;
+- Workspace-first cwd Session creation, rename, archive/unarchive, cancellation
+  and Workspace management; ordinary writes refuse archived Sessions.
+- Text-only queued inbox editing, removal and steering; Job roster, logs, follow and stop;
   read-only Subagent observation.
 - Model, Agent preset, permission preset and Plan configuration; read-only Session policy.
 - Host command execution, skill discovery, ordered file/image prompt and
@@ -31,8 +32,9 @@ Native Client 管理已有 PiTUI Daemon。
 - TOML 配置、Runtime 自动发现、doctor 及 Host 状态查询。
 - Session 列表、搜索、被动读取、queue/steer 消息投递、NDJSON 实时观察、
   wait 及基于 requestId 的接受结果对账。
-- Session 创建、重命名、归档/反归档、取消及 Workspace 管理。
-- Queue 编辑、移除及 steer；Job 列表、日志、观察和停止请求；
+- 按 cwd 创建或复用 Workspace 后创建成员 Session、重命名、归档/反归档、
+  取消及 Workspace 管理；普通写入拒绝已归档 Session。
+- 纯文本 queued 条目编辑、移除及 steer；Job 列表、日志、观察和停止请求；
   Subagent 只读观察。
 - Model、Agent Preset、Permission Preset、Plan 配置及只读 Session Policy。
 - Host 命令执行、Skill 目录、有序文件/图片消息与命令附件、

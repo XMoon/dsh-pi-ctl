@@ -56,16 +56,25 @@ dsh-pi-ctl session follow "$SID"
 `workspace list` includes membership and global archive/pin sets.
 `workspace create /absolute/host/path`; `session create --workspace ID` or
 `session create --cwd /absolute/host/path` (optional `--preset ID`, `--id ID`).
+With cwd, the Host creates or reuses the Workspace and creates a member Session.
+Keep the returned Workspace receipt even if Session creation fails; do not retry
+an unknown Workspace or Session result. An omitted location has no membership guarantee.
 Use `session rename ID TITLE`, `session archive ID`, `session unarchive ID`
 or `session cancel ID` only for the requested mutation. Archive does not
 delete or stop; cancel is admission only. A published-with-error create
 (exit 3) already has a published Session id: retain it and inspect the roster,
 never blindly create another. Committed results are acknowledged facts.
+Ordinary Session writes require a readable official archive set and an
+unarchived Session. Explicitly unarchive before writing; never auto-unarchive.
+Reads and explicit stop controls are independent. This is sampled admission,
+not an atomic write fence.
 
 ## Work management
 
 Use `queue list ID` for passive queue state, then edit/remove/steer by actual
 queue item id, not rpcId. Recheck state after admission.
+Edit only currently queued text-only items; refuse attachment-bearing,
+nonqueued, missing or unreadable items. This is not a CAS.
 `job list ID` includes Session-owned and unowned jobs only.
 `job follow ID JOB --from BYTE` streams authoritative frames; `job logs ID
 JOB --from BYTE` stops at the opening output high-water target (whole frames).

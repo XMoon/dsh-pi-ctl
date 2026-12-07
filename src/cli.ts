@@ -133,6 +133,19 @@ async function owned(client: NativeClient, id: string, action: (session: NativeS
   return await withSession(opened.value, handle => signal.aborted ? Promise.resolve(notDispatched()) : action(handle), cleanupFailure)
 }
 
+// Sample the official registry before opening a Session for an ordinary write.
+// This is Client admission, not an atomic Host write fence.
+async function ownedWrite(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
+  if (signal.aborted) return notDispatched()
+  requireMethod(client, 'listWorkspaces')
+  const roster = await untilInterrupted(client, () => client.listWorkspaces())
+  if (roster.kind !== 'ok') return roster
+  if (roster.value.archivedSessionIds.includes(id)) {
+    return { kind: 'rejected', code: 'CTL_SESSION_ARCHIVED', message: 'Session is archived; unarchive it before writing.' }
+  }
+  return owned(client, id, action)
+}
+
 const session = program.command('session').description('Read, send to, or observe an existing Session')
 session.command('policy <id>').description('Read the independent live-only Session policy (no policy mutation)')
   .action(async (id: string) => {
@@ -165,11 +178,21 @@ queue.command('list <id>').description('Read passive queue state (null means no 
       return client.readSessionState(id, { signal })
     })
   })
-queue.command('edit <id> <item> <text>').description('Edit an inbox item with text')
+queue.command('edit <id> <item> <text>').description('Edit a queued text-only inbox item')
   .action(async (id: string, item: string, text: string) => {
     nonempty(id, 'Session id'); nonempty(item, 'queue item id'); nonempty(text, 'text')
-    await runCommand(client => owned(client, id, handle => {
+    await runCommand(client => ownedWrite(client, id, async handle => {
       requireMethod(handle, 'updateQueue')
+      requireMethod(client, 'readSessionState')
+      const state = await client.readSessionState(id, { signal })
+      if (state.kind !== 'ok') return state
+      const original = state.value.queue?.find(entry => entry.id === item && entry.placement === 'queued')
+      if (original === undefined) return { kind: 'rejected', code: 'CTL_QUEUE_ITEM_NOT_QUEUED', message: 'The item is not currently queued.' }
+      if (original.content.length === 0 || !original.content.every(block =>
+        typeof block === 'object' && block !== null && !Array.isArray(block) && 'type' in block
+        && block.type === 'text' && 'text' in block && typeof block.text === 'string')) {
+        return { kind: 'rejected', code: 'CTL_QUEUE_ITEM_NOT_TEXT', message: 'Only text-only queued items can be edited; original content was not replaced.' }
+      }
       return invoke(client, () => handle.updateQueue(item, { kind: 'edit', content: [{ type: 'text', text }] }))
     }))
   })
@@ -177,7 +200,7 @@ for (const kind of ['remove', 'steer'] as const) {
   queue.command(kind + ' <id> <item>').description(kind === 'remove' ? 'Remove an inbox item' : 'Move an inbox item to steering')
     .action(async (id: string, item: string) => {
       nonempty(id, 'Session id'); nonempty(item, 'queue item id')
-      await runCommand(client => owned(client, id, handle => {
+      await runCommand(client => ownedWrite(client, id, handle => {
         requireMethod(handle, 'updateQueue')
         return invoke(client, () => handle.updateQueue(item, { kind }))
       }))
@@ -260,7 +283,7 @@ model.command('set <id> <provider> <model>').description('Select the Session mod
   .action(async (id: string, provider: string, modelId: string, opts: { reasoningEffort?: string }) => {
     nonempty(id, 'Session id'); nonempty(provider, 'provider'); nonempty(modelId, 'model')
     if (opts.reasoningEffort !== undefined) nonempty(opts.reasoningEffort, 'reasoning effort')
-    await runCommand(client => owned(client, id, handle => {
+    await runCommand(client => ownedWrite(client, id, handle => {
       requireMethod(handle, 'selectModel')
       return invoke(client, () => handle.selectModel({ provider, model: modelId, reasoningEffort: opts.reasoningEffort }))
     }))
@@ -268,7 +291,7 @@ model.command('set <id> <provider> <model>').description('Select the Session mod
 preset.command('set <id> <preset>').description('Select an official Agent preset')
   .action(async (id: string, presetId: string) => {
     nonempty(id, 'Session id'); nonempty(presetId, 'preset id')
-    await runCommand(client => owned(client, id, handle => {
+    await runCommand(client => ownedWrite(client, id, handle => {
       requireMethod(handle, 'selectPreset')
       return invoke(client, () => handle.selectPreset(presetId))
     }))
@@ -276,7 +299,7 @@ preset.command('set <id> <preset>').description('Select an official Agent preset
 permission.command('set <id> <preset>').description('Select an official permission preset')
   .action(async (id: string, presetId: string) => {
     nonempty(id, 'Session id'); nonempty(presetId, 'permission preset id')
-    await runCommand(client => owned(client, id, handle => {
+    await runCommand(client => ownedWrite(client, id, handle => {
       requireMethod(handle, 'selectPermissionPreset')
       return invoke(client, () => handle.selectPermissionPreset(presetId))
     }))
@@ -285,7 +308,7 @@ plan.command('set <id> <mode>').description('Request official Plan mode (on or o
   .action(async (id: string, mode: string) => {
     nonempty(id, 'Session id')
     if (mode !== 'on' && mode !== 'off') throw inputError('Plan mode must be on or off')
-    await runCommand(client => owned(client, id, handle => {
+    await runCommand(client => ownedWrite(client, id, handle => {
       requireMethod(handle, 'selectPlanMode')
       return invoke(client, () => handle.selectPlanMode(mode === 'on'))
     }))
@@ -293,25 +316,37 @@ plan.command('set <id> <mode>').description('Request official Plan mode (on or o
 
 session.command('create').description('Create a Session in an explicit Host location or the Host default')
   .addOption(new Option('--workspace <id>', 'Official Workspace id').conflicts('cwd'))
-  .addOption(new Option('--cwd <path>', 'Absolute Host POSIX path').conflicts('workspace'))
+  .addOption(new Option('--cwd <path>', 'Create or reuse the Workspace for this absolute Host POSIX path').conflicts('workspace'))
   .option('--preset <id>', 'Agent preset')
   .option('--id <id>', 'Explicit requested Session id')
   .action(async (opts: { workspace?: string; cwd?: string; preset?: string; id?: string }) => {
     const input = {
       workspaceId: opts.workspace === undefined ? undefined : nonempty(opts.workspace, 'Workspace id'),
-      cwd: opts.cwd === undefined ? undefined : hostPath(opts.cwd),
       agentPreset: opts.preset === undefined ? undefined : nonempty(opts.preset, 'preset id'),
       sessionId: opts.id === undefined ? undefined : nonempty(opts.id, 'Session id'),
     }
-    await runCommand(client => {
+    const cwd = opts.cwd === undefined ? undefined : hostPath(opts.cwd)
+    await runCommand(async client => {
       requireMethod(client, 'createSession')
-      return invoke(client, () => client.createSession(input))
+      if (cwd === undefined) return invoke(client, () => client.createSession(input))
+      requireMethod(client, 'createWorkspace')
+      if (signal.aborted) return notDispatched()
+      const resolved = await untilInterrupted(client, () => client.createWorkspace(cwd))
+      if (resolved.kind !== 'committed') return { ...resolved, phase: 'workspace' }
+      // Preserve this independent commit even if Session creation cannot settle.
+      try {
+        const created = await invoke(client, () => client.createSession({ ...input, workspaceId: resolved.value.workspace.workspaceId }))
+        return { ...created, workspace: resolved.value }
+      } catch (error) {
+        process.stderr.write(JSON.stringify(resolved) + '\n')
+        throw error
+      }
     })
   })
 session.command('rename <id> <title>').description('Rename a Session')
   .action(async (id: string, title: string) => {
     nonempty(id, 'Session id'); nonempty(title, 'title')
-    await runCommand(client => owned(client, id, handle => {
+    await runCommand(client => ownedWrite(client, id, handle => {
       requireMethod(handle, 'rename')
       return invoke(client, () => handle.rename(title))
     }))
@@ -418,7 +453,7 @@ session.command('send <id> [text]').description('Submit one prompt; report admis
       ...await readAttachments(opts.attachment, signal),
     ]
     if (content.length === 0) throw inputError('Supply text, --stdin or an attachment')
-    await runCommand(async client => owned(client, id, async handle => {
+    await runCommand(async client => ownedWrite(client, id, async handle => {
       requireMethod(handle, 'prompt')
       let requestId: string | undefined
       try {
@@ -460,7 +495,7 @@ commands.command('run <id> <line>').description('Execute one complete literal Ho
     nonempty(id, 'Session id')
     if (!line.startsWith('/')) throw inputError('Supply a complete slash command line')
     const attachments = await readAttachments(opts.attachment, signal)
-    await runCommand(client => owned(client, id, handle => {
+    await runCommand(client => ownedWrite(client, id, handle => {
       requireMethod(handle, 'command')
       return handle.command({ line, attachments, signal })
     }))
