@@ -160,6 +160,17 @@ test('requires explicit mutation targets outside a TTY and isolates user, projec
   expect(custom).toMatchObject({ agent: 'custom', scope: 'custom', path: join(home, 'extra/dsh-pi-ctl') })
   expect(result(['update', '--dir', join(home, 'extra')]).value.items[0].action).toBe('unchanged')
   expect(result(['uninstall', '--dir', '~/extra']).value.items[0].action).toBe('uninstalled')
+  // Keep even the erroneous absolute destination inside the isolated root.
+  const escapedRoot = join(root, 'escaped-skills')
+  const repeated = '~/' + escapedRoot
+  const expected = join(home, escapedRoot.slice(1), 'dsh-pi-ctl')
+  expect(result(['install', '--dir', repeated]).value.items[0]).toMatchObject({ path: expected, action: 'installed', state: 'up-to-date' })
+  expect(contents(expected)).toEqual(contents(bundled))
+  expect(existsSync(escapedRoot)).toBe(false)
+  expect(result(['--dir', repeated]).value.items[0]).toMatchObject({ path: expected, state: 'up-to-date' })
+  expect(result(['uninstall', '--dir', repeated]).value.items[0]).toMatchObject({ path: expected, action: 'uninstalled', state: 'not-installed' })
+  expect(existsSync(expected)).toBe(false)
+  expect(existsSync(escapedRoot)).toBe(false)
   const relative = result(['install', '--dir', 'relative-skills']).value.items[0]
   expect(relative.path).toBe(join(cwd, 'relative-skills/dsh-pi-ctl'))
   expect(contents(relative.path)).toEqual(contents(bundled))

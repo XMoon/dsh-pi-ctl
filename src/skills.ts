@@ -108,7 +108,7 @@ function canonicalRoot(path: string): string {
 
 function customRoot(path: string): string {
   if (!path || path.includes('\0') || (path.startsWith('~') && !path.startsWith('~/'))) throw inputError('Specify a skills root path, absolute or relative (or ~/...).')
-  return path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : resolve(path)
+  return path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path)
 }
 
 async function targets(options: SkillOptions, operation: Operation, allowInteractive: boolean, signal: AbortSignal): Promise<Target[]> {
