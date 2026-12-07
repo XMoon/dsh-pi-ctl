@@ -42,6 +42,12 @@ test('root help groups human launch and management before automation without DSH
   const result = scene.run(['--help'], { PATH: '/nonexistent' })
   expect(result.status).toBe(0)
   expect(result.stdout.indexOf('Launch:')).toBeGreaterThan(-1)
+  const onboarding = result.stdout.indexOf('For AI agents:')
+  expect(onboarding).toBeGreaterThan(-1)
+  expect(onboarding).toBeLessThan(result.stdout.indexOf('Launch:'))
+  for (const command of ['skills install --agent universal', 'skills update', 'skills show', 'skills show --files']) {
+    expect(result.stdout.slice(onboarding, result.stdout.indexOf('Launch:'))).toContain(command)
+  }
   expect(result.stdout.indexOf('Management:')).toBeGreaterThan(result.stdout.indexOf('Launch:'))
   expect(result.stdout.indexOf('Session & automation:')).toBeGreaterThan(result.stdout.indexOf('Management:'))
   expect(result.stdout).toContain('upgrade --check')

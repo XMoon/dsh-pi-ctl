@@ -221,6 +221,27 @@ accepted-unverified（退出 3）不等于失败或已确认，conflict 不重�
 
 ## Agent 与脚本合同
 
+使用 CTL 的 Agent 应先安装当前版本内置的操作 Skill，CLI 升级后执行同步：
+
+```sh
+dsh-pi-ctl skills install --agent universal  # DSH、Codex、OpenCode 等
+dsh-pi-ctl skills install --agent claude-code
+dsh-pi-ctl skills update
+dsh-pi-ctl skills
+dsh-pi-ctl skills show
+dsh-pi-ctl skills show --files
+```
+
+`skills show <relative-file>` 原样读取文件清单中的指定资源（默认 `SKILL.md`），
+显式 `--json` 返回 UTF-8 或 base64 数据。安装和更新复制整个 Skill，使用当前 CLI
+自带的内容，不联网、不依赖 DSH，也不保证运行中的 Agent 自动加载。
+默认用户级根目录为 `~/.agents/skills`（Universal）或 `~/.claude/skills`（Claude Code）；
+可重复 `--agent` 同时选择两种，使用 `--scope project` 安装到当前 Git 项目对应目录，
+或用 `--dir <skills-root>` 指定自定义根（后续管理须再次指定）。
+`skills uninstall --agent universal` 仅移除未修改的 CTL 管理副本；
+同名未管理或已修改的目录不会被覆盖或删除，请先手动备份或移走。
+复数 `skills` 是本机 Agent Skill 管理，与 Host 中的 `skill list ID` 不同。
+
 一次性业务及配置命令默认在 TTY 输出人类可读文本，重定向或管道输出单行 JSON。
 `--json` 显式选择 JSON，保留 SDK 的 `kind/code/message/requestId/value`；
 官方委派及实际安装器仍使用上游原始输出。send 在 stderr 提前报告官方 mint 的 requestId，

@@ -16,6 +16,7 @@ import { CliError, inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
 import { observeJob, observeSnapshots } from './observations.js'
 import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
+import { manageSkills, showSkill, type SkillOptions } from './skills.js'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string
 const program = new Command()
@@ -108,7 +109,7 @@ async function localDoctor(): Promise<void> {
 
 program
   .name('dsh-pi-ctl')
-  .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.')
+  .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.\n\nFor AI agents:\n  Install or update the bundled skill before using this CLI.\n  dsh-pi-ctl skills install --agent universal\n  dsh-pi-ctl skills update\n  Read without installing: dsh-pi-ctl skills show\n  Browse supporting files: dsh-pi-ctl skills show --files')
   .version(version)
   .option('--profile <name>', 'DSH Profile to use')
   .option('--dsh-home <path>', 'DSH home override')
@@ -129,6 +130,39 @@ for (const [entry, description] of [
 ]) {
   program.command(`${entry} [args...]`).description(description!)
     .action(() => { throw inputError('Place CTL global options before the official command.') })
+}
+
+const skills = program.command('skills').description('Manage the local bundled Agent Skill (offline, independent of DSH)')
+  .option('--agent <type>', 'Repeatable: universal (DSH, Codex, OpenCode, ...) or claude-code', (value: string, previous: string[]) => [...previous, value], [])
+  .option('--scope <scope>', 'Installation scope: user (default) or project')
+  .option('--dir <skills-root>', 'Custom skills root instead of --agent/--scope')
+skills.action(async (options: SkillOptions) => output(await manageSkills('status', options, version, false, controller.signal)))
+skills.command('show [relative-file]')
+  .description('Read bundled SKILL.md or a supporting file as raw bytes (even in pipes); use global --json for an encoded result')
+  .option('--files', 'List all bundled relative file paths instead of reading a file')
+  .action((path: string | undefined, options: { files?: boolean }) => {
+    const json = Boolean(program.opts<GlobalOptions>().json)
+    try {
+      const targets = skills.opts<SkillOptions>()
+      if (targets.agent?.length || targets.scope !== undefined || targets.dir !== undefined) throw inputError('skills show does not accept installation targets.')
+      const result = showSkill(path, Boolean(options.files), json, Boolean(process.stdout.isTTY))
+      if (Buffer.isBuffer(result)) process.stdout.write(result)
+      else output(result)
+    } catch (error) {
+      if (json || options.files) throw error
+      process.stderr.write(formatResult(errorResult(error), false))
+      resultExit = errorExit(error)
+    }
+  })
+for (const [operation, description] of [
+  ['install', 'Install the complete bundled skill; choose targets explicitly outside a TTY'],
+  ['update', 'Sync managed installations to this CLI version, without network access'],
+  ['uninstall', 'Remove only unmodified managed installations'],
+] as const) {
+  skills.command(operation).description(description).configureHelp({ showGlobalOptions: true })
+    .action(async () => {
+      output(await manageSkills(operation, skills.opts<SkillOptions>(), version, interactive(Boolean(program.opts<GlobalOptions>().json)), controller.signal))
+    })
 }
 
 const settings = program.command('config').description('Inspect or manage CLI configuration')

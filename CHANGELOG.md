@@ -12,6 +12,8 @@ automation, using official DSH delegation and the selected Profile's Native Clie
 - Transparent official daemon, Web, ACP and plugin management delegation.
 - Compatibility-aware PiTUI install, upgrade and explicit online checks.
 - Human-readable terminal output, structured pipe output, grouped help and local diagnostics.
+- Bundled Agent Skill discovery, offline installation, updates and removal for
+  Universal and Claude Code, with on-demand resource reads and root help onboarding.
 - Session listing, index-independent metadata search and optional content search,
   passive reads, queue/steer prompt submission,
   NDJSON follow, wait and request-ID acceptance reconciliation.
@@ -37,6 +39,8 @@ Supports Linux and macOS.
 - 官方 daemon、Web、ACP 和插件管理命令透明委派。
 - 兼容性感知的 PiTUI 安装、升级和显式在线检查。
 - 人类可读终端输出、结构化管道输出、分组帮助与本地诊断。
+- 内置 Agent Skill 的发现、离线安装、更新及卸载，支持 Universal 和 Claude Code、
+  按需读取资源以及根帮助接入指引。
 - Session 列表、无需索引的元数据搜索及可选内容搜索、被动读取、
   queue/steer 消息投递、NDJSON 实时观察、
   wait 及基于 requestId 的接受结果对账。

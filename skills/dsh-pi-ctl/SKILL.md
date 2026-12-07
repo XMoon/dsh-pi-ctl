@@ -5,6 +5,13 @@ description: Inspect, message, observe and reconcile existing DeepSeek Harness P
 
 # Manage an existing Session
 
+This skill ships with the CLI. Use `dsh-pi-ctl skills update` after upgrading
+CTL to sync managed copies, or read the current bundled instructions directly
+with `dsh-pi-ctl skills show`. List supporting resources with `skills show --files`
+and read them with `skills show <relative-file>` as needed. Local skill
+management (`skills`) is independent of the Host's Session skill catalog
+(`skill list ID`).
+
 Use the user's configured Profile (or explicit `--profile`) and DSH home.
 Never guess a Profile or target Session; identify it from the user's request
 and the official roster. Use `--json config` and `--json config profiles`

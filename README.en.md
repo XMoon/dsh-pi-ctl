@@ -257,6 +257,30 @@ future fresh top-level Sessions, not existing Agent policy.
 
 ## Agent and scripting contract
 
+Agents using CTL should install its bundled skill first and sync it after
+upgrading the CLI:
+
+```sh
+dsh-pi-ctl skills install --agent universal  # DSH, Codex, OpenCode, ...
+dsh-pi-ctl skills install --agent claude-code
+dsh-pi-ctl skills update
+dsh-pi-ctl skills
+dsh-pi-ctl skills show
+dsh-pi-ctl skills show --files
+```
+
+`skills show <relative-file>` reads any listed resource as raw bytes (default
+`SKILL.md`); explicit `--json` returns UTF-8 or base64 data. Install and update
+copy the complete skill from the current CLI package, offline and without
+DSH. They do not promise live reload by a running agent.
+User scope defaults to `~/.agents/skills` (Universal) or `~/.claude/skills`
+(Claude Code). Repeat `--agent` to select both, use `--scope project` for the
+corresponding Git project directory, or specify `--dir <skills-root>` (repeat
+the custom root for future management). `skills uninstall --agent universal`
+removes only an unmodified CTL-managed copy. Modified or unmanaged directories
+are never overwritten or removed; back them up or move them aside manually.
+Plural `skills` manages the local agent skill, unlike Host `skill list ID`.
+
 One-shot business and config commands default to readable text on a TTY and
 one-line JSON when redirected or piped. `--json` explicitly selects JSON,
 retaining SDK `kind/code/message/requestId/value`. Official delegation and
