@@ -36,6 +36,11 @@ test('ACP pre-dispatch failure uses stderr and never emits CTL stdout frames', (
   expect(result.status).toBe(2)
   expect(result.stdout).toBe('')
   expect(result.stderr).toContain('CTL_CONFIG_READ')
+  const invalidJson = scene.run(['--config', scene.config, '--json', 'acp', 'stdio'], {}, 'protocol input')
+  expect(invalidJson.status).toBe(2)
+  expect(invalidJson.stdout).toBe('')
+  expect(invalidJson.stderr).toContain('CTL_INVALID_INPUT')
+  expect(invalidJson.stderr).toContain('--json')
   expect(scene.calls()).toEqual([])
 })
 

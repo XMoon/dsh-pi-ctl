@@ -76,6 +76,40 @@ test('partial Session publication and unknown create retain identity and never r
   expect(operations()).toEqual(Array(2).fill({ method: 'createSession', args: [{ sessionId: 'requested' }] }))
 })
 
+test('a rejected Session after Workspace commit retains the complete Workspace receipt on stdout EPIPE', async () => {
+  const path = '/host/project'
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'create', '--cwd', path, '--id', 'requested'], { FIXTURE_CREATE: 'rejected-after-input' })
+  const exited = once(child, 'close')
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!operations().some(row => row.method === 'createSession')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('Session creation not reached: ' + stderr)
+      await delay(10)
+    }
+    child.stdout.destroy()
+    child.stdin.end('release')
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('Session creation not settled: ' + stderr) })])
+    expect(code, stderr).toBe(1)
+    expect(signal).toBeNull()
+    expect(stderr).toContain('EPIPE')
+    expect(stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse)).toContainEqual({
+      kind: 'rejected', code: 'session/id-conflict', message: 'Session id already exists',
+      workspace: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: true },
+    })
+    expect(scene.calls()).toEqual([
+      expect.objectContaining({ method: 'attach' }),
+      { method: 'createWorkspace', args: [path] },
+      { method: 'createSession', args: [{ workspaceId: 'ws', sessionId: 'requested' }] },
+      { method: 'close', args: [] },
+    ])
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
+
 test('archive never opens or cancels a Session and preserves official active refusal', () => {
   const active = run(['session', 'archive', 'one'], { FIXTURE_ARCHIVE: 'active' })
   expect(active.status).toBe(1)

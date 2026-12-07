@@ -120,6 +120,11 @@ export function consumer() {
         },
         async createSession(input) {
           record('createSession', [input])
+          if (process.env.FIXTURE_CREATE === 'rejected-after-input') {
+            await once(process.stdin, 'data')
+            process.stdin.pause()
+            return { kind: 'rejected', code: 'session/id-conflict', message: 'Session id already exists' }
+          }
           if (process.env.FIXTURE_CREATE === 'partial') return { kind: 'published-with-error', sessionId: 'published', requestedSessionId: 'requested', code: 'session/workspace-attach-failed', message: 'Attachment failed' }
           if (process.env.FIXTURE_CREATE === 'unknown') return { kind: 'unknown', requestedSessionId: 'requested', code: 'gateway/internal', message: 'Reply lost' }
           return { kind: 'committed', value: { sessionId: 'created' } }

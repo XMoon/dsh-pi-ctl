@@ -304,5 +304,5 @@ mise run check
 Vitest verifies CLI behavior at the external SDK boundary without requiring
 DSH for ordinary tests. Real installation/Host qualification needs a separate
 test Profile; never send qualification prompts to a user's working Sessions.
-Only Commander and smol-toml are runtime dependencies. The pinned public SDK
+Only Commander, semver and smol-toml are runtime dependencies. The pinned public SDK
 declarations are build-time inputs, not shipped with the CLI.

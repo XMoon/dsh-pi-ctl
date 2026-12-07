@@ -24,7 +24,7 @@ let interrupted: number | undefined
 let outputFailure: Error | undefined
 let cleanupFailed = false
 let streaming = false
-let rawDelegation = false
+let rawDelegation: 'acp-stdio' | 'other' | undefined
 let resultExit = 0
 let finalResult: Result | undefined
 
@@ -53,7 +53,7 @@ function output(result: Result): void {
   finalResult = result
   resultExit = exitFor(result)
   if (!outputFailure) {
-    if (rawDelegation && !program.opts<GlobalOptions>().json) process.stderr.write(formatResult(result, false))
+    if (rawDelegation === 'acp-stdio' || (rawDelegation && !program.opts<GlobalOptions>().json)) process.stderr.write(formatResult(result, false))
     else if (streaming) process.stdout.write(JSON.stringify({ type: result.kind === 'ok' ? 'end' : 'error', result }) + '\n')
     else process.stdout.write(formatResult(result, Boolean(program.opts<GlobalOptions>().json) || !process.stdout.isTTY))
   }
@@ -728,12 +728,13 @@ try {
   if (route === undefined) {
     await program.parseAsync(process.argv)
   } else {
-    rawDelegation = !route.implicit || interactive(false)
+    if (route.entry === 'acp' && route.args[0] === 'stdio') rawDelegation = 'acp-stdio'
+    else if (!route.implicit || interactive(false)) rawDelegation = 'other'
     const parsed = program.parseOptions(route.prefix)
     if (parsed.unknown.length || parsed.operands.length) throw inputError('Invalid global options')
     const options = program.opts<GlobalOptions>()
     if (options.json) throw inputError('Official commands preserve upstream output; omit the CTL --json option.')
-    const canSelect = interactive(false) && !(route.entry === 'acp' && route.args[0] === 'stdio')
+    const canSelect = interactive(false) && rawDelegation !== 'acp-stdio'
     if (route.implicit && !canSelect) {
       program.outputHelp({ error: true })
       throw inputError('No interactive terminal. Specify a command or use --help.')

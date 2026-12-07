@@ -6,7 +6,7 @@ import { officialInvocation } from './delegation.js'
 import { chooseLine, selectProfile } from './profiles.js'
 import { compatibility, registry } from './compatibility.js'
 import { CliError, inputError } from './errors.js'
-import { formatResult, type Result } from './output.js'
+import { formatResult, terminalText, type Result } from './output.js'
 
 function allowedInstallArgs(args: string[]): void {
   for (const arg of args) {
@@ -48,7 +48,9 @@ export async function smartInstall(
   const runtime = await profileEnvironment(selected)
   const current = installed(runtime, selected.profile)
   const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal)
+  const downgrade = plan.target !== null && current.version !== null && semver.gt(current.version, plan.target)
   const guidance = [
+    ...(downgrade ? [`Downgrade from PiTUI ${current.version} to ${plan.target}: older builds may not support existing Profile data or Host protocol. Back up before proceeding.`] : []),
     ...(plan.upgradeDshRecommended ? [`DSH ${plan.recommendedDsh} is recommended. Upgrade DSH with its original installation manager (mise, npm, pnpm or source); CTL does not upgrade DSH.`] : []),
     'Before changing DSH runtime or Host protocol, or first updating a Host that predates the root-owned runtime, finish active work, back up the Profile and data, explicitly stop the old Host, update, then start it with the supported pairing.',
     'For a root-owned Host with the same DSH runtime and compatible wire protocol, the package update can leave the Host running; explicitly run daemon restart to adopt the installed build. CTL never automatically stops, starts or restarts the Host during installation.',
@@ -56,7 +58,7 @@ export async function smartInstall(
   const value = {
     profile: selected.profile, dshHome: runtime.dshHome, installed: current.version,
     enabled: current.enabled, ...plan,
-    downgrade: plan.target !== null && current.version !== null && semver.gt(current.version, plan.target),
+    downgrade,
     guidance,
   }
   if (!plan.compatible || plan.target === null) return { kind: 'rejected', code: 'CTL_NO_COMPATIBLE_RELEASE', message: plan.problems.join('; '), value }
@@ -76,7 +78,7 @@ export async function smartInstall(
       throw new CliError('CTL_SELECTION_CANCELLED', 'Installation cancelled.', 2)
     }
   } else {
-    for (const advice of guidance) process.stderr.write(advice + '\n')
+    for (const advice of guidance) process.stderr.write(terminalText(advice) + '\n')
   }
   const invocation = officialInvocation({ ...selected, dshHome: runtime.dshHome }, [
     'plugin', '--profile', selected.profile, '--', 'add', SDK + '@' + plan.target,

@@ -260,5 +260,5 @@ mise run check
 
 测试使用 Vitest；普通测试验证 CLI 到外部 SDK 合同边界，不需要真正的 DSH。
 真实安装/Host 资格需使用单独的测试 Profile，不能对用户工作会话投递测试消息。
-运行时依赖仅 Commander 与 smol-toml；公开 SDK 类型是锁定的开发期生成声明，
+运行时依赖仅 Commander、semver 与 smol-toml；公开 SDK 类型是锁定的开发期生成声明，
 不随 CLI 制品发布。

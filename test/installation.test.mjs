@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { consumer } from './support/consumer.mjs'
+import { formatResult } from '../dist/output.js'
 
 const name = '@xmoon76/dsh-pi-tui'
 const old = '0.2.1-rc.5', current = '0.2.2-rc.5'
@@ -62,6 +63,7 @@ import {appendFileSync, mkdirSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 const args = process.argv.slice(2)
 appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args)+'\\n')
+process.stderr.write('Installer dispatched\\n')
 if (process.env.FIXTURE_INSTALL === 'failed') process.exit(7)
 const dir = join(process.env.DSH_HOME, 'profiles', args[2])
 const version = args[5].split('@').at(-1)
@@ -95,6 +97,31 @@ test('online check resolves a published compatible version without attaching or 
   }
   expect(readFileSync(scene.config, 'utf8')).toBe(before)
   expect(installerCalls()).toEqual([])
+  expect(scene.calls()).toEqual([])
+})
+
+test('a downgrade reports actual installed and target versions and risk, and requires an explicit target', () => {
+  const warning = /Downgrade from PiTUI 1\.0\.0 to 0\.5\.9:.*(?:data|protocol).*Back up/
+  const before = readFileSync(scene.config, 'utf8')
+  const checked = run(['--json', 'upgrade', '0.5.9', '--check'])
+  expect(checked.status, checked.stderr).toBe(0)
+  expect(body(checked).value).toMatchObject({ installed: '1.0.0', target: '0.5.9', downgrade: true })
+  expect(body(checked).value.guidance.join('\n')).toMatch(warning)
+  expect(formatResult(body(checked), false)).toMatch(warning)
+  const refused = run(['upgrade'])
+  expect(refused.status).toBe(1)
+  expect(body(refused).code).toBe('CTL_DOWNGRADE_REQUIRES_VERSION')
+  expect(installerCalls()).toEqual([])
+  expect(readFileSync(scene.config, 'utf8')).toBe(before)
+  const applied = run(['upgrade', '0.5.9'])
+  expect(applied.status, applied.stdout + applied.stderr).toBe(0)
+  expect(applied.stderr).toMatch(warning)
+  expect(applied.stderr.indexOf('Installer dispatched')).toBeGreaterThan(applied.stderr.search(warning))
+  expect(body(applied).value).toMatchObject({ installed: '0.5.9', target: '0.5.9', changed: true })
+  expect(installerCalls()).toEqual([[
+    'plugin', '--profile', scene.profile, '--', 'add', name + '@0.5.9', '--save-exact',
+    '--registry=https://registry.npmjs.org/', '--config.@xmoon76:registry=https://registry.npmjs.org/',
+  ]])
   expect(scene.calls()).toEqual([])
 })
 
@@ -135,6 +162,7 @@ test('installation dispatches one exact version and reads it back; same version 
   expect(body(result).value).toMatchObject({ installed: '0.5.9', changed: true, enabled: true })
   expect(result.stderr).toMatch(/back up.*stop.*update.*start/)
   expect(result.stderr).toMatch(/same DSH runtime.*daemon restart/)
+  expect(result.stderr).not.toMatch(/Downgrade from PiTUI/)
   expect(installerCalls()).toEqual([[
     'plugin', '--profile', 'new', '--', 'add', name + '@0.5.9', '--save-exact',
     '--registry=https://registry.npmjs.org/', '--config.@xmoon76:registry=https://registry.npmjs.org/', '--no-progress',
