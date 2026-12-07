@@ -1,0 +1,45 @@
+# Changelog / 更新日志
+
+## 0.1.0 (unreleased / 尚未发布)
+
+### English
+
+Initial release of the independent Agent-first CLI for an existing PiTUI
+daemon, using the Native Client installed in the selected DSH Profile.
+
+- TOML configuration, automatic runtime discovery, doctor and Host status.
+- Session listing, search, passive reads, queue/steer prompt submission,
+  NDJSON follow, wait and request-ID acceptance reconciliation.
+- Session creation, rename, archive/unarchive, cancellation and Workspace management.
+- Inbox editing, removal and steering; Job roster, logs, follow and stop;
+  read-only Subagent observation.
+- Model, Agent preset, permission preset and Plan configuration; read-only Session policy.
+- Host command execution, skill discovery, ordered file/image prompt and
+  command attachments, passive Host file/image reads and Subagent model settings CAS.
+- JSON results preserve admission, unknown and partial-publication semantics;
+  interruption releases local observations without implicitly cancelling Host work.
+
+Requires Node 24, DSH 0.2.2-rc.5 and a qualified PiTUI Native Client
+(API 1, local/3). The exact public PiTUI compatibility floor will be set
+after its qualifying release. Linux Host qualification remains pending.
+
+### 简体中文
+
+首个独立的 Agent-first CLI 版本，直接使用指定 DSH Profile 中安装的
+Native Client 管理已有 PiTUI Daemon。
+
+- TOML 配置、Runtime 自动发现、doctor 及 Host 状态查询。
+- Session 列表、搜索、被动读取、queue/steer 消息投递、NDJSON 实时观察、
+  wait 及基于 requestId 的接受结果对账。
+- Session 创建、重命名、归档/反归档、取消及 Workspace 管理。
+- Queue 编辑、移除及 steer；Job 列表、日志、观察和停止请求；
+  Subagent 只读观察。
+- Model、Agent Preset、Permission Preset、Plan 配置及只读 Session Policy。
+- Host 命令执行、Skill 目录、有序文件/图片消息与命令附件、
+  被动 Host 文件/图片读取，以及 Subagent 模型设置 CAS。
+- JSON 保留接受、unknown、部分发布等真实语义；中断只释放本地观察，
+  不隐式取消 Host 工作。
+
+需要 Node 24、DSH 0.2.2-rc.5 及合格的 PiTUI Native Client
+（API 1、local/3）。正式 PiTUI 兼容版本下限待其合格制品发布后确定，
+Linux Host 资格仍待验证。

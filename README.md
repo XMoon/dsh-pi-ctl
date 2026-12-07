@@ -4,7 +4,7 @@
 Profile 已安装的 Native Client，不安装第二套 DSH/SDK，不启动 Host，不读取私有
 会话存储。
 
-[English](README.en.md)
+[English](README.en.md) · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
 
 ## 前置条件
 
@@ -16,8 +16,10 @@ Profile 已安装的 Native Client，不安装第二套 DSH/SDK，不启动 Host
   不自动启动、修复或升级 Daemon。
 
 当前为本地 v0.1.0 发布候选，尚未发布到 npm。macOS 的真实 Host 路径已验证；
-Linux 的真实 Host 发布资格须另行核验。开发机上使用 `mise run setup`、
-`mise run check`，构建后可用 `npm pack` 生成候选，再安装该 tarball：
+Linux 的真实 Host 发布资格须另行核验。首发将跟随合格的 PiTUI 正式发布，
+届时明确实际最低兼容版本。首发后可通过 `npm install -g @xmoon76/dsh-pi-ctl`
+安装。当前仅安装本地候选：开发机上使用 `mise run setup`、
+`mise run check`，构建后可用 `npm pack` 生成 tarball：
 
 ```sh
 npm install -g ./xmoon76-dsh-pi-ctl-0.1.0.tgz

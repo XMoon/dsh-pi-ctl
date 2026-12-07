@@ -1,12 +1,18 @@
 {
   "name": "@xmoon76/dsh-pi-ctl",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
+  "license": "MIT",
   "description": "Agent-first local CLI for an existing DeepSeek Harness PiTUI daemon",
   "packageManager": "pnpm@12.11.2",
   "engines": {
     "node": ">=24.9.0 <25"
+  },
+  "os": ["darwin", "linux"],
+  "keywords": ["deepseek", "dsh", "pi-tui", "agent", "cli"],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "bin": {
     "dsh-pi-ctl": "dist/cli.js"
@@ -14,7 +20,8 @@
   "files": [
     "dist/",
     "skills/",
-    "README.en.md"
+    "README.en.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
@@ -34,5 +41,9 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/XMoon/dsh-pi-ctl.git"
+  },
+  "homepage": "https://github.com/XMoon/dsh-pi-ctl#readme",
+  "bugs": {
+    "url": "https://github.com/XMoon/dsh-pi-ctl/issues"
   }
 }

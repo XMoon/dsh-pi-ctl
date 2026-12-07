@@ -1,0 +1,38 @@
+name: Publish reviewed release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'XMoon/dsh-pi-ctl' && github.ref_type == 'tag'
+    uses: ./.github/workflows/check.yml
+    with:
+      package_candidate: true
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-candidate
+          path: candidate
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.2'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Publish the checked artifact
+        run: |
+          set -euo pipefail
+          package="candidate/xmoon76-dsh-pi-ctl-${GITHUB_REF_NAME#v}.tgz"
+          sha256sum "$package"
+          npm publish "$package" --access public --registry=https://registry.npmjs.org

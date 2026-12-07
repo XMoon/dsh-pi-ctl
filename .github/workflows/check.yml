@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      package_candidate:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,16 +21,35 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v3
+        with:
+          version: '2026.11.8'
+          cache: false
       - run: mise run setup
       - run: mise run check
       - name: Build release candidate (no publication)
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        if: (github.event_name == 'workflow_dispatch' || inputs.package_candidate) && runner.os == 'Linux'
+        env:
+          RELEASE_BUILD: ${{ inputs.package_candidate }}
         run: |
+          set -euo pipefail
+          version="$(mise exec -- node -p 'require("./package.json").version')"
+          if [ "$RELEASE_BUILD" = "true" ]; then
+            test "$GITHUB_REF" = "refs/tags/v$version"
+          fi
           mkdir -p candidate
           mise exec -- npm pack --pack-destination candidate
+          package="$PWD/candidate/xmoon76-dsh-pi-ctl-$version.tgz"
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp"' EXIT
+          mise exec -- npm install --prefix "$temp" --omit=dev --no-audit --no-fund "$package"
+          test "$(mise exec -- "$temp/node_modules/.bin/dsh-pi-ctl" --version)" = "$version"
+          mise exec -- "$temp/node_modules/.bin/dsh-pi-ctl" --help
+          sha256sum "$package"
       - name: Upload candidate
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        if: (github.event_name == 'workflow_dispatch' || inputs.package_candidate) && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: npm-candidate

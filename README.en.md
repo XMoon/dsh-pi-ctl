@@ -4,7 +4,7 @@ An agent-first local daemon-management CLI for DeepSeek Harness PiTUI. It uses
 the Native Client already installed in the selected Profile: no second DSH/SDK
 installation, automatic Host launch, or private Session storage access.
 
-[简体中文](README.md)
+[简体中文](README.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
 ## Prerequisites
 
@@ -17,8 +17,10 @@ installation, automatic Host launch, or private Session storage access.
 
 This is a local v0.1.0 release candidate, not an npm release. The real macOS
 Host path is qualified; real Linux Host release qualification is still required.
-Use `mise run setup`, `mise run check`, then `npm pack` to build a candidate
-and install that tarball:
+The first release will follow a qualified public PiTUI release, with the
+actual minimum compatible version confirmed then. After publication, install
+with `npm install -g @xmoon76/dsh-pi-ctl`. For now, use `mise run setup`,
+`mise run check`, then `npm pack` to build and install the local candidate:
 
 ```sh
 npm install -g ./xmoon76-dsh-pi-ctl-0.1.0.tgz
