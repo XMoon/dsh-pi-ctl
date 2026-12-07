@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { pathToFileURL } from 'node:url'
 import type * as NativeSdk from '@xmoon76/dsh-pi-tui/native-client'
 import { type Config, type SelectedConfig } from './config.js'
-import { CliError, messageOf } from './errors.js'
+import { CliError, codeOf, messageOf } from './errors.js'
 
 const DSH = '@deepseek-ai/dsh'
 export const SDK = '@xmoon76/dsh-pi-tui'
@@ -55,7 +55,7 @@ function packageAnchor(entry: string): string {
   throw new Error('Unrecognized DSH launcher; configure dsh_anchor with the installed DSH package.json')
 }
 
-export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: string; launcher: string } {
+export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: string; launcher: string; entry: string } {
   let entry: string
   let anchor: string
   let launcher: string
@@ -77,7 +77,30 @@ export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: 
   }
   const dsh = manifest(anchor)
   if (basename(anchor) !== 'package.json' || dsh.name !== DSH || typeof dsh.version !== 'string') throw new Error('Invalid DSH package manifest')
-  return { dshAnchor: anchor, dshVersion: dsh.version, launcher }
+  return { dshAnchor: anchor, dshVersion: dsh.version, launcher, entry }
+}
+
+// The supported package-manager wrappers prefer an executable sibling node;
+// otherwise their shebang/exec resolves node on PATH. An explicit anchor
+// is invoked with the current Node executable.
+export function launcherNodeVersion(config: Config, runtime: ReturnType<typeof locateRuntime>): string {
+  if (config.dshAnchor !== undefined) return process.versions.node
+  const sibling = join(dirname(runtime.entry), 'node')
+  let node = executable('node')
+  if (basename(runtime.entry) === 'dsh' && basename(dirname(runtime.entry)) === '.bin') {
+    try {
+      accessSync(sibling, constants.X_OK)
+      if (statSync(sibling).isFile()) return execFileSync(sibling, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT' && codeOf(error) !== 'EACCES') throw error
+    }
+  }
+  const realLauncher = realpathSync(runtime.launcher)
+  if (realLauncher !== runtime.launcher && basename(realLauncher) === 'mise') {
+    return execFileSync(realLauncher, ['exec', '--', 'node', '-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
+  }
+  if (!node) throw new Error('No Node executable available to the selected DSH launcher')
+  return execFileSync(node, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
 }
 
 export async function profileEnvironment(config: Config, runtime = locateRuntime(config)) {

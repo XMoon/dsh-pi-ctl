@@ -18,7 +18,28 @@ DeepSeek Harness PiTUI 的统一命令行入口，支持交互启动和 Agent �
 
 ```sh
 npm install -g @xmoon76/dsh-pi-ctl
+dsh-pi-ctl install
 ```
+
+已安装 DSH 时，`install` 发现或选择 Profile，根据正式发布兼容矩阵、实际
+Runtime 和 npm 元数据选择 PiTUI 版本；`upgrade --check` 查看推荐版本，
+`upgrade` 执行兼容升级。可显式指定精确版本或 npm Tag（如 `next`）。
+旧 DSH 优先建议通过原安装管理器升级，也可明确选择历史兼容版。
+CTL 不自动升级 DSH，不自动重启 Host；不兼容升级前应先结束正在运行的工作。
+
+```sh
+dsh-pi-ctl upgrade --check
+dsh-pi-ctl upgrade
+dsh-pi-ctl install next
+dsh-pi-ctl --profile pi-tui install 0.5.9 -- --no-progress
+dsh-pi-ctl --json doctor --online
+```
+
+只有显式在线命令联网。非交互模式须明确或预先配置 Profile，历史版本须显式
+选择。`--json` 支持只读检查，不包装官方安装器输出。
+智能安装在 `--` 后接受 `--save-exact`、`--no-progress` 和
+`--reporter=<mode>`，其他 pnpm 参数使用 `plugin` 原样委派。
+TUI 发布兼容性不等于 Native SDK/Host 兼容性。
 
 ## 启动 PiTUI
 

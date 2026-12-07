@@ -16,6 +16,10 @@ the Host or enable its search index without separate authorization.
 The bare CLI is a human TUI launcher. Agents should always specify a command.
 Official `tui`, `daemon`, `web`, `acp` and `plugin` delegation uses upstream
 output and exit status, not CTL JSON; put CTL global options before the route.
+Use `--json upgrade --check` or `--json doctor --online` for an explicitly
+requested online release check. A compatible PiTUI release is not proof of
+Native readiness. Installation/upgrade changes the selected Profile and
+requires separate user authorization; it never implicitly restarts the Host.
 
 Use `--json` for one-shot commands; retain the actual result kind and exit
 status. The following commands use the selected Profile:

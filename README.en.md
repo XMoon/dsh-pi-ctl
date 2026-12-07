@@ -20,7 +20,32 @@ Host startup, or private Session storage access.
 
 ```sh
 npm install -g @xmoon76/dsh-pi-ctl
+dsh-pi-ctl install
 ```
+
+With DSH installed, `install` discovers or selects a Profile and checks
+published PiTUI releases against the DSH compatibility matrix, actual
+runtime and npm metadata. `upgrade --check` previews the recommendation;
+`upgrade` installs the compatible version. An exact version or npm tag
+such as `next` is optional. Older DSH releases may require upgrading DSH
+with its original package manager, or explicitly selecting a historical
+compatible PiTUI version. CTL does not upgrade DSH or restart the Host.
+Finish active work before incompatible upgrades.
+
+```sh
+dsh-pi-ctl upgrade --check
+dsh-pi-ctl upgrade
+dsh-pi-ctl install next
+dsh-pi-ctl --profile pi-tui install 0.5.9 -- --no-progress
+dsh-pi-ctl --json doctor --online
+```
+
+Online checks are explicit. In non-interactive use, specify or configure
+the Profile and explicitly select any historical version. `--json` is
+supported for read-only checks, not the upstream installer output.
+Smart install accepts `--save-exact`, `--no-progress` and
+`--reporter=<mode>` after `--`; use `plugin` for arbitrary pnpm options.
+TUI release compatibility does not imply Native SDK/Host compatibility.
 
 ## Launch PiTUI
 

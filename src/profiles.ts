@@ -70,7 +70,7 @@ export async function chooseLine(prompt: string, signal: AbortSignal): Promise<s
   }
 }
 
-export async function selectProfile(config: Config, allowInteractive: boolean, signal: AbortSignal, explicit = false): Promise<SelectedConfig> {
+export async function selectProfile(config: Config, allowInteractive: boolean, signal: AbortSignal, explicit = false, persist = true, allowNew = false): Promise<SelectedConfig> {
   if (!explicit && config.profile !== undefined) return { ...config, profile: config.profile }
   let inventory
   try { inventory = await profileInventory(config) }
@@ -80,11 +80,13 @@ export async function selectProfile(config: Config, allowInteractive: boolean, s
   const candidates = inventory.items.filter(item => item.selectable)
   const guidance = candidates.length
     ? 'Available Profiles: ' + candidates.map(item => JSON.stringify(item.name)).join(', ')
-    : 'No installed PiTUI Profile found. Install PiTUI with the official DSH plugin command.'
-  if (!allowInteractive || candidates.length === 0) {
+    : 'No installed PiTUI Profile found. Run dsh-pi-ctl install.'
+  if (!allowInteractive || (candidates.length === 0 && !allowNew)) {
     throw new CliError('CTL_PROFILE_REQUIRED', guidance + ' Specify --profile or run config select interactively.', 2)
   }
-  const selection = candidates.length === 1 ? candidates[0]! : await (async () => {
+  const selection = candidates.length === 0 ? {
+    name: validProfile((await chooseLine('New Profile name (e.g. pi-tui, Enter to cancel): ', signal)).trim()),
+  } : candidates.length === 1 ? candidates[0]! : await (async () => {
     process.stderr.write(`PiTUI Profiles in ${JSON.stringify(inventory.dshHome)}:\n`)
     for (const [i, item] of candidates.entries()) {
       process.stderr.write(`  ${i + 1}. ${JSON.stringify(item.name)} (${JSON.stringify(item.version)})${item.nativeExport ? '' : ' — no Native Client export'}\n`)
@@ -96,6 +98,7 @@ export async function selectProfile(config: Config, allowInteractive: boolean, s
     return item
   })()
   if (signal.aborted) throw new CliError('CTL_INTERRUPTED', 'Interrupted before saving Profile.', 2)
+  if (!persist) return { ...config, profile: selection.name, dshHome: inventory.dshHome }
   if (explicit || !['cli', 'environment'].includes(config.sources.dsh_home)) {
     const stored = { ...config.stored, profile: selection.name, dsh_home: inventory.dshHome }
     saveConfig(config, stored)

@@ -8,6 +8,7 @@ import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOpti
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
+import { smartInstall } from './install.js'
 import { discover, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
@@ -138,8 +139,31 @@ settings.command('select').description('Choose and save a default PiTUI Profile'
     output({ kind: 'ok', value: { profile: config.profile, dshHome: config.dshHome, path: config.configPath } })
   })
 
+for (const entry of ['install', 'upgrade'] as const) {
+  program.command(entry + ' [version] [args...]').description(entry === 'install' ? 'Install a compatible PiTUI release' : 'Upgrade PiTUI to a compatible release')
+    .option('--check', 'Only check compatibility; do not install')
+    .action(async (requested: string | undefined, extra: string[], opts: { check?: boolean }) => {
+      // Commander places the first token after -- in the optional version
+      // positional when no version was supplied.
+      if (requested?.startsWith('--') && process.argv.includes('--')) {
+        extra = [requested, ...extra]
+        requested = undefined
+      }
+      const options = program.opts<GlobalOptions>()
+      if (options.json && !opts.check) throw inputError('Use --json with --check; the official installer owns its output.')
+      output(await smartInstall(loadConfig(options, process.env, !opts.check), {
+        requested, extra, check: Boolean(opts.check), upgrade: entry === 'upgrade', human: interactive(Boolean(options.json)),
+      }, controller.signal))
+    })
+}
 program.command('doctor').description('Check configuration, installed SDK and running Host')
-  .action(async () => runCommand(async (_client, status) => ({ kind: 'ok', value: status }), true))
+  .option('--online', 'Check published PiTUI compatibility without modifying the Profile')
+  .action(async (opts: { online?: boolean }) => {
+    if (opts.online) {
+      const options = program.opts<GlobalOptions>()
+      output(await smartInstall(loadConfig(options), { check: true, upgrade: true, human: interactive(Boolean(options.json)), extra: [] }, controller.signal))
+    } else await runCommand(async (_client, status) => ({ kind: 'ok', value: status }), true)
+  })
 const host = program.command('host').description('Inspect the existing Host')
 host.command('status').description('Read authenticated Host status')
   .action(async () => runCommand(async (_client, status) => ({ kind: 'ok', value: status })))
