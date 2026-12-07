@@ -163,3 +163,25 @@ test('status and doctor preserve a disconnected carrier identity instead of clai
   expect(doctor.status).toBe(4)
   expect(JSON.parse(doctor.stdout)).toMatchObject({ kind: 'ok', value: { host: { transport: 'reconnecting', identity: { hostPid: 123 } } } })
 })
+
+test('doctor reports local installation facts despite an incompatible Native runtime', () => {
+  const pkg = JSON.parse(readFileSync(scene.anchor, 'utf8'))
+  writeFileSync(scene.anchor, JSON.stringify({ ...pkg, version: '0.2.1-rc.5' }))
+  const result = scene.run(['--config', scene.config, '--json', 'doctor'])
+  expect(result.status).toBe(4)
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    code: 'CTL_DISCOVERY_FAILED',
+    value: { dshVersion: '0.2.1-rc.5', sdkVersion: '1.0.0', tui: { installed: true, enabled: true, compatibility: 'not-checked' } },
+  })
+  expect(scene.calls()).toEqual([])
+})
+
+test('doctor with no Profile reports actual candidates without persisting or attaching', () => {
+  const config = `dsh_home="${scene.dshHome}"\ndsh_anchor="${scene.anchor}"\n`
+  writeFileSync(scene.config, config)
+  const result = scene.run(['--config', scene.config, '--json', 'doctor'])
+  expect(result.status).toBe(2)
+  expect(JSON.parse(result.stdout)).toMatchObject({ code: 'CTL_PROFILE_REQUIRED', value: { profile: null, profiles: [{ name: scene.profile, selectable: true }] } })
+  expect(readFileSync(scene.config, 'utf8')).toBe(config)
+  expect(scene.calls()).toEqual([])
+})

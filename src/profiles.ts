@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import { type Config, type SelectedConfig, saveConfig, validProfile } from './config.js'
 import { installedPiTui, profileEnvironment, SDK } from './discovery.js'
 import { CliError, codeOf, messageOf } from './errors.js'
+import { terminalText } from './output.js'
 
 export function interactive(json: boolean): boolean {
   return !json && process.stdin.isTTY === true && process.stdout.isTTY === true && process.stderr.isTTY === true
@@ -87,9 +88,9 @@ export async function selectProfile(config: Config, allowInteractive: boolean, s
   const selection = candidates.length === 0 ? {
     name: validProfile((await chooseLine('New Profile name (e.g. pi-tui, Enter to cancel): ', signal)).trim()),
   } : candidates.length === 1 ? candidates[0]! : await (async () => {
-    process.stderr.write(`PiTUI Profiles in ${JSON.stringify(inventory.dshHome)}:\n`)
+    process.stderr.write(`PiTUI Profiles in ${terminalText(inventory.dshHome)}:\n`)
     for (const [i, item] of candidates.entries()) {
-      process.stderr.write(`  ${i + 1}. ${JSON.stringify(item.name)} (${JSON.stringify(item.version)})${item.nativeExport ? '' : ' — no Native Client export'}\n`)
+      process.stderr.write(`  ${i + 1}. ${terminalText(item.name)} (${terminalText(item.version ?? 'unknown')})${item.nativeExport ? '' : ' — no Native Client export'}\n`)
     }
     const line = await chooseLine('Select Profile (number, or Enter to cancel): ', signal)
     const index = /^[1-9]\d*$/.test(line.trim()) ? Number(line.trim()) - 1 : -1
@@ -102,9 +103,9 @@ export async function selectProfile(config: Config, allowInteractive: boolean, s
   if (explicit || !['cli', 'environment'].includes(config.sources.dsh_home)) {
     const stored = { ...config.stored, profile: selection.name, dsh_home: inventory.dshHome }
     saveConfig(config, stored)
-    process.stderr.write(`Saved default Profile ${JSON.stringify(selection.name)}.\n`)
+    process.stderr.write(`Saved default Profile ${terminalText(selection.name)}.\n`)
   } else {
-    process.stderr.write(`Using Profile ${JSON.stringify(selection.name)} for this invocation only.\n`)
+    process.stderr.write(`Using Profile ${terminalText(selection.name)} for this invocation only.\n`)
   }
   return { ...config, profile: selection.name, dshHome: inventory.dshHome }
 }

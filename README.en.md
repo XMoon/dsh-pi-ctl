@@ -1,7 +1,7 @@
 # dsh-pi-ctl
 
-A unified CLI for DeepSeek Harness PiTUI, built for interactive use and agent
-automation. Launches use the official DSH entry; Native commands use the
+A unified CLI for DeepSeek Harness PiTUI, built for interactive use, installation,
+daily management and agent automation. Launches and management use the official DSH entry; Native commands use the
 selected Profile's installed Native Client, without a second runtime, implicit
 Host startup, or private Session storage access.
 
@@ -10,11 +10,11 @@ Host startup, or private Session storage access.
 ## Prerequisites
 
 - Node 24.9 or later within Node 24, Linux or macOS, and an installed DSH.
-- Native commands require DSH `0.2.2-rc.5`.
-- A user-selected Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui) installed,
-  whose Native Client supports API 1 and Host protocol `dsh-pi-tui/local/3`.
-- Native commands require an existing same-user daemon. Interactive launch
+- Launch requires a Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui)
+  installed and enabled. Use `install` below for first-time setup; launch
   respects PiTUI's backend configuration.
+- Native commands additionally require DSH `0.2.2-rc.5`, a Native Client supporting
+  API 1 and Host protocol `dsh-pi-tui/local/3`, and an existing same-user daemon.
 
 ## Installation
 
@@ -36,7 +36,7 @@ Finish active work before incompatible upgrades.
 dsh-pi-ctl upgrade --check
 dsh-pi-ctl upgrade
 dsh-pi-ctl install next
-dsh-pi-ctl --profile pi-tui install 0.5.9 -- --no-progress
+dsh-pi-ctl --profile pi-tui install -- --no-progress
 dsh-pi-ctl --json doctor --online
 ```
 
@@ -70,7 +70,7 @@ an explicit or configured Profile and never prompts or writes CTL output.
 On first interactive use, discover installed and enabled PiTUI Profiles in
 the effective DSH home. A sole candidate is selected automatically; multiple
 candidates require a choice. The default configuration saves the selected
-home and Profile. Non-interactive and `--json` invocations require an explicit
+home and Profile unless the home is temporarily overridden. Non-interactive and `--json` invocations require an explicit
 or preconfigured Profile. The default configuration is
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`, or
 `~/.config/dsh-pi-ctl/config.toml` when XDG is unset. No project-local
@@ -105,15 +105,16 @@ Config commands manage only CLI settings. Temporary global options or
 environment overrides do not write back defaults.
 
 ```sh
-dsh --profile pi-tui-dev daemon start
-dsh-pi-ctl --profile pi-tui-dev doctor --json
-dsh-pi-ctl host status --json
-dsh-pi-ctl session list --json
+dsh-pi-ctl daemon start
+dsh-pi-ctl doctor
+dsh-pi-ctl host status
+dsh-pi-ctl session list
 ```
 
-`doctor` diagnoses configuration, installation, SDK and the actual Host;
-`host status` returns authenticated Host identity and carrier state. Neither
-starts or modifies the Host.
+`doctor` reports local runtime and Profile installation facts independently
+of Native/Host readiness. It does not select or save a Profile, contact the
+network or start a Host. `doctor --online` explicitly checks release
+compatibility; `host status` returns authenticated Host identity and carrier state.
 
 ## Session commands
 
@@ -250,8 +251,10 @@ future fresh top-level Sessions, not existing Agent policy.
 
 ## Agent and scripting contract
 
-`--json` emits one JSON result, retaining SDK
-`kind/code/message/requestId/value`; human output is readable structured text.
+One-shot business and config commands default to readable text on a TTY and
+one-line JSON when redirected or piped. `--json` explicitly selects JSON,
+retaining SDK `kind/code/message/requestId/value`. Official delegation and
+the installer retain upstream output.
 Send reports the official minted requestId on stderr before dispatch, not
 an acceptance ACK. Acceptance proves admission only. Unknown means the
 outcome is not proven: preserve the original id, reconcile via resolve, and
@@ -282,7 +285,7 @@ connection/incompatibility/stale or local output failure, 5 wait timeout, 6 inpu
 exit; a known write result is preserved when cleanup fails (reported on
 stderr). If stdout fails, the CLI makes a best-effort report of the actual
 JSON write receipt on stderr, retaining the original outcome classification. Never resend solely because output failed.
-The CLI never automatically approves, starts, restarts, or cancels
+Native commands never automatically approve, start, restart, or cancel
 the Host. See [the agent skill](skills/dsh-pi-ctl/SKILL.md).
 
 ## Development

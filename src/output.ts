@@ -46,8 +46,54 @@ export function errorExit(error: unknown): number {
   return 4
 }
 
+export function terminalText(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+
+const labels: Record<string, string> = {
+  sessionId: 'Session ID', workspaceId: 'Workspace ID', requestId: 'Request ID',
+  cwd: 'Working directory', dshHome: 'DSH home', dshVersion: 'DSH version',
+  nodeVersion: 'Node.js version', sdkVersion: 'PiTUI version',
+  apiVersion: 'Native API version', nativeCompatibility: 'Native compatibility',
+  agentAvailable: 'Agent available', recommendedDsh: 'Recommended DSH',
+  upgradeDshRecommended: 'DSH upgrade recommended', dsh_home: 'DSH home',
+  dsh_anchor: 'DSH runtime anchor', configPath: 'Config file',
+}
+const label = (key: string): string => terminalText(Object.hasOwn(labels, key) ? labels[key]! : key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()))
+const scalar = (value: unknown): string => value === null ? 'null' : value === true ? 'yes' : value === false ? 'no' :
+  typeof value === 'string' ? terminalText(value) : String(value)
+
+// A plain indented presentation of the actual result, not another projection
+// of Host state. Keep IDs, partial results and all receipt fields visible.
+function humanLines(value: unknown, indent = ''): string[] {
+  if (Array.isArray(value)) {
+    if (!value.length) return [indent + '(none)']
+    return value.flatMap(item => {
+      if (item === null || typeof item !== 'object') return [indent + '- ' + scalar(item)]
+      const lines = humanLines(item, indent + '  ')
+      return [indent + '- ' + lines[0]!.slice(indent.length + 2), ...lines.slice(1)]
+    })
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value)
+    if (entries.length === 0) return [indent + '(no fields)']
+    // Put the recognizable Session title/ID first without omitting other facts.
+    if (Object.hasOwn(value, 'sessionId')) {
+      const rank = (key: string) => key === 'title' ? 0 : key === 'sessionId' ? 1 : 2
+      entries.sort(([a], [b]) => rank(a) - rank(b))
+    }
+    return entries.flatMap(([key, item]) => item !== null && typeof item === 'object'
+      ? [indent + label(key) + ':', ...humanLines(item, indent + '  ')]
+      : [indent + label(key) + ': ' + scalar(item)])
+  }
+  return [indent + scalar(value)]
+}
+
 export function formatResult(result: Result, json: boolean): string {
   if (json) return JSON.stringify(result) + '\n'
-  if (result.kind === 'accepted' && result.requestId !== undefined) return `accepted ${result.requestId} (acceptance only)\n`
-  return JSON.stringify(result, null, 2) + '\n'
+  const { kind, ...fields } = result
+  const lines = [`Result: ${terminalText(kind)}${kind === 'accepted' ? ' (acceptance only)' : ''}`]
+  if (Object.keys(fields).length) lines.push(...humanLines(fields))
+  return lines.join('\n') + '\n'
 }

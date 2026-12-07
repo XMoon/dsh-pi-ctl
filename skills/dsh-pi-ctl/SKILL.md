@@ -21,7 +21,8 @@ requested online release check. A compatible PiTUI release is not proof of
 Native readiness. Installation/upgrade changes the selected Profile and
 requires separate user authorization; it never implicitly restarts the Host.
 
-Use `--json` for one-shot commands; retain the actual result kind and exit
+Use `--json` for one-shot commands, even in a PTY; non-TTY stdout defaults
+to JSON and TTY stdout to human-readable text. Retain the actual result kind and exit
 status. The following commands use the selected Profile:
 
 ```sh

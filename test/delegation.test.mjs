@@ -31,6 +31,14 @@ test('official management commands preserve the Profile and all upstream argumen
   expect(scene.calls()).toEqual([])
 })
 
+test('ACP pre-dispatch failure uses stderr and never emits CTL stdout frames', () => {
+  const result = scene.run(['--config', join(scene.root, 'missing.toml'), 'acp', 'stdio'])
+  expect(result.status).toBe(2)
+  expect(result.stdout).toBe('')
+  expect(result.stderr).toContain('CTL_CONFIG_READ')
+  expect(scene.calls()).toEqual([])
+})
+
 test('ACP stdio retains input and output without CTL framing', () => {
   const payload = 'hello\0世界\n'
   const result = scene.run(['--config', scene.config, 'acp', 'stdio'], {}, payload)

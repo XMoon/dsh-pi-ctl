@@ -11,6 +11,7 @@ automation, using official DSH delegation and the selected Profile's Native Clie
   automatic runtime discovery, doctor and Host status.
 - Transparent official daemon, Web, ACP and plugin management delegation.
 - Compatibility-aware PiTUI install, upgrade and explicit online checks.
+- Human-readable terminal output, structured pipe output, grouped help and local diagnostics.
 - Session listing, index-independent metadata search and optional content search,
   passive reads, queue/steer prompt submission,
   NDJSON follow, wait and request-ID acceptance reconciliation.
@@ -24,7 +25,7 @@ automation, using official DSH delegation and the selected Profile's Native Clie
 - JSON results preserve admission, unknown and partial-publication semantics;
   interruption releases local observations without implicitly cancelling Host work.
 
-Requires Node 24.9 or later within Node 24, DSH 0.2.2-rc.5 and a PiTUI
+Requires Node 24.9 or later within Node 24. Native commands require DSH 0.2.2-rc.5 and a PiTUI
 Native Client supporting API 1 and Host protocol `dsh-pi-tui/local/3`.
 Supports Linux and macOS.
 
@@ -35,6 +36,7 @@ Supports Linux and macOS.
 - TOML 配置管理、交互式 Profile 发现及选择、Runtime 自动发现、doctor 及 Host 状态查询。
 - 官方 daemon、Web、ACP 和插件管理命令透明委派。
 - 兼容性感知的 PiTUI 安装、升级和显式在线检查。
+- 人类可读终端输出、结构化管道输出、分组帮助与本地诊断。
 - Session 列表、无需索引的元数据搜索及可选内容搜索、被动读取、
   queue/steer 消息投递、NDJSON 实时观察、
   wait 及基于 requestId 的接受结果对账。
@@ -48,5 +50,5 @@ Supports Linux and macOS.
 - JSON 保留接受、unknown、部分发布等真实语义；中断只释放本地观察，
   不隐式取消 Host 工作。
 
-需要 Node 24.9 或以上的 24.x、DSH 0.2.2-rc.5 及支持 API 1 和 Host protocol
+需要 Node 24.9 或以上的 24.x。Native 业务命令需要 DSH 0.2.2-rc.5 及支持 API 1 和 Host protocol
 `dsh-pi-tui/local/3` 的 PiTUI Native Client。支持 Linux 和 macOS。

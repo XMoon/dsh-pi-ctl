@@ -1,19 +1,12 @@
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
-import { join } from 'node:path'
 import semver from 'semver'
 import { type Config, saveConfig } from './config.js'
-import { installedPiTui, launcherNodeVersion, profileEnvironment, SDK } from './discovery.js'
+import { launcherNodeVersion, profileEnvironment, profileInstallation, SDK } from './discovery.js'
 import { officialInvocation } from './delegation.js'
 import { chooseLine, selectProfile } from './profiles.js'
 import { compatibility, registry } from './compatibility.js'
-import { CliError, codeOf, inputError } from './errors.js'
-import type { Result } from './output.js'
-
-function present(path: string): boolean {
-  try { statSync(path); return true }
-  catch (error) { if (codeOf(error) === 'ENOENT') return false; throw error }
-}
+import { CliError, inputError } from './errors.js'
+import { formatResult, type Result } from './output.js'
 
 function allowedInstallArgs(args: string[]): void {
   for (const arg of args) {
@@ -23,13 +16,9 @@ function allowedInstallArgs(args: string[]): void {
   }
 }
 
-function installed(runtime: Awaited<ReturnType<typeof profileEnvironment>>, dir: string) {
-  if (!present(join(dir, 'package.json'))) return { version: null, enabled: false }
-  const profile = runtime.readProfileManifest('dsh-pi-ctl', dir)
-  const declared = Object.hasOwn(profile.dependencies ?? {}, SDK)
-  const enabled = declared && Array.isArray(profile.dsh?.profile?.bundles) && profile.dsh.profile.bundles.includes(SDK)
-  const version = present(join(dir, 'node_modules', SDK, 'package.json')) ? installedPiTui(dir).sdkVersion : null
-  return { version, enabled }
+function installed(runtime: Awaited<ReturnType<typeof profileEnvironment>>, profile: string) {
+  const local = profileInstallation(runtime, profile)
+  return { version: local.installation?.sdkVersion ?? null, enabled: local.enabled }
 }
 
 async function runInstaller(invocation: ReturnType<typeof officialInvocation>, signal: AbortSignal): Promise<void> {
@@ -57,8 +46,7 @@ export async function smartInstall(
   allowedInstallArgs(options.extra)
   const selected = await selectProfile(config, options.human, signal, false, false, !options.upgrade && !options.check)
   const runtime = await profileEnvironment(selected)
-  const profileDir = runtime.resolveProfileDir(selected.profile, runtime.dshHome)
-  const current = installed(runtime, profileDir)
+  const current = installed(runtime, selected.profile)
   const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal)
   const value = {
     profile: selected.profile, dshHome: runtime.dshHome, installed: current.version,
@@ -77,7 +65,7 @@ export async function smartInstall(
     return { kind: 'ok', value: { ...value, changed: false } }
   }
   if (options.human) {
-    process.stderr.write(JSON.stringify(value, null, 2) + '\n')
+    process.stderr.write(formatResult({ kind: 'ok', value }, false))
     if (plan.upgradeDshRecommended) process.stderr.write(`DSH ${plan.recommendedDsh} is recommended. Upgrade DSH with its existing package manager first, or continue with this compatible release.\n`)
     process.stderr.write('Finish active work before incompatible upgrades. CTL does not restart the Host.\n')
     if (!/^y(es)?$/i.test((await chooseLine(`Install PiTUI ${plan.target}? [y/N] `, signal)).trim())) {
@@ -90,7 +78,7 @@ export async function smartInstall(
   ])
   await runInstaller(invocation, signal)
   let verified
-  try { verified = installed(runtime, profileDir) }
+  try { verified = installed(runtime, selected.profile) }
   catch (error) {
     return { kind: 'accepted-unverified', code: 'CTL_INSTALL_READBACK', message: String(error), value }
   }

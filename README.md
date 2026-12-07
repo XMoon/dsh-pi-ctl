@@ -1,7 +1,7 @@
 # dsh-pi-ctl
 
-DeepSeek Harness PiTUI 的统一命令行入口，支持交互启动和 Agent 自动化。
-原生启动委派官方 DSH；业务命令直接使用所选 Profile 已安装的 Native Client，
+DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装升级、日常管理和 Agent 自动化。
+启动和管理委派官方 DSH；业务命令直接使用所选 Profile 已安装的 Native Client，
 不安装第二套 DSH/SDK，不隐式启动 Host，不读取私有会话存储。
 
 [English](README.en.md) · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
@@ -9,10 +9,10 @@ DeepSeek Harness PiTUI 的统一命令行入口，支持交互启动和 Agent �
 ## 前置条件
 
 - Node.js 24.9 或以上的 24.x，Linux 或 macOS，已安装 DSH。
-- Native 业务命令需要 DSH `0.2.2-rc.5`。
-- 用户指定的 Profile 已安装 [PiTUI](https://github.com/XMoon/dsh-pi-tui)，其 Native
-  Client 支持 API 1 和 Host protocol `dsh-pi-tui/local/3`。
-- Native 业务命令需要同用户运行的 Daemon；TUI 启动遵循 PiTUI 的 backend 配置。
+- 启动需要已安装并启用 [PiTUI](https://github.com/XMoon/dsh-pi-tui) 的 Profile，
+  TUI 遵循 PiTUI 的 backend 配置。首次安装可使用下方 `install` 命令。
+- Native 业务命令另需 DSH `0.2.2-rc.5`、支持 API 1 和 Host protocol
+  `dsh-pi-tui/local/3` 的 PiTUI Native Client，以及同用户运行的 Daemon。
 
 ## 安装
 
@@ -31,7 +31,7 @@ CTL 不自动升级 DSH，不自动重启 Host；不兼容升级前应先结束�
 dsh-pi-ctl upgrade --check
 dsh-pi-ctl upgrade
 dsh-pi-ctl install next
-dsh-pi-ctl --profile pi-tui install 0.5.9 -- --no-progress
+dsh-pi-ctl --profile pi-tui install -- --no-progress
 dsh-pi-ctl --json doctor --online
 ```
 
@@ -60,7 +60,7 @@ DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于�
 `acp stdio` 必须明确或预先配置 Profile，不提示、不输出 CTL 自身内容。
 
 首次在交互终端使用时，CLI 从有效 DSH_HOME 发现已安装并启用的 PiTUI Profile；
-一个候选自动选择，多个由用户选择。默认配置保存所选 Home 和 Profile。
+一个候选自动选择，多个由用户选择。默认配置保存所选 Home 和 Profile（临时 Home 覆盖不自动写回）。
 非交互或 `--json` 模式必须明确提供或预先配置 Profile。默认读取
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`，未设置 XDG 路径则读取
 `~/.config/dsh-pi-ctl/config.toml`；不会搜索当前项目中的配置文件。
@@ -92,14 +92,15 @@ dsh-pi-ctl config path
 Config 命令仅修改 CLI 自身配置；临时全局参数或环境变量不写回默认值。
 
 ```sh
-dsh --profile pi-tui-dev daemon start
-dsh-pi-ctl --profile pi-tui-dev doctor --json
-dsh-pi-ctl host status --json
-dsh-pi-ctl session list --json
+dsh-pi-ctl daemon start
+dsh-pi-ctl doctor
+dsh-pi-ctl host status
+dsh-pi-ctl session list
 ```
 
-`doctor` 仅诊断配置、安装发现、SDK 与实际 Host；`host status` 返回已认证
-Host 的身份和连接状态。两者都不会启动或修改 Host。
+`doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
+也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host。
+`doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
 ## Session 命令
 
@@ -215,8 +216,9 @@ accepted-unverified（退出 3）不等于失败或已确认，conflict 不重�
 
 ## Agent 与脚本合同
 
-`--json` 输出一个 JSON 结果，保留 SDK 的 `kind/code/message/requestId/value`；
-人类模式为可读的结构化输出。send 在 stderr 提前报告官方 mint 的 requestId，
+一次性业务及配置命令默认在 TTY 输出人类可读文本，重定向或管道输出单行 JSON。
+`--json` 显式选择 JSON，保留 SDK 的 `kind/code/message/requestId/value`；
+官方委派及实际安装器仍使用上游原始输出。send 在 stderr 提前报告官方 mint 的 requestId，
 这不是接受 ACK。接受结果仅证明官方 admission，unknown 表示尚不能证明结果；
 保留原 ID，通过 resolve 对账，**不要自动重发**。read 保留实际 cursor/records/
 hasMore，wait 保留实际 reason/state/output/truncated。
@@ -241,7 +243,7 @@ follow 始终输出 NDJSON，每行一个类型化帧：
 退出码；已知写入结果不会因本地 cleanup 错误丢失，cleanup 失败另报 stderr。
 若 stdout 失败，CLI 尽可能在 stderr 输出已取得的 JSON write receipt，
 保留原结果分类（不因断管变成业务失败）；无 receipt 时也不要仅凭输出错误重发。
-CLI 不会自动批准、启动、重启或取消 Host。Agent skill 见
+Native 业务命令不会自动批准、启动、重启或取消 Host。Agent skill 见
 [skills/dsh-pi-ctl/SKILL.md](skills/dsh-pi-ctl/SKILL.md)。
 
 ## 开发

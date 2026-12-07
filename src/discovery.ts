@@ -125,6 +125,21 @@ export function installedPiTui(profileDir: string) {
   return { profileRequire, sdkManifest, sdkVersion: pkg.version }
 }
 
+function present(path: string): boolean {
+  try { statSync(path); return true }
+  catch (error) { if (codeOf(error) === 'ENOENT') return false; throw error }
+}
+
+export function profileInstallation(environment: Awaited<ReturnType<typeof profileEnvironment>>, name: string) {
+  const profileDir = environment.resolveProfileDir(name, environment.dshHome)
+  const profile = present(join(profileDir, 'package.json')) ? environment.readProfileManifest('dsh-pi-ctl', profileDir) : undefined
+  const declared = Object.hasOwn(profile?.dependencies ?? {}, SDK)
+  const bundles = profile?.dsh?.profile?.bundles
+  const enabled = declared && Array.isArray(bundles) && bundles.includes(SDK)
+  const installation = present(join(profileDir, 'node_modules', SDK, 'package.json')) ? installedPiTui(profileDir) : undefined
+  return { environment, profileDir, declared, enabled, installation }
+}
+
 export interface Discovery {
   profile: string
   dshHome: string
@@ -137,19 +152,20 @@ export interface Discovery {
   sdk: typeof NativeSdk
 }
 
-export async function discover(config: SelectedConfig): Promise<Discovery> {
+export async function discover(config: SelectedConfig, inspected?: ReturnType<typeof profileInstallation>): Promise<Discovery> {
   try {
-    const runtime = locateRuntime(config)
+    const runtime = inspected?.environment ?? locateRuntime(config)
     const { dshAnchor, dshVersion } = runtime
     if (dshVersion !== DSH_VERSION) {
       throw new Error(`Native Client requires the installed ${DSH} ${DSH_VERSION} package.json`)
     }
     // The selected installed DSH is the authority for its home/profile semantics.
-    const { dshHome, resolveProfileDir, readProfileManifest } = await profileEnvironment(config, runtime)
-    const profileDir: string = resolveProfileDir(config.profile, dshHome)
-    const profile: PackageManifest = readProfileManifest('dsh-pi-ctl', profileDir)
-    if (!Object.hasOwn(profile.dependencies ?? {}, SDK)) throw new Error(`${config.profile} does not declare ${SDK}`)
-    const { profileRequire, sdkManifest, sdkVersion } = installedPiTui(profileDir)
+    const local = inspected ?? profileInstallation(await profileEnvironment(config, runtime), config.profile)
+    const { profileDir, declared, installation } = local
+    const { dshHome } = local.environment
+    if (!declared) throw new Error(`${config.profile} does not declare ${SDK}`)
+    if (!installation) throw new Error(`${SDK} is not installed in the selected Profile`)
+    const { profileRequire, sdkManifest, sdkVersion } = installation
     if (realpathSync(profileRequire.resolve(SDK + '/package.json')) !== sdkManifest) throw new Error('SDK resolution is outside the selected Profile installation')
     const sdkEntry = realpathSync(profileRequire.resolve(SDK + '/native-client'))
     const path = relative(dirname(sdkManifest), sdkEntry)

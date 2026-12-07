@@ -9,10 +9,10 @@ import { configKey, configPath, configView, loadConfig, saveConfig, storedValue,
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
 import { smartInstall } from './install.js'
-import { discover, type Discovery } from './discovery.js'
+import { discover, locateRuntime, profileEnvironment, profileInstallation, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
-import { inputError, codeOf, messageOf } from './errors.js'
+import { CliError, inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
 import { observeJob, observeSnapshots } from './observations.js'
 import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
@@ -24,6 +24,7 @@ let interrupted: number | undefined
 let outputFailure: Error | undefined
 let cleanupFailed = false
 let streaming = false
+let rawDelegation = false
 let resultExit = 0
 let finalResult: Result | undefined
 
@@ -52,35 +53,62 @@ function output(result: Result): void {
   finalResult = result
   resultExit = exitFor(result)
   if (!outputFailure) {
-    if (streaming) process.stdout.write(JSON.stringify({ type: result.kind === 'ok' ? 'end' : 'error', result }) + '\n')
-    else process.stdout.write(formatResult(result, Boolean(program.opts<GlobalOptions>().json)))
+    if (rawDelegation && !program.opts<GlobalOptions>().json) process.stderr.write(formatResult(result, false))
+    else if (streaming) process.stdout.write(JSON.stringify({ type: result.kind === 'ok' ? 'end' : 'error', result }) + '\n')
+    else process.stdout.write(formatResult(result, Boolean(program.opts<GlobalOptions>().json) || !process.stdout.isTTY))
   }
 }
 
 type Action = (client: NativeClient, status: NativeClientStatus, discovery: Discovery) => Promise<Result>
-async function runCommand(action: Action, diagnostic = false, canSelect = true): Promise<void> {
+async function runCommand(action: Action, canSelect = true): Promise<void> {
   const options = program.opts<GlobalOptions>()
   const config = await selectProfile(loadConfig(options), canSelect && !streaming && interactive(Boolean(options.json)), controller.signal)
   const found = await discover(config)
-  const facts = {
-    profile: found.profile, dshHome: found.dshHome, profileDir: found.profileDir,
-    configPath: config.configPath, dshAnchor: found.dshAnchor, dshVersion: found.dshVersion,
-    sdkEntry: found.sdkEntry, sdkVersion: found.sdkVersion, apiVersion: found.apiVersion,
+  output(await withClient(found, controller.signal, (client, status) => action(client, status, found), cleanupFailure))
+}
+
+async function localDoctor(): Promise<void> {
+  const config = loadConfig(program.opts<GlobalOptions>())
+  const facts: Record<string, unknown> = {
+    configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node,
   }
   try {
-    const result = await withClient(found, controller.signal, (client, status) => action(client, status, found), cleanupFailure)
-    output(diagnostic ? { ...result, value: { ...facts, host: result.value } } : result)
-    if (diagnostic) resultExit = exitFor(result)
+    const runtime = locateRuntime(config)
+    Object.assign(facts, { dshAnchor: runtime.dshAnchor, dshVersion: runtime.dshVersion })
+    const environment = await profileEnvironment(config, runtime)
+    facts.dshHome = environment.dshHome
+    if (!config.profile) {
+      facts.profiles = (await profileInventory(config)).items
+      throw new CliError('CTL_PROFILE_REQUIRED', 'Choose a Profile with config select, or specify --profile. Use install if PiTUI is not installed.', 2)
+    }
+    const selected = { ...config, profile: config.profile }
+    const local = profileInstallation(environment, config.profile)
+    Object.assign(facts, {
+      profileDir: local.profileDir, sdkVersion: local.installation?.sdkVersion ?? null,
+      tui: { installed: local.installation !== undefined, declared: local.declared, enabled: local.enabled, compatibility: 'not-checked' },
+    })
+    const found = await discover(selected, local)
+    Object.assign(facts, { sdkEntry: found.sdkEntry, apiVersion: found.apiVersion })
+    const status = await withClient(found, controller.signal, async (_client, status) => status, cleanupFailure)
+    output({ kind: 'ok', value: { ...facts, host: status } })
+    resultExit = exitFor({ kind: 'ok', value: status })
   } catch (error) {
-    if (!diagnostic) throw error
-    output({ ...errorResult(error), value: facts })
-    resultExit = errorExit(error)
+    const result = !config.profile && !facts.profiles ? new CliError('CTL_PROFILE_REQUIRED', 'Specify --profile or configure a default Profile. ' + messageOf(error), 2) :
+      error instanceof CliError || codeOf(error)?.startsWith('NATIVE_') ? error :
+      new CliError('CTL_DISCOVERY_FAILED', messageOf(error))
+    if (!facts.dshAnchor) facts.guidance = 'Install or repair DSH using its original package manager; check PATH or config dsh_anchor.'
+    else if (codeOf(result) === 'NATIVE_CLIENT_HOST_UNAVAILABLE') facts.guidance = 'If a daemon is needed, start it explicitly with daemon start.'
+    else if (codeOf(result) === 'CTL_SDK_PROTOCOL' || codeOf(result) === 'CTL_DISCOVERY_FAILED') {
+      facts.guidance = 'Inspect config profiles and upgrade --check. TUI launch and official management do not require Native Client compatibility.'
+    }
+    output({ ...errorResult(result), value: facts })
+    resultExit = errorExit(result)
   }
 }
 
 program
   .name('dsh-pi-ctl')
-  .description('Manage an existing local DeepSeek Harness PiTUI daemon')
+  .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.')
   .version(version)
   .option('--profile <name>', 'DSH Profile to use')
   .option('--dsh-home <path>', 'DSH home override')
@@ -88,8 +116,11 @@ program
   .option('--json', 'Emit machine-readable JSON')
   .exitOverride()
 
+program.commandsGroup('Launch:')
 program.command('tui [args...]').description('Launch PiTUI and forward official arguments')
   .action(() => { throw inputError('Place CTL global options before the official command.') })
+program.addHelpText('after', '\nExamples:\n  dsh-pi-ctl                  Open PiTUI in an interactive terminal\n  dsh-pi-ctl -c               Continue a Session\n  dsh-pi-ctl --session        Browse Sessions\n  dsh-pi-ctl config select    Choose a default Profile\n  dsh-pi-ctl upgrade --check  Check compatible releases\n')
+program.commandsGroup('Management:')
 for (const [entry, description] of [
   ['daemon', 'Delegate official daemon management'],
   ['web', 'Delegate official Web frontend management'],
@@ -162,8 +193,9 @@ program.command('doctor').description('Check configuration, installed SDK and ru
     if (opts.online) {
       const options = program.opts<GlobalOptions>()
       output(await smartInstall(loadConfig(options), { check: true, upgrade: true, human: interactive(Boolean(options.json)), extra: [] }, controller.signal))
-    } else await runCommand(async (_client, status) => ({ kind: 'ok', value: status }), true)
+    } else await localDoctor()
   })
+program.commandsGroup('Session & automation:')
 const host = program.command('host').description('Inspect the existing Host')
 host.command('status').description('Read authenticated Host status')
   .action(async () => runCommand(async (_client, status) => ({ kind: 'ok', value: status })))
@@ -579,7 +611,7 @@ session.command('send <id> [text]').description('Submit one prompt; report admis
         if (requestId !== undefined) return { kind: 'unknown', code: codeOf(error) ?? 'CTL_PROMPT_OUTCOME_UNKNOWN', message: messageOf(error), requestId }
         throw error
       }
-    }), false, !opts.stdin)
+    }), !opts.stdin)
   })
 session.command('follow <id>').description('Observe live Session changes as NDJSON until interrupted or terminal failure')
   .action(async (id: string) => {
@@ -689,6 +721,7 @@ try {
   if (route === undefined) {
     await program.parseAsync(process.argv)
   } else {
+    rawDelegation = !route.implicit || interactive(false)
     const parsed = program.parseOptions(route.prefix)
     if (parsed.unknown.length || parsed.operands.length) throw inputError('Invalid global options')
     const options = program.opts<GlobalOptions>()
@@ -704,7 +737,7 @@ try {
 } catch (error) {
   if (error instanceof CommanderError) {
     resultExit = error.exitCode === 0 ? 0 : 2
-    if (resultExit !== 0 && program.opts<GlobalOptions>().json) {
+    if (resultExit !== 0 && (program.opts<GlobalOptions>().json || !process.stdout.isTTY || rawDelegation)) {
       output(errorResult(error))
       resultExit = 2
     }
