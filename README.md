@@ -22,7 +22,9 @@ npm install -g @xmoon76/dsh-pi-ctl
 
 ## 配置和连接
 
-Profile 必须由用户提供。默认读取
+首次在交互终端使用时，CLI 从有效 DSH_HOME 发现已安装并启用的 PiTUI Profile；
+一个候选自动选择，多个由用户选择。默认配置保存所选 Home 和 Profile。
+非交互或 `--json` 模式必须明确提供或预先配置 Profile。默认读取
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`，未设置 XDG 路径则读取
 `~/.config/dsh-pi-ctl/config.toml`；不会搜索当前项目中的配置文件。
 
@@ -34,11 +36,23 @@ profile = "pi-tui-dev"
 
 `--profile` > `DSH_PI_CTL_PROFILE` > `profile`；
 `--dsh-home` > `DSH_HOME` > `dsh_home` > DSH 默认 Home。
-`--config <path>` 指定其他 TOML 文件（文件必须存在）。
+`--config <path>` 指定其他 TOML 文件（普通读取时文件必须存在）。
 显式相对路径以调用时的 cwd 解析。未配置 `dsh_anchor` 时从 PATH 上实际选中的
 `dsh` launcher 发现 Runtime；支持合格的包入口 symlink、mise shim 和已识别的
 包管理器 wrapper。不识别的 wrapper 请显式配置 anchor，不会尝试其他安装。
 Native SDK 从该 Home 的所选 Profile 加载，而非 CLI 的依赖目录。
+
+```sh
+dsh-pi-ctl config
+dsh-pi-ctl config profiles
+dsh-pi-ctl config select
+dsh-pi-ctl config set profile pi-tui-dev
+dsh-pi-ctl config get dsh_home
+dsh-pi-ctl config unset dsh_home
+dsh-pi-ctl config path
+```
+
+Config 命令仅修改 CLI 自身配置；临时全局参数或环境变量不写回默认值。
 
 ```sh
 dsh --profile pi-tui-dev daemon start

@@ -4,21 +4,22 @@ import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type * as NativeSdk from '@xmoon76/dsh-pi-tui/native-client'
-import { type Config } from './config.js'
+import { type Config, type SelectedConfig } from './config.js'
 import { CliError, messageOf } from './errors.js'
 
 const DSH = '@deepseek-ai/dsh'
-const SDK = '@xmoon76/dsh-pi-tui'
+export const SDK = '@xmoon76/dsh-pi-tui'
 const DSH_VERSION = '0.2.2-rc.5'
 
-interface PackageManifest {
+export interface PackageManifest {
   name?: string
   version?: string
   bin?: Record<string, string>
   dependencies?: Record<string, string>
+  dsh?: { profile?: { bundles?: string[] } }
 }
 
-function manifest(path: string): PackageManifest {
+export function manifest(path: string): PackageManifest {
   return JSON.parse(readFileSync(path, 'utf8')) as PackageManifest
 }
 
@@ -54,15 +55,48 @@ function packageAnchor(entry: string): string {
   throw new Error('Unrecognized DSH launcher; configure dsh_anchor with the installed DSH package.json')
 }
 
-function discoverAnchor(config: Config): string {
-  if (config.dshAnchor !== undefined) return realpathSync(config.dshAnchor)
-  const launcher = executable('dsh')
-  if (launcher === undefined) throw new Error('No executable dsh found on PATH; configure dsh_anchor')
-  let entry = realpathSync(launcher)
-  if (entry !== launcher && basename(entry) === 'mise') {
-    entry = realpathSync(execFileSync(entry, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
+export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: string; launcher: string } {
+  let entry: string
+  let anchor: string
+  if (config.dshAnchor !== undefined) {
+    anchor = realpathSync(config.dshAnchor)
+    const pkg = manifest(anchor)
+    if (typeof pkg.bin?.dsh !== 'string') throw new Error('Invalid DSH package manifest')
+    entry = realpathSync(join(dirname(anchor), pkg.bin.dsh))
+  } else {
+    const launcher = executable('dsh')
+    if (launcher === undefined) throw new Error('No executable dsh found on PATH; configure dsh_anchor')
+    entry = realpathSync(launcher)
+    if (entry !== launcher && basename(entry) === 'mise') {
+      entry = realpathSync(execFileSync(entry, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
+    }
+    anchor = packageAnchor(entry)
   }
-  return packageAnchor(entry)
+  const dsh = manifest(anchor)
+  if (basename(anchor) !== 'package.json' || dsh.name !== DSH || typeof dsh.version !== 'string') throw new Error('Invalid DSH package manifest')
+  return { dshAnchor: anchor, dshVersion: dsh.version, launcher: entry }
+}
+
+export async function profileEnvironment(config: Config, runtime = locateRuntime(config)) {
+  const req = createRequire(runtime.dshAnchor)
+  const load = (name: string) => import(pathToFileURL(req.resolve(name)).href)
+  const { resolveDshHome } = await load('@deepseek-ai/dsh-home-paths')
+  const { PROFILES_DIR, resolveProfileDir, readProfileManifest } = await load('@deepseek-ai/dsh-app-boot')
+  return {
+    ...runtime,
+    dshHome: resolveDshHome(config.dshHome) as string,
+    profilesDir: PROFILES_DIR as string,
+    resolveProfileDir: resolveProfileDir as (name: string, home: string) => string,
+    readProfileManifest: readProfileManifest as (bin: string, dir: string) => PackageManifest,
+  }
+}
+
+export function installedPiTui(profileDir: string) {
+  const profileRequire = createRequire(join(profileDir, 'package.json'))
+  const sdkManifest = realpathSync(join(profileDir, 'node_modules', SDK, 'package.json'))
+  const pkg = manifest(sdkManifest)
+  if (pkg.name !== SDK || typeof pkg.version !== 'string') throw new Error('Invalid PiTUI package manifest')
+  return { profileRequire, sdkManifest, sdkVersion: pkg.version }
 }
 
 export interface Discovery {
@@ -77,34 +111,26 @@ export interface Discovery {
   sdk: typeof NativeSdk
 }
 
-export async function discover(config: Config): Promise<Discovery> {
+export async function discover(config: SelectedConfig): Promise<Discovery> {
   try {
-    const dshAnchor = discoverAnchor(config)
-    const dsh = manifest(dshAnchor)
-    if (basename(dshAnchor) !== 'package.json' || dsh.name !== DSH || dsh.version !== DSH_VERSION) {
+    const runtime = locateRuntime(config)
+    const { dshAnchor, dshVersion } = runtime
+    if (dshVersion !== DSH_VERSION) {
       throw new Error(`Native Client requires the installed ${DSH} ${DSH_VERSION} package.json`)
     }
-    const req = createRequire(dshAnchor)
-    const load = (name: string) => import(pathToFileURL(req.resolve(name)).href)
     // The selected installed DSH is the authority for its home/profile semantics.
-    const { resolveDshHome } = await load('@deepseek-ai/dsh-home-paths')
-    const { resolveProfileDir, readProfileManifest } = await load('@deepseek-ai/dsh-app-boot')
-    const dshHome: string = resolveDshHome(config.dshHome)
+    const { dshHome, resolveProfileDir, readProfileManifest } = await profileEnvironment(config, runtime)
     const profileDir: string = resolveProfileDir(config.profile, dshHome)
     const profile: PackageManifest = readProfileManifest('dsh-pi-ctl', profileDir)
     if (!Object.hasOwn(profile.dependencies ?? {}, SDK)) throw new Error(`${config.profile} does not declare ${SDK}`)
-    const profileRequire = createRequire(join(profileDir, 'package.json'))
-    const sdkManifest = realpathSync(profileRequire.resolve(SDK + '/package.json'))
-    const installedManifest = realpathSync(join(profileDir, 'node_modules', SDK, 'package.json'))
-    if (sdkManifest !== installedManifest) throw new Error('SDK resolution is outside the selected Profile installation')
-    const sdkPackage = manifest(sdkManifest)
-    if (sdkPackage.name !== SDK || typeof sdkPackage.version !== 'string') throw new Error('Invalid PiTUI package manifest')
+    const { profileRequire, sdkManifest, sdkVersion } = installedPiTui(profileDir)
+    if (realpathSync(profileRequire.resolve(SDK + '/package.json')) !== sdkManifest) throw new Error('SDK resolution is outside the selected Profile installation')
     const sdkEntry = realpathSync(profileRequire.resolve(SDK + '/native-client'))
     const path = relative(dirname(sdkManifest), sdkEntry)
     if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Native Client entry is outside its installed package')
     const sdk: typeof NativeSdk = await import(pathToFileURL(sdkEntry).href)
     if (sdk.NATIVE_CLIENT_API_VERSION !== 1 || typeof sdk.attachNativeClient !== 'function') throw new Error('Unsupported Native Client API; install a qualified SDK in the selected Profile')
-    return { profile: config.profile, dshHome, profileDir, dshAnchor, dshVersion: dsh.version, sdkEntry, sdkVersion: sdkPackage.version, apiVersion: sdk.NATIVE_CLIENT_API_VERSION, sdk }
+    return { profile: config.profile, dshHome, profileDir, dshAnchor, dshVersion, sdkEntry, sdkVersion, apiVersion: sdk.NATIVE_CLIENT_API_VERSION, sdk }
   } catch (error) {
     throw new CliError('CTL_DISCOVERY_FAILED', messageOf(error))
   }

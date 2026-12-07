@@ -5,7 +5,8 @@ import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
 import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute } from '@xmoon76/dsh-pi-tui/native-client'
-import { loadConfig, type GlobalOptions } from './config.js'
+import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type GlobalOptions } from './config.js'
+import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { discover, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
@@ -55,8 +56,9 @@ function output(result: Result): void {
 }
 
 type Action = (client: NativeClient, status: NativeClientStatus, discovery: Discovery) => Promise<Result>
-async function runCommand(action: Action, diagnostic = false): Promise<void> {
-  const config = loadConfig(program.opts<GlobalOptions>())
+async function runCommand(action: Action, diagnostic = false, canSelect = true): Promise<void> {
+  const options = program.opts<GlobalOptions>()
+  const config = await selectProfile(loadConfig(options), canSelect && !streaming && interactive(Boolean(options.json)), controller.signal)
   const found = await discover(config)
   const facts = {
     profile: found.profile, dshHome: found.dshHome, profileDir: found.profileDir,
@@ -83,6 +85,45 @@ program
   .option('--config <path>', 'TOML configuration file')
   .option('--json', 'Emit machine-readable JSON')
   .exitOverride()
+
+const settings = program.command('config').description('Inspect or manage CLI configuration')
+settings.action(() => {
+  const config = loadConfig(program.opts<GlobalOptions>())
+  output({ kind: 'ok', value: { path: config.configPath, ...configView(config) } })
+})
+settings.command('path').description('Show the CLI configuration file path')
+  .action(() => output({ kind: 'ok', value: configPath(program.opts<GlobalOptions>()) }))
+settings.command('get <key>').description('Read the effective value and source')
+  .action((key: string) => {
+    const config = loadConfig(program.opts<GlobalOptions>())
+    output({ kind: 'ok', value: configView(config)[configKey(key)] })
+  })
+settings.command('set <key> <value>').description('Set a persistent CLI configuration value')
+  .action((key: string, value: string) => {
+    const field = configKey(key)
+    const config = loadConfig(program.opts<GlobalOptions>(), process.env, true)
+    const stored = storedValue(field, value)
+    saveConfig(config, { ...config.stored, [field]: stored })
+    output({ kind: 'ok', value: { key: field, stored, path: config.configPath } })
+  })
+settings.command('unset <key>').description('Remove a persistent CLI configuration value')
+  .action((key: string) => {
+    const field = configKey(key)
+    const config = loadConfig(program.opts<GlobalOptions>())
+    if (Object.hasOwn(config.stored, field)) {
+      delete config.stored[field]
+      saveConfig(config, config.stored)
+    }
+    output({ kind: 'ok', value: { key: field, path: config.configPath } })
+  })
+settings.command('profiles').description('Discover PiTUI Profiles without starting a Host')
+  .action(async () => output({ kind: 'ok', value: await profileInventory(loadConfig(program.opts<GlobalOptions>())) }))
+settings.command('select').description('Choose and save a default PiTUI Profile')
+  .action(async () => {
+    const options = program.opts<GlobalOptions>()
+    const config = await selectProfile(loadConfig(options, process.env, true), interactive(Boolean(options.json)), controller.signal, true)
+    output({ kind: 'ok', value: { profile: config.profile, dshHome: config.dshHome, path: config.configPath } })
+  })
 
 program.command('doctor').description('Check configuration, installed SDK and running Host')
   .action(async () => runCommand(async (_client, status) => ({ kind: 'ok', value: status }), true))
@@ -501,7 +542,7 @@ session.command('send <id> [text]').description('Submit one prompt; report admis
         if (requestId !== undefined) return { kind: 'unknown', code: codeOf(error) ?? 'CTL_PROMPT_OUTCOME_UNKNOWN', message: messageOf(error), requestId }
         throw error
       }
-    }))
+    }), false, !opts.stdin)
   })
 session.command('follow <id>').description('Observe live Session changes as NDJSON until interrupted or terminal failure')
   .action(async (id: string) => {

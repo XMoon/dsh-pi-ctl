@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { mkdirSync, writeFileSync, renameSync, symlinkSync } from 'node:fs'
+import { mkdirSync, writeFileSync, renameSync, symlinkSync, readFileSync, statSync, existsSync, cpSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { consumer } from './support/consumer.mjs'
 
@@ -13,6 +13,56 @@ test('help and version do not load a missing configuration or runtime', () => {
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).not.toBe('')
   }
+  expect(scene.calls()).toEqual([])
+})
+
+test('local config manages an explicit file without DSH, preserves other fields and reports effective overrides', () => {
+  const file = join(scene.root, 'fresh', 'config.toml')
+  const run = (args, env = {}) => scene.run(['--config', file, '--json', 'config', ...args], { PATH: '/nonexistent', ...env })
+  expect(JSON.parse(run(['path']).stdout).value).toBe(file)
+  expect(existsSync(file)).toBe(false)
+  expect(run(['set', 'profile', 'chosen']).status).toBe(0)
+  expect(run(['set', 'dsh_home', scene.dshHome]).status).toBe(0)
+  expect(statSync(file).mode & 0o777).toBe(0o600)
+  expect(JSON.parse(run(['get', 'profile'], { DSH_PI_CTL_PROFILE: 'temporary' }).stdout).value).toEqual({ value: 'temporary', source: 'environment' })
+  expect(JSON.parse(run(['get', 'profile']).stdout).value).toEqual({ value: 'chosen', source: 'file' })
+  expect(JSON.parse(run(['get', 'dsh_home']).stdout).value.value).toBe(scene.dshHome)
+  expect(run(['unset', 'profile']).status).toBe(0)
+  expect(JSON.parse(run(['get', 'profile']).stdout).value.value).toBeNull()
+  expect(run(['set', 'profile', '../bad']).status).toBe(2)
+  expect(run(['set', 'unknown', 'value']).status).toBe(2)
+  writeFileSync(file, 'profile = [')
+  expect(run(['set', 'profile', 'chosen']).status).toBe(2)
+  expect(readFileSync(file, 'utf8')).toBe('profile = [')
+  expect(scene.calls()).toEqual([])
+})
+
+test('Profile discovery selects only declared enabled owned installations, without SDK attach or machine guesses', () => {
+  const old = join(scene.dshHome, 'profiles', 'old')
+  cpSync(scene.profileDir, old, { recursive: true })
+  const oldPackage = join(old, 'node_modules', '@xmoon76', 'dsh-pi-tui', 'package.json')
+  writeFileSync(oldPackage, JSON.stringify({ name: '@xmoon76/dsh-pi-tui', version: '0.5.7', exports: { '.': './index.mjs' } }))
+  const disabled = join(scene.dshHome, 'profiles', 'disabled')
+  cpSync(old, disabled, { recursive: true })
+  writeFileSync(join(disabled, 'package.json'), JSON.stringify({ dependencies: { '@xmoon76/dsh-pi-tui': '0.5.7' } }))
+  const file = join(scene.root, 'unselected.toml')
+  const config = `dsh_home="${scene.dshHome}"\ndsh_anchor="${scene.anchor}"\n`
+  writeFileSync(file, config)
+  const run = args => scene.run(['--config', file, '--json', ...args])
+  const list = run(['config', 'profiles'])
+  expect(list.status, list.stdout + list.stderr).toBe(0)
+  expect(JSON.parse(list.stdout).value.items).toMatchObject([
+    { name: 'chosen', selectable: true, nativeExport: true },
+    { name: 'disabled', selectable: false },
+    { name: 'old', selectable: true, nativeExport: false, version: '0.5.7' },
+  ])
+  const missing = run(['session', 'list'])
+  expect(missing.status).toBe(2)
+  expect(JSON.parse(missing.stdout).message).toContain('"old"')
+  expect(run(['config', 'select']).status).toBe(2)
+  expect(readFileSync(file, 'utf8')).toBe(config)
+  const single = scene.run(['--config', file, '--json', '--dsh-home', join(scene.root, 'absent'), 'config', 'profiles'])
+  expect(JSON.parse(single.stdout).value.items).toEqual([])
   expect(scene.calls()).toEqual([])
 })
 

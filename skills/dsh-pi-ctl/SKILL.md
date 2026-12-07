@@ -7,7 +7,9 @@ description: Inspect, message, observe and reconcile existing DeepSeek Harness P
 
 Use the user's configured Profile (or explicit `--profile`) and DSH home.
 Never guess a Profile or target Session; identify it from the user's request
-and the official roster. If the selected Host or SDK is unavailable, report
+and the official roster. Use `--json config` and `--json config profiles`
+for read-only target discovery, not interactive `config select`.
+If the selected Host or SDK is unavailable, report
 the reason. Do not install/upgrade plugins, change profiles, start/restart
 the Host or enable its search index without separate authorization.
 

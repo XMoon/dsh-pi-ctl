@@ -22,7 +22,11 @@ npm install -g @xmoon76/dsh-pi-ctl
 
 ## Configuration and connection
 
-The Profile is user-provided, never guessed. The default configuration is
+On first interactive use, discover installed and enabled PiTUI Profiles in
+the effective DSH home. A sole candidate is selected automatically; multiple
+candidates require a choice. The default configuration saves the selected
+home and Profile. Non-interactive and `--json` invocations require an explicit
+or preconfigured Profile. The default configuration is
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`, or
 `~/.config/dsh-pi-ctl/config.toml` when XDG is unset. No project-local
 configuration search occurs.
@@ -35,12 +39,25 @@ profile = "pi-tui-dev"
 
 `--profile` > `DSH_PI_CTL_PROFILE` > `profile`;
 `--dsh-home` > `DSH_HOME` > `dsh_home` > official DSH default.
-`--config <path>` selects an existing TOML file. Explicit relative paths are
+`--config <path>` selects a TOML file (ordinary reads require it to exist). Explicit relative paths are
 relative to the invocation cwd. Without `dsh_anchor`, resolve the actual
 selected `dsh` on PATH: qualified package-bin symlinks, mise shims and
 recognized package-manager wrappers. Unknown wrappers require an explicit
 installed anchor; other installations are not searched. The SDK belongs to
 the selected Profile under that DSH home, not the CLI's dependencies.
+
+```sh
+dsh-pi-ctl config
+dsh-pi-ctl config profiles
+dsh-pi-ctl config select
+dsh-pi-ctl config set profile pi-tui-dev
+dsh-pi-ctl config get dsh_home
+dsh-pi-ctl config unset dsh_home
+dsh-pi-ctl config path
+```
+
+Config commands manage only CLI settings. Temporary global options or
+environment overrides do not write back defaults.
 
 ```sh
 dsh --profile pi-tui-dev daemon start

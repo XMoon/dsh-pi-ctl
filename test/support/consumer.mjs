@@ -34,11 +34,12 @@ export function consumer() {
   pkg(runtime, '@deepseek-ai/dsh-app-boot', { exports: './index.mjs' }, `
     import { join } from 'node:path'
     import { readFileSync } from 'node:fs'
+    export const PROFILES_DIR = 'profiles'
     export const resolveProfileDir = (name, home) => join(home, 'profiles', name)
     export const readProfileManifest = (_, dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
   `)
   mkdirSync(profileDir, { recursive: true })
-  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dependencies: { '@xmoon76/dsh-pi-tui': '1.0.0' } }))
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dependencies: { '@xmoon76/dsh-pi-tui': '1.0.0' }, dsh: { profile: { bundles: ['@xmoon76/dsh-pi-tui'] } } }))
   const sdkDir = pkg(join(profileDir, 'node_modules'), '@xmoon76/dsh-pi-tui', { exports: { './package.json': './package.json', './native-client': './index.mjs' } }, `
     import { appendFileSync } from 'node:fs'
     import { once } from 'node:events'

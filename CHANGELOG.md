@@ -7,7 +7,8 @@
 Initial release of the independent Agent-first CLI for an existing PiTUI
 daemon, using the Native Client installed in the selected DSH Profile.
 
-- TOML configuration, automatic runtime discovery, doctor and Host status.
+- TOML configuration commands, interactive Profile discovery and selection,
+  automatic runtime discovery, doctor and Host status.
 - Session listing, index-independent metadata search and optional content search,
   passive reads, queue/steer prompt submission,
   NDJSON follow, wait and request-ID acceptance reconciliation.
@@ -30,7 +31,7 @@ Supports Linux and macOS.
 首个独立的 Agent-first CLI 版本，直接使用指定 DSH Profile 中安装的
 Native Client 管理已有 PiTUI Daemon。
 
-- TOML 配置、Runtime 自动发现、doctor 及 Host 状态查询。
+- TOML 配置管理、交互式 Profile 发现及选择、Runtime 自动发现、doctor 及 Host 状态查询。
 - Session 列表、无需索引的元数据搜索及可选内容搜索、被动读取、
   queue/steer 消息投递、NDJSON 实时观察、
   wait 及基于 requestId 的接受结果对账。
