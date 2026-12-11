@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
@@ -271,7 +271,7 @@ async function untilInterrupted<T>(client: NativeClient, action: () => Promise<T
     await closing
   }
 }
-const notDispatched = (): Result => ({ kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.' })
+const notDispatched = (): NativeNotDispatchedFailure => ({ kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.' })
 async function invoke(client: NativeClient, action: () => Promise<Result>): Promise<Result> {
   if (signal.aborted) return notDispatched()
   return untilInterrupted(client, action)
@@ -306,11 +306,82 @@ session.command('policy <id>').description('Read the independent live-only Sessi
       return client.readSessionPolicy(id, { signal })
     })
   })
+type SessionFilters = { workspace?: string; running?: boolean; idle?: boolean; archived?: boolean; unarchived?: boolean }
+
+async function readRoster(client: NativeClient, filters: SessionFilters): Promise<NativeCancellableReadResult<readonly NativeSessionSummary[]>> {
+  requireMethod(client, 'listSessions')
+  const roster = await client.listSessions({ signal })
+  if (roster.kind !== 'ok') return roster
+  let rows = roster.value
+  if (filters.workspace !== undefined || filters.archived || filters.unarchived) {
+    if (signal.aborted) return notDispatched()
+    requireMethod(client, 'listWorkspaces')
+    const registry = await untilInterrupted(client, () => client.listWorkspaces())
+    if (registry.kind !== 'ok') return registry
+    if (filters.workspace !== undefined) {
+      const workspace = registry.value.items.find(row => row.workspaceId === filters.workspace)
+      if (!workspace) return { kind: 'rejected', code: 'CTL_WORKSPACE_NOT_IN_ROSTER', message: 'Workspace is not in the sampled registry.' }
+      const members = new Set(workspace.sessionIds)
+      rows = rows.filter(row => members.has(row.sessionId))
+    }
+    if (filters.archived || filters.unarchived) {
+      const archived = new Set(registry.value.archivedSessionIds)
+      rows = rows.filter(row => archived.has(row.sessionId) === Boolean(filters.archived))
+    }
+  }
+  if (filters.running || filters.idle) rows = rows.filter(row => row.running === Boolean(filters.running))
+  return rows === roster.value ? roster : { kind: 'ok', value: rows }
+}
+
 session.command('list').description('List Sessions in Host order')
-  .action(async () => runCommand(async client => {
-    requireMethod(client, 'listSessions')
-    return client.listSessions({ signal })
-  }))
+  .option('--workspace <id>', 'Filter by exact Workspace membership')
+  .addOption(new Option('--running', 'Filter to roster running=true').conflicts('idle'))
+  .addOption(new Option('--idle', 'Filter to roster running=false (not request completion)').conflicts('running'))
+  .addOption(new Option('--archived', 'Filter by the official archive set').conflicts('unarchived'))
+  .addOption(new Option('--unarchived', 'Exclude the official archive set').conflicts('archived'))
+  .action(async (opts: SessionFilters) => {
+    if (opts.workspace !== undefined) nonempty(opts.workspace, 'Workspace id')
+    await runCommand(client => readRoster(client, opts))
+  })
+
+session.command('attention [ids...]').description('Sample pending input categories without opening Sessions; requires an explicit scope')
+  .option('--workspace <id>', 'Sample Sessions in this Workspace')
+  .option('--all', 'Explicitly sample the entire Session roster')
+  .action(async (ids: string[], opts: { workspace?: string; all?: boolean }) => {
+    if (Number(ids.length > 0) + Number(opts.workspace !== undefined) + Number(Boolean(opts.all)) !== 1) {
+      throw inputError('Specify Session ids, --workspace ID, or --all (exactly one scope)')
+    }
+    if (opts.workspace !== undefined) nonempty(opts.workspace, 'Workspace id')
+    for (const id of ids) nonempty(id, 'Session id')
+    await runCommand(async client => {
+      const roster = await readRoster(client, { workspace: opts.workspace })
+      if (roster.kind !== 'ok') return roster
+      requireMethod(client, 'readSessionState')
+      const known = new Set(roster.value.map(row => row.sessionId))
+      const targets = ids.length ? [...new Set(ids)] : [...known]
+      const items: { sessionId: string; result: Result }[] = []
+      for (const sessionId of targets) {
+        let result: Result
+        if (signal.aborted) result = notDispatched()
+        else if (!known.has(sessionId)) result = { kind: 'rejected', code: 'CTL_SESSION_NOT_IN_ROSTER', message: 'Session is not in the sampled roster.' }
+        else {
+          try {
+            const sample = await client.readSessionState(sessionId, { signal })
+            if (sample.kind !== 'ok') result = sample
+            else {
+              const { pendingInput, running, active, cursor } = sample.value
+              result = { kind: 'ok', value: { pendingInput, running, active, cursor } }
+            }
+          } catch (error) { result = errorResult(error) }
+        }
+        items.push({ sessionId, result })
+      }
+      const value = { items }
+      return items.some(item => item.result.kind !== 'ok')
+        ? { kind: 'unavailable', code: 'CTL_ATTENTION_INCOMPLETE', message: 'Some Session states could not be sampled.', value }
+        : { kind: 'ok', value }
+    })
+  })
 async function searchMetadata(client: NativeClient, query: string): Promise<Result> {
   requireMethod(client, 'listSessions')
   requireMethod(client, 'listWorkspaces')
@@ -579,6 +650,14 @@ session.command('status <id>').description('Read passive Session state and queue
       requireMethod(client, 'readSessionState')
       return client.readSessionState(id, { signal })
     })
+  })
+session.command('snapshot <id>').description('Open/retain one Session, read its current complete snapshot, then release it; projections may be unavailable')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand(client => owned(client, id, async handle => {
+      requireMethod(handle, 'snapshot')
+      return handle.snapshot()
+    }))
   })
 session.command('read <id>').description('Read a passive history page')
   .option('--before-seq <n>', 'Exclusive earlier sequence', integer(0))

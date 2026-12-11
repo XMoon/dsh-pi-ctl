@@ -111,10 +111,12 @@ dsh-pi-ctl session list
 
 | 命令 | 语义 |
 | --- | --- |
-| `session list` | Host 顺序的会话列表 |
+| `session list` | Host 顺序的会话列表，可按 `--workspace ID`、`--running` / `--idle`、`--archived` / `--unarchived` 筛选 |
 | `session search <query> [--content\|--all]` | 默认搜索会话元数据，无需内容索引；可选内容搜索或两者 |
 | `session info <id>` | 被动读取会话元数据 |
 | `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
+| `session snapshot <id>` | 显式打开/持有一次 Session，读取完整当前快照并释放；projection 可能不可用 |
+| `session attention [ids...]` | 被动采样待输入分类；须提供明确 ID 列表、`--workspace ID` 或 `--all` |
 | `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns` |
 | `session wait <id>` | 等待 idle / input-required / timeout；`--timeout-ms`、`--after-seq`、`--max-messages` |
 | `session send <id> [text]` | 一次投递（文本/附件）；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 互斥，支持附件 |
@@ -130,7 +132,14 @@ dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
 ```
 
-被动命令不会打开或激活会话。send/follow 只持有本次调用自己的 Session 引用；
+`list` 使用真实 Workspace 成员关系和全局归档集，不按 cwd 猜测；`--idle` 只表示
+列表中的 running=false，不证明请求完成。`attention` 的 `value.items` 保留每个目标的
+`sessionId` 和 `result`，成功项含 pendingInput（question/approval/other）、running、active、cursor。
+空 pendingInput 只表示该次采样未发现待输入，失败项不是空结果；部分失败退出 4，仍保留已读结果。
+这些读取不是原子事务，也不提供待处理请求 ID 或回答能力。
+
+被动命令不会打开或激活会话。snapshot/send/follow 只持有本次调用自己的 Session 引用；
+snapshot 保留官方当前 projection 或 unavailable 原因，不等待或猜测缺失值。
 释放引用和 Ctrl-C 不会取消 Agent。CLI 不自动回答审批或问题，不自动重发写入，
 也没有 `send --wait`：Session idle 不等于某个请求执行完成。
 

@@ -39,6 +39,8 @@ dsh-pi-ctl --json session list
 dsh-pi-ctl --json session search 'literal query'
 dsh-pi-ctl --json session info "$SID"
 dsh-pi-ctl --json session status "$SID"
+dsh-pi-ctl --json session snapshot "$SID"
+dsh-pi-ctl --json session attention "$SID"
 dsh-pi-ctl --json session read "$SID" --max-messages 50
 dsh-pi-ctl --json session send "$SID" 'text'
 dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
@@ -51,6 +53,16 @@ without the content index. Use `--content` for indexed message content;
 `--all` returns separate result envelopes at `value.metadata` and
 `value.content`, with a nonzero exit if either fails. Keep successful
 metadata results even if content search is unavailable.
+
+Filter `session list` by exact `--workspace ID`, `--running`/`--idle`, or
+`--archived`/`--unarchived`; idle means roster running=false only. Use
+`session attention ID [ID...]`, `session attention --workspace ID`, or explicitly
+`session attention --all` to sample pending input without opening Sessions.
+Inspect each `value.items[].result` (pendingInput/running/active/cursor on success).
+Empty pendingInput is a sampled fact, not a completed request; partial failures
+exit 4 and retain the actual successful and failed samples. Categories are not
+request IDs or reply authority. Snapshot explicitly retains one Session, returns
+the current SDK snapshot, and releases its handle; respect unavailable projections.
 
 ## Submission and observation
 
@@ -65,7 +77,7 @@ metadata results even if content search is unavailable.
 - Wait reports Session state: idle, input-required (6), timeout (5). It
   cannot establish the completion of a particular prompt. Read actual
   history and correlate authoritative request evidence.
-- Passive list/info/status/read/search/wait/resolve do not activate a
+- Passive list/info/status/read/search/wait/resolve/attention do not activate a
   Session. Follow opens a retained observation, emits NDJSON baseline/state/
   append/settle-assistant/error/end; treat baseline as a replacement cut and
   state as state, not new journal events. Stop follow with SIGINT, not Agent

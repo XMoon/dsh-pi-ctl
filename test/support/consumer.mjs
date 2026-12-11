@@ -62,7 +62,12 @@ export function consumer() {
             record('listSessions')
             return { kind: 'unavailable', code: 'gateway/internal', message: 'No current roster' }
           }
-          return success('listSessions', [], process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? [
+          return success('listSessions', [], process.env.FIXTURE_OBSERVATION === 'empty' ? [] : process.env.FIXTURE_OBSERVATION ? [
+            { sessionId: 'one', title: 'Active', cwd: '/host/release', running: true, agentAvailable: true },
+            { sessionId: 'two', title: 'Continued question', cwd: '/host/other', running: false, agentAvailable: true },
+            { sessionId: 'three', title: 'Cold', cwd: '/host/project', running: false, agentAvailable: false },
+            { sessionId: 'old', title: 'Archived', cwd: '/host/other', running: false, agentAvailable: false },
+          ] : process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? [
             { sessionId: 'one', title: 'Build Release', cwd: '/host/release', running: false, agentAvailable: false },
             { sessionId: 'two', title: 'Other', cwd: '/host/other', running: false, agentAvailable: false },
             { sessionId: 'three', cwd: '/host/project', running: false, agentAvailable: false },
@@ -110,7 +115,7 @@ export function consumer() {
             record('listWorkspaces')
             return { kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'No current registry' }
           }
-          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? 'Project Cabinet' : 'Project', sessionIds: ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
+          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? 'Project Cabinet' : 'Project', sessionIds: process.env.FIXTURE_OBSERVATION ? ['two', 'old', 'one'] : ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
         },
         async createWorkspace(path) {
           record('createWorkspace', [path])
@@ -134,7 +139,21 @@ export function consumer() {
           if (process.env.FIXTURE_ARCHIVE === 'active') return { kind: 'rejected', code: 'workspace/session-active', message: 'Active Session' }
           return { kind: 'committed', value: { archivedSessionIds: archived ? [id] : [] } }
         },
-        async readSessionState(id) {
+        async readSessionState(id, options) {
+          if (process.env.FIXTURE_OBSERVATION) {
+            record('readSessionState', [id, options?.signal instanceof AbortSignal])
+            if (process.env.FIXTURE_OBSERVATION === 'partial' && id === 'old') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost sample' }
+            if (process.env.FIXTURE_OBSERVATION === 'throw' && id === 'old') throw Object.assign(new Error('Read failed'), { code: 'FIXTURE_READ_FAILED' })
+            if (process.env.FIXTURE_OBSERVATION === 'abort' && id === 'two') {
+              process.stdin.resume()
+              try {
+                record('attention.waiting')
+                if (!options.signal.aborted) await once(options.signal, 'abort')
+                return { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED', message: 'Read cancelled' }
+              } finally { process.stdin.pause() }
+            }
+            return { kind: 'ok', value: { active: id === 'one' || id === 'two', running: id === 'one', cursor: 12, queue: null, pendingInput: id === 'one' ? ['approval', 'other'] : id === 'two' ? ['question'] : [] } }
+          }
           const mode = process.env.FIXTURE_QUEUE_STATE
           if (mode === 'unavailable') {
             record('readSessionState', [id])
@@ -198,6 +217,23 @@ export function consumer() {
             return { kind: 'closed', code: 'NATIVE_CLIENT_CLOSED', message: 'Client closed during open' }
           }
           return { kind: 'ok', value: {
+            snapshot() {
+              if (process.env.FIXTURE_SNAPSHOT === 'stale') {
+                record('snapshot')
+                return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' }
+              }
+              return success('snapshot', [], {
+                sessionId: id, pendingSubmissions: [{ requestId: 'queued', placement: 'queued', time: 1, text: 'queued text', attachments: [] }],
+                running: true, subagent: null, removed: false, openState: 'open', openError: null,
+                historyWasPartial: true, blank: false, lastAgentError: null, awaitingFirstTurn: false,
+                projections: process.env.FIXTURE_SNAPSHOT === 'loading' ? { state: 'unavailable', reason: 'loading' } : {
+                  state: 'current', tokenUsage: { uncachedInputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
+                  contextPressure: { pressureTokens: 12, contextWindow: 1000 },
+                  userQuestions: { active: [{ callId: 'question-call', questions: [{ id: 'q', question: 'Proceed?' }], state: 'continued' }], settled: [] },
+                  inbox: { 'next-turn': [], 'next-step': [] },
+                },
+              })
+            },
             async rename(title) {
               record('rename', [title])
               if (process.env.FIXTURE_RENAME === 'pending') {

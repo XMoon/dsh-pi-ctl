@@ -126,10 +126,12 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 
 | Command | Meaning |
 | --- | --- |
-| `session list` | Sessions in Host order |
+| `session list` | Sessions in Host order; filter by `--workspace ID`, `--running` / `--idle`, `--archived` / `--unarchived` |
 | `session search <query> [--content\|--all]` | Metadata search without a content index; optionally search content or both |
 | `session info <id>` | Passive Session metadata |
 | `session status <id>` | Passive active/running/queue/cursor/pendingInput |
+| `session snapshot <id>` | Open/retain one Session, read its complete current snapshot, then release; projections may be unavailable |
+| `session attention [ids...]` | Passive pending-input samples; requires explicit IDs, `--workspace ID`, or `--all` |
 | `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns` |
 | `session wait <id>` | Idle / input-required / timeout; `--timeout-ms`, `--after-seq`, `--max-messages` |
 | `session send <id> [text]` | One text/attachment submission; queue default, mutually exclusive `--queue` / `--steer`, mutually exclusive text argument or `--stdin`, optional attachments |
@@ -145,9 +147,18 @@ dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
 ```
 
-Passive commands do not open or activate Sessions. Send/follow retain only
+List filters use actual Workspace membership and the global archive set, not cwd;
+`--idle` means roster running=false, not request completion. Attention returns
+`value.items` with each target's `sessionId` and `result`. Successful samples
+contain pendingInput (question/approval/other), running, active and cursor.
+An empty pendingInput only describes that sample; failures are not empty results.
+Partial failure exits 4 while retaining the successful samples. These reads are
+not atomic and do not identify pending requests or answer them.
+
+Passive commands do not open or activate Sessions. Snapshot/send/follow retain only
 this invocation's own Session reference. Closing or Ctrl-C does not cancel
-the Agent. The CLI never answers approvals/questions or retries writes.
+the Agent. Snapshot preserves the official current projection or unavailable reason
+without waiting or inventing missing values. The CLI never answers approvals/questions or retries writes.
 There is no `send --wait`: Session idle does not prove a specific prompt
 completed.
 

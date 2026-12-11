@@ -53,6 +53,129 @@ test('passive reads route to the exact root methods without opening a Session', 
   expect(scene.calls().find(row => row.method === 'readSession').args).toEqual(['one', { beforeSeq: 12, throughSeq: -1, maxMessages: 5, turnWindow: { minMessages: 2, minTurns: 1 } }, true])
 })
 
+test('one-shot snapshot preserves the actual DTO and releases only its retained Session and root', () => {
+  const result = run(['snapshot', 'one'])
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(body(result)).toEqual({ kind: 'ok', value: {
+    sessionId: 'one', pendingSubmissions: [{ requestId: 'queued', placement: 'queued', time: 1, text: 'queued text', attachments: [] }],
+    running: true, subagent: null, removed: false, openState: 'open', openError: null,
+    historyWasPartial: true, blank: false, lastAgentError: null, awaitingFirstTurn: false,
+    projections: {
+      state: 'current', tokenUsage: { uncachedInputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      contextPressure: { pressureTokens: 12, contextWindow: 1000 },
+      userQuestions: { active: [{ callId: 'question-call', questions: [{ id: 'q', question: 'Proceed?' }], state: 'continued' }], settled: [] },
+      inbox: { 'next-turn': [], 'next-step': [] },
+    },
+  } })
+  const loading = run(['snapshot', 'one'], { FIXTURE_SNAPSHOT: 'loading' })
+  expect(loading.status).toBe(0)
+  expect(body(loading).value.projections).toEqual({ state: 'unavailable', reason: 'loading' })
+  const stale = run(['snapshot', 'one'], { FIXTURE_SNAPSHOT: 'stale' })
+  expect(stale.status).toBe(4)
+  expect(body(stale)).toMatchObject({ kind: 'stale', code: 'NATIVE_GENERATION_STALE' })
+  const absent = run(['snapshot', 'missing'], { FIXTURE_OPEN: 'rejected' })
+  expect(absent.status).toBe(1)
+  expect(body(absent)).toMatchObject({ kind: 'rejected', code: 'session/not-found' })
+  expect(methods()).toEqual([...Array(3).fill(['attach', 'openSession', 'snapshot', 'session.close', 'close']).flat(), 'attach', 'openSession', 'close'])
+})
+
+test('list filters intersect official roster, Workspace membership and global archive set without per-Session reads', () => {
+  const env = { FIXTURE_OBSERVATION: 'ready' }
+  for (const [flags, ids, registry] of [
+    [['--running'], ['one'], false],
+    [['--idle'], ['two', 'three', 'old'], false],
+    [['--workspace', 'ws', '--unarchived'], ['one', 'two'], true],
+    [['--workspace', 'ws', '--idle', '--archived'], ['old'], true],
+    [['--archived'], ['old'], true],
+  ]) {
+    const result = run(['list', ...flags], env)
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(body(result).value.map(row => row.sessionId)).toEqual(ids)
+    expect(methods().slice(-(registry ? 4 : 3))).toEqual(['attach', 'listSessions', ...(registry ? ['listWorkspaces'] : []), 'close'])
+  }
+  const missing = run(['list', '--workspace', 'missing'], env)
+  expect(missing.status).toBe(1)
+  expect(body(missing)).toMatchObject({ kind: 'rejected', code: 'CTL_WORKSPACE_NOT_IN_ROSTER' })
+  const failed = run(['list', '--archived'], { ...env, FIXTURE_WORKSPACES: 'unavailable' })
+  expect(failed.status).toBe(4)
+  expect(body(failed)).toMatchObject({ kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE' })
+  expect(body(failed)).not.toHaveProperty('value')
+  const count = methods().length
+  for (const args of [['--idle', '--running'], ['--archived', '--unarchived'], ['--workspace', ' ']]) expect(run(['list', ...args], env).status).toBe(2)
+  expect(methods()).toHaveLength(count)
+  expect(methods()).not.toContain('openSession')
+  expect(methods()).not.toContain('readSessionState')
+})
+
+test('attention samples exact scoped targets including non-running questions, and distinguishes no input from failed reads', () => {
+  const env = { FIXTURE_OBSERVATION: 'partial' }
+  const result = run(['attention', 'two', 'three', 'two', 'old', 'missing'], env)
+  expect(result.status, result.stdout + result.stderr).toBe(4)
+  expect(body(result)).toEqual({ kind: 'unavailable', code: 'CTL_ATTENTION_INCOMPLETE', message: 'Some Session states could not be sampled.', value: { items: [
+    { sessionId: 'two', result: { kind: 'ok', value: { pendingInput: ['question'], running: false, active: true, cursor: 12 } } },
+    { sessionId: 'three', result: { kind: 'ok', value: { pendingInput: [], running: false, active: false, cursor: 12 } } },
+    { sessionId: 'old', result: { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost sample' } },
+    { sessionId: 'missing', result: { kind: 'rejected', code: 'CTL_SESSION_NOT_IN_ROSTER', message: 'Session is not in the sampled roster.' } },
+  ] } })
+  expect(methods()).toEqual(['attach', 'listSessions', 'readSessionState', 'readSessionState', 'readSessionState', 'close'])
+  expect(scene.calls().filter(row => row.method === 'readSessionState').map(row => row.args)).toEqual([['two', true], ['three', true], ['old', true]])
+  for (const [scope, ids] of [[['--workspace', 'ws'], ['one', 'two', 'old']], [['--all'], ['one', 'two', 'three', 'old']]]) {
+    const r = run(['attention', ...scope], { FIXTURE_OBSERVATION: 'ready' })
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(body(r).value.items.map(row => row.sessionId)).toEqual(ids)
+    expect(body(r).value.items[0].result.value.pendingInput).toEqual(['approval', 'other'])
+    expect(methods().slice(-(ids.length + (scope[0] === '--workspace' ? 4 : 3)))).toEqual(['attach', 'listSessions', ...(scope[0] === '--workspace' ? ['listWorkspaces'] : []), ...ids.map(() => 'readSessionState'), 'close'])
+  }
+  for (const e of [{ FIXTURE_SEARCH_ROSTER: 'unavailable' }, { FIXTURE_WORKSPACES: 'unavailable' }]) {
+    const failed = run(['attention', '--workspace', 'ws'], { ...env, ...e })
+    expect(failed.status).toBe(4)
+    expect(body(failed)).not.toHaveProperty('value')
+  }
+  const empty = run(['attention', '--all'], { FIXTURE_OBSERVATION: 'empty' })
+  expect(empty.status, empty.stdout + empty.stderr).toBe(0)
+  expect(body(empty)).toEqual({ kind: 'ok', value: { items: [] } })
+  expect(methods().slice(-3)).toEqual(['attach', 'listSessions', 'close'])
+  const thrown = run(['attention', 'one', 'old', 'two'], { FIXTURE_OBSERVATION: 'throw' })
+  expect(thrown.status, thrown.stdout + thrown.stderr).toBe(4)
+  expect(body(thrown)).toMatchObject({ kind: 'unavailable', value: { items: [
+    { sessionId: 'one', result: { kind: 'ok' } },
+    { sessionId: 'old', result: { code: 'FIXTURE_READ_FAILED', message: 'Read failed' } },
+    { sessionId: 'two', result: { kind: 'ok' } },
+  ] } })
+  const count = methods().length
+  for (const args of [[], ['one', '--all'], ['--workspace', 'ws', '--all'], [' ']]) expect(run(['attention', ...args], env).status).toBe(2)
+  expect(methods()).toHaveLength(count)
+  expect(methods()).not.toContain('openSession')
+})
+
+test('interrupted attention keeps completed samples and does not dispatch later reads', async () => {
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'attention', 'one', 'two', 'three'], { FIXTURE_OBSERVATION: 'abort' })
+  const exited = once(child, 'close')
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!methods().includes('attention.waiting')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('Attention read not reached: ' + stdout + stderr)
+      await delay(10)
+    }
+    child.kill('SIGINT')
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('Attention did not settle: ' + stderr) })])
+    expect(code, stdout + stderr).toBe(130)
+    expect(signal).toBeNull()
+    expect(JSON.parse(stdout)).toMatchObject({ kind: 'unavailable', value: { items: [
+      { sessionId: 'one', result: { kind: 'ok', value: { pendingInput: ['approval', 'other'] } } },
+      { sessionId: 'two', result: { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED' } },
+      { sessionId: 'three', result: { kind: 'not-dispatched' } },
+    ] } })
+    expect(methods()).toEqual(['attach', 'listSessions', 'readSessionState', 'readSessionState', 'attention.waiting', 'close'])
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
+
 test('a closed stdout pipe preserves the accepted receipt and never repeats the submission', async () => {
   const result = await interruptSend({ FIXTURE_PROMPT: 'wait-input' }, 'prompt', child => {
     child.stdout.destroy()
