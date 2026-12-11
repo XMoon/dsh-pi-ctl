@@ -1,4 +1,4 @@
-import type { NativeClient, NativeClientStatus, NativeSession } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeAttachOptions } from '@xmoon76/dsh-pi-tui/native-client'
 import type { Discovery } from './discovery.js'
 import { CliError } from './errors.js'
 
@@ -21,12 +21,13 @@ export async function withClient<T>(
   signal: AbortSignal,
   action: (client: NativeClient, status: NativeClientStatus) => Promise<T>,
   cleanupFailure: (error: unknown) => void,
+  callbacks?: Pick<NativeAttachOptions, 'onQuestion' | 'onApproval'>,
 ): Promise<T> {
   const previous = process.env.DSH_HOME
   process.env.DSH_HOME = discovery.dshHome
   let client: NativeClient | undefined
   try {
-    client = await discovery.sdk.attachNativeClient({ dshAnchor: discovery.dshAnchor, profile: discovery.profile, signal })
+    client = await discovery.sdk.attachNativeClient({ dshAnchor: discovery.dshAnchor, profile: discovery.profile, signal, ...callbacks })
     return await action(client, currentStatus(client))
   } finally {
     try {

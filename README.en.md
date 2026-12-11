@@ -137,6 +137,7 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | `session send <id> [text]` | One text/attachment submission; queue default, mutually exclusive `--queue` / `--steer`, mutually exclusive text argument or `--stdin`, optional attachments |
 | `session resolve <id> <request-id>` | Reconcile original acceptance evidence; `--max-messages`, `--page-limit` |
 | `session follow <id>` | Live NDJSON until interrupted or terminal failure; not a cold passive read |
+| `session interact <id> [text]` | Explicit live Question/Approval consumer; NDJSON stdin/stdout; optional initial prompt |
 
 ```sh
 dsh-pi-ctl --json session send "$SID" "Continue"
@@ -158,7 +159,7 @@ not atomic and do not identify pending requests or answer them.
 Without `--parent`, passive commands do not open or activate Sessions. Snapshot/send/follow retain only
 this invocation's own Session reference. Closing or Ctrl-C does not cancel
 the Agent. Snapshot preserves the official current projection or unavailable reason
-without waiting or inventing missing values. The CLI never answers approvals/questions or retries writes.
+without waiting or inventing missing values. The CLI never answers approvals/questions automatically or retries writes.
 There is no `send --wait`: Session idle does not prove a specific prompt
 completed.
 
@@ -171,6 +172,37 @@ nested and stale addresses are not supported. Child send accepts text and
 images only, checks the child's own archive membership and preserves the
 SDK admission receipt; cancel is admission only. Child request resolution
 is unsupported; never resend an unknown child prompt.
+
+### Live interaction
+
+Run `dsh-pi-ctl session interact "$SID" --questions --approvals "Continue"`
+with a bidirectional pipe. Enable only the callbacks you intend to handle.
+Omit text and attachments to observe and answer deliveries without submitting
+a prompt. Initial text, `--attachment` and `--queue`/`--steer` use the same
+submission contract as send; stdin is reserved for NDJSON, not prompt text.
+
+A `delivery` frame carries a fresh local `deliveryId`, exact Session and
+official Question or Approval fields (callId when present). It may arrive
+before `ready`. Write one JSON object per line, using the observed ID:
+
+```json
+{"type":"question-answer","deliveryId":"<deliveryId>","answers":[{"id":"<questionId>","selected":["<offered label>"]}]}
+{"type":"approval-response","deliveryId":"<deliveryId>","outcome":"rejected"}
+{"type":"close"}
+```
+
+Question answers may include `custom`; respect the original options and
+intent. Approval requires an explicit user decision: `allowed-once` or
+`rejected`, never permanent permission. `answer-supplied` is local delivery,
+not a Host commit. `revoked` invalidates that delivery; `answer-refused`
+or `input-error` permits correcting input without dispatching it. Never
+reuse a delivery ID across processes. Initial `request-id` is minted only;
+`prompt-result` retains the actual admission or unknown receipt. The same
+follow frames expose subsequent official events. No idle-based exit or
+automatic answers; only SDK-delivered live requests are supported, not all
+historical pending requests. Close, EOF, SIGINT and SIGTERM release local
+ownership without cancelling Host work. A broken output stream preserves
+any known write receipt on stderr; unknown remains exit 3.
 
 ## Session and Workspace management
 

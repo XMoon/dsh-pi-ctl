@@ -87,6 +87,24 @@ the current SDK snapshot, and releases its handle; respect unavailable projectio
   is not an empty result. Do not work around the Host's approval or data
   boundaries.
 
+### Live Question and Approval interaction
+
+Start `session interact ID [text] --questions and/or --approvals` through a
+bidirectional NDJSON pipe (omit text/attachments to hold without submitting).
+Do not use `--stdin`; initial text, attachments and queue/steer follow send.
+Only enabled callback types are claimed. Read `delivery` frames even before
+`ready`. Use the exact live `deliveryId`; Question input is
+`{"type":"question-answer","deliveryId":"...","answers":[{"id":"...","selected":["..."]}]}`
+with optional custom feedback. Respect the official options/intent and ask the
+user for authorization on plan/permission decisions. Approval input is
+`{"type":"approval-response","deliveryId":"...","outcome":"allowed-once"}`
+or rejected; never grant permanent approval or fabricate an answer.
+`answer-supplied` is NOT a Host ACK. Ignore revoked/consumed IDs and do not
+replay them; inspect actual follow events for settlement. The initial
+`prompt-result` preserves admission/unknown; resolve unknown without retry.
+Send `{"type":"close"}` or close stdin to detach, not to cancel Host work.
+Do not assume existing pending input will be delivered to a new process.
+
 ## Session and Workspace management
 
 `workspace list` includes membership and global archive/pin sets.

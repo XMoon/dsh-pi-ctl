@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativeAttachOptions, NativePromptResult } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
@@ -14,6 +14,7 @@ import { withClient, withSession, requireMethod } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
 import { CliError, inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
+import { interaction } from './interaction.js'
 import { observeJob, observeSnapshots } from './observations.js'
 import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
 import { manageSkills, showSkill, type SkillOptions } from './skills.js'
@@ -28,6 +29,7 @@ let streaming = false
 let rawDelegation: 'acp-stdio' | 'other' | undefined
 let resultExit = 0
 let finalResult: Result | undefined
+let interactionReceipt: NativePromptResult | undefined
 
 function interrupt(code: number): void {
   interrupted ??= code
@@ -61,11 +63,17 @@ function output(result: Result): void {
 }
 
 type Action = (client: NativeClient, status: NativeClientStatus, discovery: Discovery) => Promise<Result>
-async function runCommand(action: Action, canSelect = true): Promise<void> {
+async function executeCommand(action: Action, canSelect: boolean, lifetime: AbortSignal,
+  callbacks?: Pick<NativeAttachOptions, 'onQuestion' | 'onApproval'>): Promise<Result> {
   const options = program.opts<GlobalOptions>()
-  const config = await selectProfile(loadConfig(options), canSelect && !streaming && interactive(Boolean(options.json)), controller.signal)
+  const config = await selectProfile(loadConfig(options), canSelect && !streaming && interactive(Boolean(options.json)), lifetime)
+  lifetime.throwIfAborted()
   const found = await discover(config)
-  output(await withClient(found, controller.signal, (client, status) => action(client, status, found), cleanupFailure))
+  lifetime.throwIfAborted()
+  return withClient(found, lifetime, (client, status) => action(client, status, found), cleanupFailure, callbacks)
+}
+async function runCommand(action: Action, canSelect = true): Promise<void> {
+  output(await executeCommand(action, canSelect, controller.signal))
 }
 
 async function localDoctor(): Promise<void> {
@@ -261,13 +269,16 @@ function readOptions<T extends object>(options: T): T & { signal: AbortSignal } 
 
 // For SDK operations without a caller signal, interruption closes our root
 // and joins the SDK's settlement. It is not a business cancellation.
-async function untilInterrupted<T>(client: NativeClient, action: () => Promise<T>): Promise<T> {
+async function untilInterrupted<T>(client: NativeClient, action: () => Promise<T>, lifetime = signal): Promise<T> {
   let closing: Promise<void> | undefined
   const abort = () => { closing = client.close().catch(cleanupFailure) }
-  signal.addEventListener('abort', abort, { once: true })
-  try { return await action() }
+  lifetime.addEventListener('abort', abort, { once: true })
+  try {
+    lifetime.throwIfAborted()
+    return await action()
+  }
   finally {
-    signal.removeEventListener('abort', abort)
+    lifetime.removeEventListener('abort', abort)
     await closing
   }
 }
@@ -276,20 +287,20 @@ async function invoke(client: NativeClient, action: () => Promise<Result>): Prom
   if (signal.aborted) return notDispatched()
   return untilInterrupted(client, action)
 }
-async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
+async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>, lifetime = signal): Promise<Result> {
   requireMethod(client, 'openSession')
-  if (signal.aborted) return notDispatched()
-  const opened = await untilInterrupted(client, () => client.openSession(id))
+  if (lifetime.aborted) return notDispatched()
+  const opened = await untilInterrupted(client, () => client.openSession(id), lifetime)
   if (opened.kind !== 'ok') return opened
-  return await withSession(opened.value, handle => signal.aborted ? Promise.resolve(notDispatched()) : action(handle), cleanupFailure)
+  return await withSession(opened.value, handle => lifetime.aborted ? Promise.resolve(notDispatched()) : action(handle), cleanupFailure)
 }
 
 // Sample the official registry before opening a Session for an ordinary write.
 // This is Client admission, not an atomic Host write fence.
-async function archiveAdmission(client: NativeClient, id: string): Promise<Result | undefined> {
-  if (signal.aborted) return notDispatched()
+async function archiveAdmission(client: NativeClient, id: string, lifetime = signal): Promise<Result | undefined> {
+  if (lifetime.aborted) return notDispatched()
   requireMethod(client, 'listWorkspaces')
-  const roster = await untilInterrupted(client, () => client.listWorkspaces())
+  const roster = await untilInterrupted(client, () => client.listWorkspaces(), lifetime)
   if (roster.kind !== 'ok') return roster
   if (roster.value.archivedSessionIds.includes(id)) {
     return { kind: 'rejected', code: 'CTL_SESSION_ARCHIVED', message: 'Session is archived; unarchive it before writing.' }
@@ -809,26 +820,30 @@ session.command('resolve <id> <request-id>').description('Reconcile the original
       return client.resolvePrompt(id, requestId, readOptions(opts))
     })
   })
-async function submitPrompt(handle: NativeSession, content: NativePromptPart[], steer: boolean | undefined): Promise<Result> {
+async function promptContent(text: string | undefined, attachments: string[]): Promise<NativePromptPart[]> {
+  if (text !== undefined) nonempty(text, 'prompt')
+  return [
+    ...(text === undefined ? [] : [{ type: 'text' as const, text }]),
+    ...await readAttachments(attachments, signal),
+  ]
+}
+async function sendPrompt(handle: NativeSession, content: NativePromptPart[], steer: boolean | undefined,
+  lifetime: AbortSignal, onRequestId: (id: string) => void): Promise<NativePromptResult> {
   requireMethod(handle, 'prompt')
   let requestId: string | undefined
   try {
     return await handle.prompt({
-      content,
-      mode: steer ? 'steer' : 'queue',
-      signal,
-      onRequestId: value => {
-        requestId = value
-        process.stderr.write(`requestId: ${value} (minted, not an acceptance ACK)\n`)
-      },
+      content, mode: steer ? 'steer' : 'queue', signal: lifetime,
+      onRequestId: value => { requestId = value; onRequestId(value) },
     })
   } catch (error) {
-    // A thrown failure after mint cannot prove the dispatch outcome.
     if (requestId !== undefined) return { kind: 'unknown', code: codeOf(error) ?? 'CTL_PROMPT_OUTCOME_UNKNOWN', message: messageOf(error), requestId }
     throw error
   }
 }
-
+function reportRequestId(value: string): void {
+  process.stderr.write('requestId: ' + value + ' (minted, not an acceptance ACK)\n')
+}
 session.command('send <id> [text]').description('Submit one prompt; report admission, never completion')
   .option('--parent <id>', parentOption)
   .addOption(new Option('--queue', 'Queue for the next turn (default)').conflicts('steer'))
@@ -839,14 +854,70 @@ session.command('send <id> [text]').description('Submit one prompt; report admis
     validateParent(id, opts.parent)
     if (opts.stdin && argument !== undefined) throw inputError('Text argument and --stdin are mutually exclusive')
     const text = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : argument
-    if (text !== undefined) nonempty(text, 'prompt')
-    const content: NativePromptPart[] = [
-      ...(text === undefined ? [] : [{ type: 'text' as const, text }]),
-      ...await readAttachments(opts.attachment, signal),
-    ]
+    const content = await promptContent(text, opts.attachment)
     if (content.length === 0) throw inputError('Supply text, --stdin or an attachment')
     if (opts.parent !== undefined && content.some(part => part.type === 'file')) throw inputError('Child prompts do not support file attachments')
-    await runCommand(client => addressedOwned(client, id, opts.parent, true, handle => submitPrompt(handle, content, opts.steer)), !opts.stdin)
+    await runCommand(client => addressedOwned(client, id, opts.parent, true, handle => sendPrompt(handle, content, opts.steer, signal, reportRequestId)), !opts.stdin)
+  })
+session.command('interact <id> [text]').description('Hold one live Session; NDJSON input/output; close or EOF detaches without cancelling Host work')
+  .option('--questions', 'Enable explicit live Question responses')
+  .option('--approvals', 'Enable explicit once/reject Approval responses')
+  .addOption(new Option('--queue', 'Queue the initial prompt (default)').conflicts('steer'))
+  .addOption(new Option('--steer', 'Steer with the initial prompt').conflicts('queue'))
+  .option('--attachment <json>', 'Repeatable ordered local file/image descriptor', collectAttachment, [])
+  .action(async (id: string, argument: string | undefined, opts: { questions?: boolean; approvals?: boolean; queue?: boolean; steer?: boolean; attachment: string[] }) => {
+    streaming = true
+    nonempty(id, 'Session id')
+    if (!opts.questions && !opts.approvals) throw inputError('Enable --questions and/or --approvals')
+    const content = await promptContent(argument, opts.attachment)
+    if (content.length === 0 && (opts.queue || opts.steer)) throw inputError('Queue/steer requires an initial prompt')
+    const owner = interaction(id, opts, signal, emitFrame)
+    try {
+      const result = await executeCommand(async (client, status) => {
+        if (content.length !== 0) {
+          const refused = await archiveAdmission(client, id, owner.signal)
+          if (refused) return refused
+        }
+        return owned(client, id, async handle => {
+          requireMethod(handle, 'subscribe')
+          emitFrame({ type: 'ready', sessionId: id, identity: status.identity, generationId: status.generationId })
+          const following = followSession(handle, owner.signal, emitFrame, owner.stop).catch(error => {
+            const result = errorResult(error)
+            owner.stop(result)
+            return result
+          })
+          try {
+            if (!owner.signal.aborted && content.length !== 0) {
+              const receipt = await sendPrompt(handle, content, opts.steer, owner.signal, requestId => {
+                reportRequestId(requestId)
+                emitFrame({ type: 'request-id', requestId })
+              })
+              interactionReceipt = receipt
+              emitFrame({ type: 'prompt-result', result: receipt })
+              if (receipt.kind !== 'accepted') { owner.stop(receipt); return receipt }
+            }
+            return owner.result ?? await following
+          } catch (error) {
+            owner.stop(errorResult(error))
+            throw error
+          } finally {
+            await following
+          }
+        }, owner.signal)
+      }, false, owner.signal, owner.callbacks)
+      if (interactionReceipt && interactionReceipt.kind !== 'accepted') output(interactionReceipt)
+      else {
+        output(owner.result ?? result)
+        if (owner.result !== undefined && owner.result.kind !== 'ok') resultExit = 4
+      }
+    } catch (error) {
+      if (owner.result !== undefined) {
+        output(owner.result)
+        if (owner.result.kind !== 'ok') resultExit = errorExit(error)
+      } else throw error
+    } finally {
+      owner.dispose()
+    }
   })
 session.command('follow <id>').description('Observe live Session changes as NDJSON until interrupted or terminal failure')
   .action(async (id: string) => {
@@ -991,8 +1062,9 @@ try {
 if (outputFailure) {
   process.stderr.write('Output failed: ' + outputFailure.message + '\n')
   // A failed local output channel cannot revoke an authoritative receipt.
-  if (isWriteReceipt(finalResult)) {
-    process.stderr.write(JSON.stringify(finalResult) + '\n')
+  if (interactionReceipt !== undefined || isWriteReceipt(finalResult)) {
+    process.stderr.write(JSON.stringify(interactionReceipt ?? finalResult) + '\n')
+    if (interactionReceipt !== undefined && resultExit === 0) resultExit = 4
   } else if (resultExit === 0) {
     resultExit = 4
   }

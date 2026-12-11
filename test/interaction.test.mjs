@@ -1,0 +1,254 @@
+import { afterEach, beforeEach, expect, test } from 'vitest'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { setTimeout as delay } from 'node:timers/promises'
+import { join } from 'node:path'
+import { writeFileSync } from 'node:fs'
+import { consumer } from './support/consumer.mjs'
+
+let scene
+beforeEach(() => { scene = consumer() })
+afterEach(() => scene.close())
+const methods = () => scene.calls().map(row => row.method)
+const args = (extra) => ['--config', scene.config, 'session', 'interact', 'one', ...extra]
+
+async function withInteraction(extra, env, action) {
+  const child = scene.start(args(extra), { FIXTURE_INTERACT: 'none', ...env })
+  const exited = once(child, 'close')
+  const frames = []
+  let stderr = ''
+  let parseError
+  createInterface({ input: child.stdout }).on('line', line => {
+    try { frames.push(JSON.parse(line)) } catch (error) { parseError = error }
+  })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  child.stdin.on('error', () => {})
+  const wait = async (description, find) => {
+    const deadline = Date.now() + 4000
+    for (;;) {
+      if (parseError) throw parseError
+      const found = find()
+      if (found) return found
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) {
+        throw Error(description + ': ' + JSON.stringify(frames) + stderr)
+      }
+      await delay(10)
+    }
+  }
+  const finish = async () => {
+    const [code, signal] = await Promise.race([
+      exited,
+      delay(4000, undefined, { ref: false }).then(() => { throw Error('Interaction did not settle: ' + JSON.stringify(frames) + JSON.stringify(scene.calls()) + stderr) }),
+    ])
+    return { code, signal, frames, stderr }
+  }
+  const send = value => child.stdin.write(JSON.stringify(value) + '\n')
+  try {
+    await action({
+      child, frames, send, finish,
+      frame: (type, predicate = () => true) => wait(type, () => frames.find(x => x.type === type && predicate(x))),
+      called: (method, predicate = () => true) => wait(method, () => scene.calls().find(x => x.method === method && predicate(x))),
+    })
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}
+const answer = (deliveryId, answers) => ({ type: 'question-answer', deliveryId, answers })
+const select = (id, label) => ({ id, selected: [label] })
+
+test('explicit Question deliveries can precede ready; only valid current answers reach the callback', async () => {
+  await withInteraction(['--questions', '  literal  ', '--steer'], { FIXTURE_INTERACT: 'intent' }, async c => {
+    const q = await c.frame('delivery')
+    const ready = await c.frame('ready')
+    expect(c.frames.indexOf(q)).toBeLessThan(c.frames.indexOf(ready))
+    expect(q).toMatchObject({ kind: 'question', sessionId: 'one', questions: [{ id: 'q', detail: 'literal detail', header: 'Question' }, { id: 'permission', intent: { kind: 'approval', always: 'Always' } }, { id: 'plan', intent: { kind: 'plan-review', approve: 'Approve' } }] })
+    expect(q).not.toHaveProperty('callId')
+    expect(q).not.toHaveProperty('signal')
+    expect(ready).toMatchObject({ sessionId: 'one', identity: { instanceId: 'instance' } })
+    expect(await c.frame('prompt-result')).toMatchObject({ result: { kind: 'accepted', requestId: 'official-request' } })
+    expect(await c.frame('request-id')).toMatchObject({ requestId: 'official-request' })
+    const valid = [select('q', 'Proceed'), select('permission', 'Once'), { id: 'plan', selected: ['Keep planning'], custom: 'Revise this section' }]
+    const invalid = [
+      answer('foreign', valid),
+      answer(q.deliveryId, [select('no-such-item', 'Proceed')]),
+      answer(q.deliveryId, [select('q', 'Proceed'), ...valid]),
+      answer(q.deliveryId, [valid[0], select('permission', 'Always'), valid[2]]),
+      answer(q.deliveryId, [valid[0], { ...valid[1], custom: 'Always' }, valid[2]]),
+      answer(q.deliveryId, [valid[0], valid[1], select('plan', 'not a choice')]),
+      answer(q.deliveryId, [valid[0], valid[1]]),
+      { type: 'approval-response', deliveryId: q.deliveryId, outcome: 'allowed-once' },
+    ]
+    for (const input of invalid) c.send(input)
+    await c.frame('answer-refused', x => x.deliveryId === 'foreign')
+    c.child.stdin.write('not json\n')
+    await c.frame('input-error')
+    expect(c.frames.filter(x => x.type === 'answer-refused')).toHaveLength(invalid.length)
+    expect(methods()).not.toContain('interaction.answer')
+    c.send(answer(q.deliveryId, valid))
+    await c.frame('answer-supplied')
+    expect((await c.called('interaction.answer')).args).toEqual(['one', { answers: valid }])
+    c.send(answer(q.deliveryId, valid))
+    c.send({ type: 'close' })
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.frames.at(-1)).toMatchObject({ type: 'end', result: { kind: 'ok', value: { reason: 'closed' } } })
+    expect(result.frames.filter(x => x.type === 'answer-supplied')).toHaveLength(1)
+    expect(result.frames.filter(x => x.type === 'answer-refused').at(-1)).toMatchObject({ code: 'CTL_DELIVERY_UNAVAILABLE' })
+    expect(scene.calls().find(x => x.method === 'interaction.attach').args).toEqual([true, false])
+    expect(scene.calls().find(x => x.method === 'prompt').args).toEqual([[{ type: 'text', text: '  literal  ' }], 'steer', true])
+    expect(methods().filter(x => ['prompt', 'interaction.answer', 'unsubscribe', 'session.close', 'close', 'cancel'].includes(x))).toEqual(['prompt', 'interaction.answer', 'unsubscribe', 'session.close', 'close'])
+  })
+})
+
+test('timed and Approval DTOs retain official identity; revoke refuses a late answer', async () => {
+  await withInteraction(['--questions', '--approvals'], { FIXTURE_INTERACT: 'peer-revoke' }, async c => {
+    const q = await c.frame('delivery', x => x.kind === 'question')
+    const approval = await c.frame('delivery', x => x.kind === 'approval')
+    expect(approval).toMatchObject({ sessionId: 'one', callId: 'official-approval', toolName: 'bash', reason: 'Needs permission', displayReason: { en: 'Needs permission' } })
+    expect(approval).not.toHaveProperty('signal')
+    for (const outcome of ['unavailable', 'cancelled', 'always']) c.send({ type: 'approval-response', deliveryId: approval.deliveryId, outcome })
+    await c.frame('answer-refused', x => x.deliveryId === approval.deliveryId)
+    c.send({ type: 'approval-response', deliveryId: approval.deliveryId, outcome: 'rejected' })
+    await c.frame('answer-supplied', x => x.deliveryId === approval.deliveryId)
+    await c.frame('revoked', x => x.deliveryId === q.deliveryId)
+    c.send(answer(q.deliveryId, [select('q', 'Proceed')]))
+    await c.frame('answer-refused', x => x.deliveryId === q.deliveryId && x.code === 'CTL_DELIVERY_UNAVAILABLE')
+    c.child.stdin.end()
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.frames.at(-1).result.value.reason).toBe('eof')
+    expect(scene.calls().filter(x => x.method === 'interaction.answer').map(x => x.args)).toEqual([['one', 'rejected']])
+    expect(methods()).not.toContain('prompt')
+    expect(methods()).not.toContain('cancel')
+  })
+  await withInteraction(['--questions'], { FIXTURE_INTERACT: 'timed' }, async c => {
+    const q = await c.frame('delivery')
+    expect(q).toMatchObject({ timed: true, callId: 'official-question', sessionId: 'one' })
+    c.child.kill('SIGINT')
+    expect((await c.finish()).code).toBe(130)
+  })
+  await withInteraction(['--approvals'], { FIXTURE_INTERACT: 'live' }, async c => {
+    const offer = await c.frame('delivery', x => x.kind === 'approval')
+    c.send({ type: 'approval-response', deliveryId: offer.deliveryId, outcome: 'allowed-once' })
+    await c.frame('answer-supplied')
+    await c.called('interaction.answer', row => row.args[1] === 'allowed-once')
+    c.child.kill('SIGTERM')
+    const result = await c.finish()
+    expect(result.code).toBe(143)
+    expect(scene.calls().filter(x => x.method === 'interaction.answer').at(-1).args).toEqual(['one', 'allowed-once'])
+  })
+})
+
+test('invalid startup and archived initial prompt do not open or dispatch', async () => {
+  for (const extra of [[], ['--questions', '--stdin'], ['--questions', '--steer'], ['--questions', '--queue', '--steer', 'hello'], ['--questions', '   '], ['--questions', '--attachment', '{}']]) {
+    const result = scene.run(args(extra))
+    expect(result.status, result.stdout + result.stderr).toBe(2)
+  }
+  expect(methods()).toEqual([])
+  const child = scene.start(['--config', scene.config, 'session', 'interact', 'old', '--questions', 'hello'])
+  const [code] = await once(child, 'close')
+  expect(code).toBe(1)
+  expect(methods()).toEqual(['attach', 'interaction.attach', 'listWorkspaces', 'close'])
+})
+
+test('ordinary operations do not opt into callbacks; an attachment-only initial prompt preserves bytes', async () => {
+  expect(scene.run(['--config', scene.config, 'session', 'status', 'one']).status).toBe(0)
+  expect(methods()).not.toContain('interaction.attach')
+  const file = join(scene.root, 'file.bin')
+  writeFileSync(file, Buffer.from([0, 255, 10]))
+  await withInteraction(['--approvals', '--attachment', JSON.stringify({ type: 'file', path: file })], { FIXTURE_INTERACT: 'none' }, async c => {
+    await c.frame('prompt-result')
+    c.send({ type: 'close' })
+    expect((await c.finish()).code).toBe(0)
+    expect(scene.calls().find(x => x.method === 'interaction.attach').args).toEqual([false, true])
+    expect(scene.calls().find(x => x.method === 'prompt').args).toEqual([[{ type: 'file', name: 'file.bin', bytes: [0, 255, 10] }], 'queue', true])
+  })
+})
+
+test('EOF during attach or open settles only local ownership; signals retain minted unknown receipts', async () => {
+  await withInteraction(['--questions', 'hello'], { FIXTURE_INTERACT: 'attach-pending' }, async c => {
+    await c.called('attach.waiting')
+    c.child.stdin.end()
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.frames.at(-1).result.value.reason).toBe('eof')
+    expect(methods()).toContain('attach.aborted')
+    expect(methods()).not.toContain('openSession')
+  })
+  await withInteraction(['--questions', 'hello'], { FIXTURE_OPEN: 'pending' }, async c => {
+    await c.called('openSession')
+    c.child.stdin.end()
+    expect((await c.finish()).code).toBe(0)
+    expect(methods()).toContain('open.settled')
+    expect(methods()).not.toContain('prompt')
+  })
+  await withInteraction(['--questions', 'hello'], { FIXTURE_PROMPT: 'wait-abort' }, async c => {
+    await c.called('prompt')
+    c.child.kill('SIGTERM')
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(3)
+    expect(result.frames.at(-1).result).toMatchObject({ kind: 'unknown', requestId: 'official-request' })
+    expect(result.frames.find(x => x.type === 'prompt-result').result).toMatchObject({ kind: 'unknown', requestId: 'official-request' })
+  })
+})
+
+test('broken stdout after an accepted prompt preserves the receipt without reporting stream success', async () => {
+  await withInteraction(['--questions', 'hello'], {}, async c => {
+    await c.frame('prompt-result')
+    c.child.stdout.destroy()
+    c.child.stdin.write('bad input\n')
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(4)
+    expect(result.stderr).toContain('EPIPE')
+    expect(result.stderr.split('\n').filter(x => x.startsWith('{')).map(JSON.parse)).toContainEqual({ kind: 'accepted', requestId: 'official-request' })
+    expect(methods().filter(x => x === 'prompt')).toHaveLength(1)
+    expect(methods()).toContain('session.close')
+  })
+  await withInteraction(['--questions', 'hello'], { FIXTURE_PROMPT: 'wait-abort' }, async c => {
+    // A prior prompt trace belongs to a different process; synchronize on its actual frame.
+    await c.frame('request-id')
+    c.child.stdout.destroy()
+    c.child.stdin.write('bad input\n')
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(3)
+    expect(result.stderr.split('\n').filter(x => x.startsWith('{')).map(JSON.parse)).toContainEqual({ kind: 'unknown', code: 'gateway/internal', message: 'Reply lost', requestId: 'official-request' })
+    expect(methods().filter(x => x === 'prompt')).toHaveLength(2)
+    expect(methods()).toContain('prompt.aborted')
+  })
+})
+
+test('broken stdout preserves an explicit prompt refusal returned after interruption', async () => {
+  await withInteraction(['--questions', 'hello'], { FIXTURE_PROMPT: 'reject-on-abort' }, async c => {
+    await c.frame('request-id')
+    c.child.stdout.destroy()
+    c.child.stdin.write('bad input\n')
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(1)
+    expect(result.stderr).toContain('EPIPE')
+    expect(methods().filter(x => ['prompt', 'prompt.aborted', 'session.close', 'close', 'cancel'].includes(x))).toEqual([
+      'prompt', 'prompt.aborted', 'session.close', 'close',
+    ])
+    expect(methods().filter(x => x === 'unsubscribe')).toHaveLength(1)
+    expect(result.stderr.split('\n').filter(x => x.startsWith('{')).map(JSON.parse)).toContainEqual({
+      kind: 'rejected', code: 'session/prompt-rejected', message: 'Official refusal', requestId: 'official-request',
+    })
+  })
+})
+
+test('wrong delivery authority and synchronous stream loss cannot submit a prompt', async () => {
+  for (const mode of ['foreign', 'missing-signal']) {
+    await withInteraction(['--questions', 'hello'], { FIXTURE_INTERACT: mode }, async c => {
+      const result = await c.finish()
+      expect(result.code, result.stderr).toBe(4)
+      expect(result.frames.at(-1).result).toMatchObject({ code: 'CTL_INTERACTION_AUTHORITY' })
+      expect(result.frames.some(x => x.type === 'delivery')).toBe(false)
+    })
+  }
+  await withInteraction(['--questions', 'hello'], { FIXTURE_INTERACT_STREAM: 'stale' }, async c => {
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(4)
+    expect(result.frames.at(-1).result).toMatchObject({ kind: 'stale', code: 'NATIVE_GENERATION_STALE' })
+    expect(methods()).not.toContain('prompt')
+  })
+})

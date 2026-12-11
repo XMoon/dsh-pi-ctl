@@ -14,7 +14,7 @@ function frameOf(view: NativeSessionView): object {
   }
 }
 
-export async function followSession(session: NativeSession, signal: AbortSignal, emit: (frame: object) => void): Promise<Result> {
+export async function followSession(session: NativeSession, signal: AbortSignal, emit: (frame: object) => void, onTerminal?: (result: Result) => void): Promise<Result> {
   requireMethod(session, 'subscribe')
   const interrupted = (): Result => ({ kind: 'ok', value: { reason: 'interrupted' } })
   if (signal.aborted) return interrupted()
@@ -24,6 +24,7 @@ export async function followSession(session: NativeSession, signal: AbortSignal,
     if (finished) return
     finished = true
     terminal.resolve(result)
+    onTerminal?.(result)
   }
   const abort = () => finish(interrupted())
   signal.addEventListener('abort', abort, { once: true })
@@ -45,6 +46,9 @@ export async function followSession(session: NativeSession, signal: AbortSignal,
       } catch (error) { finish(errorResult(error)) }
     })
     return await terminal.promise
+  } catch (error) {
+    onTerminal?.(errorResult(error))
+    throw error
   } finally {
     signal.removeEventListener('abort', abort)
     unsubscribe?.()

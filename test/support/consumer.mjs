@@ -47,6 +47,13 @@ export function consumer() {
     export const NATIVE_CLIENT_API_VERSION = 1
     export async function attachNativeClient(opts) {
       record('attach', [opts.profile, opts.dshAnchor, process.env.DSH_HOME])
+      if (opts.onQuestion || opts.onApproval) record('interaction.attach', [Boolean(opts.onQuestion), Boolean(opts.onApproval)])
+      if (process.env.FIXTURE_INTERACT === 'attach-pending') {
+        record('attach.waiting')
+        if (!opts.signal.aborted) await once(opts.signal, 'abort')
+        record('attach.aborted')
+        throw Object.assign(new Error('Attach aborted'), { code: 'NATIVE_CLIENT_CLOSED' })
+      }
       if (process.env.FIXTURE_HOST === 'absent') throw Object.assign(new Error('Host unavailable'), { code: 'NATIVE_CLIENT_HOST_UNAVAILABLE' })
       const success = (method, args, value) => { record(method, args); return { kind: 'ok', value } }
       let releaseOpen
@@ -64,6 +71,37 @@ export function consumer() {
       const readChild = (method, args, value) => {
         advance('read')
         return success(method, args, value)
+      }
+      const callbacks = new Set()
+      let interactionListener
+      const revoke = () => { for (const controller of callbacks) controller.abort() }
+      function offer(fn, request, after) {
+        const controller = new AbortController()
+        callbacks.add(controller)
+        const signal = process.env.FIXTURE_INTERACT === 'missing-signal' ? undefined : controller.signal
+        Promise.resolve(fn({ ...request, signal })).then(answer => {
+          record('interaction.answer', [request.sessionId, answer])
+          after?.()
+        }, () => record('interaction.revoked', [request.sessionId])).finally(() => callbacks.delete(controller))
+        return controller
+      }
+      function offerInteractions(id) {
+        const mode = process.env.FIXTURE_INTERACT
+        if (!mode || mode === 'none') return
+        const questions = [{ id: 'q', question: 'Continue?', detail: 'literal detail', header: 'Question', options: [{ label: 'Proceed' }, { label: 'Cancel' }], multiSelect: false }]
+        if (mode === 'intent') questions.push(
+          { id: 'permission', question: 'Permission?', options: [{ label: 'Once' }, { label: 'Deny' }, { label: 'Always' }], intent: { kind: 'approval', approve: 'Once', reject: 'Deny', always: 'Always' } },
+          { id: 'plan', question: 'Plan?', options: [{ label: 'Approve' }, { label: 'Keep planning' }], intent: { kind: 'plan-review', approve: 'Approve' } },
+        )
+        const q = opts.onQuestion && offer(opts.onQuestion, {
+          sessionId: mode === 'foreign' ? 'other' : id,
+          ...(mode === 'timed' ? { callId: 'official-question', timed: true } : {}), questions,
+        }, () => {
+          if (process.env.FIXTURE_INTERACT_STREAM === 'loss-after-answer') interactionListener?.({kind:'stale',code:'NATIVE_CONTRIBUTION_LOST',message:'Contribution ended'})
+        })
+        if (opts.onApproval) offer(opts.onApproval, {
+          sessionId: id, callId: 'official-approval', toolName: 'bash', reason: 'Needs permission', displayReason: { en: 'Needs permission' },
+        }, () => { if (mode === 'peer-revoke') q?.abort() })
       }
       const capture = { opaque: 'not-output-data' }
       const settings = { effective: { enabled: false, allowedModels: [] }, inherited: { enabled: false, allowedModels: [] }, writable: true, revision: 2, expected: capture }
@@ -235,6 +273,7 @@ export function consumer() {
             record('open.settled')
             return { kind: 'closed', code: 'NATIVE_CLIENT_CLOSED', message: 'Client closed during open' }
           }
+          offerInteractions(id)
           return { kind: 'ok', value: {
             snapshot() {
               if (process.env.FIXTURE_SNAPSHOT === 'stale') {
@@ -342,11 +381,12 @@ export function consumer() {
                 await once(process.stdin, 'data')
                 process.stdin.pause()
               }
-              if (process.env.FIXTURE_PROMPT === 'wait-abort') {
+              if (['wait-abort', 'reject-on-abort'].includes(process.env.FIXTURE_PROMPT)) {
                 process.stdin.resume()
                 if (!signal.aborted) await once(signal, 'abort')
                 process.stdin.pause()
                 record('prompt.aborted')
+                if (process.env.FIXTURE_PROMPT === 'reject-on-abort') return { kind: 'rejected', code: 'session/prompt-rejected', message: 'Official refusal', requestId: 'official-request' }
                 return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost', requestId: 'official-request' }
               }
               if (process.env.FIXTURE_PROMPT === 'throw') throw new Error('Reply lost')
@@ -355,6 +395,12 @@ export function consumer() {
             },
             subscribe(listener) {
               record('subscribe')
+              if (process.env.FIXTURE_INTERACT) {
+                interactionListener = listener
+                if (process.env.FIXTURE_INTERACT_STREAM === 'stale') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' })
+                else listener({ kind: 'ok', value: { sessionId: id, snapshot: { sessionId: id, running: false, removed: false, openState: 'open' }, window: { change: { kind: 'baseline' }, revision: 1, entries: [], hasMore: false } } })
+                return () => { interactionListener = undefined; record('unsubscribe') }
+              }
               if (process.env.FIXTURE_FOLLOW === 'early-failure') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' })
               else {
                 const snapshot = { sessionId: id, running: true, openState: 'open', removed: false }
@@ -369,13 +415,14 @@ export function consumer() {
               }
               return () => record('unsubscribe')
             },
-            async close() { record('session.close', childArgs(id)) },
+            async close() { record('session.close', childArgs(id)); revoke() },
           } }
         },
         async close() {
           if (closed) return
           closed = true
           record('close')
+          revoke()
           releaseOpen?.()
           releaseMutation?.()
         },

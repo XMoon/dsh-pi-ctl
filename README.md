@@ -122,6 +122,7 @@ dsh-pi-ctl session list
 | `session send <id> [text]` | 一次投递（文本/附件）；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 互斥，支持附件 |
 | `session resolve <id> <request-id>` | 对账原请求的接受证据；`--max-messages`、`--page-limit` |
 | `session follow <id>` | 实时 NDJSON 观察，直到中断或真实终态错误；不是冷会话被动读取 |
+| `session interact <id> [text]` | 显式实时 Question/Approval 消费者；NDJSON 输入输出，可选初始消息 |
 
 ```sh
 dsh-pi-ctl --json session send "$SID" "继续处理"
@@ -149,6 +150,30 @@ snapshot 保留官方当前 projection 或 unavailable 原因，不等待或猜�
 缺失或诊断地址返回不可用；不支持 one-shot、external、间接后代及失效地址。
 子 Agent send 仅支持文本和图片，检查子 Agent 自己的归档状态，保留真实 SDK 投递回执；
 cancel 只证明取消请求已接受。不支持子 Agent 的请求对账，unknown 不得自动重发。
+
+### 实时交互
+
+使用双向管道启动 `dsh-pi-ctl session interact "$SID" --questions --approvals "继续处理"`。
+仅启用需要处理的回调。不传文本或附件时仅持有会话并回答实际投递的请求。
+初始消息沿用 send 的 `--attachment`、`--queue`/`--steer` 合同；stdin 专用于 NDJSON。
+
+`delivery` 帧包含本次本地 `deliveryId`、确切 Session 和官方 Question/Approval 字段
+（存在时保留 callId），可能早于 `ready`。每行发送一个 JSON 对象，用实际收到的 ID：
+
+```json
+{"type":"question-answer","deliveryId":"<deliveryId>","answers":[{"id":"<questionId>","selected":["<实际选项>"]}]}
+{"type":"approval-response","deliveryId":"<deliveryId>","outcome":"rejected"}
+{"type":"close"}
+```
+
+Question 可包含 `custom`，须遵循真实选项及 intent。审批仅允许明确授权的
+`allowed-once` 或 `rejected`，不支持永久授权。 `answer-supplied` 只表示
+本地已提供答复，不是 Host 提交确认；`revoked` 表示该 delivery 失效。
+`answer-refused` / `input-error` 不派发答复，可纠正输入。deliveryId 不跨进程复用。
+初始 `request-id` 仅表示已生成 ID，`prompt-result` 保留实际接受或 unknown 回执；
+后续官方事件使用原 follow 帧。不会在 idle 时退出，不自动回答，不保证接管所有历史
+待处理问题。close、EOF、SIGINT/SIGTERM 释放本地引用，不取消 Host 工作。
+输出管道失败时已知写入回执保留于 stderr，unknown 优先退出码 3。
 
 ## Session 与 Workspace 管理
 
