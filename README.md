@@ -153,6 +153,8 @@ cancel 只证明取消请求已接受。不支持子 Agent 的请求对账，unk
 
 ### 实时交互
 
+可通过 `--system-prompt-file <path>` 添加字面 UTF-8 SystemPrompt，通过 `--mcp-servers-file <path>` 添加 SDK 规范的 stdio/HTTP MCP server JSON 数组。两者可独立或组合使用，也可仅持有贡献而不启用回调、不发送初始消息。贡献只属于此次 handle；取得失败不降级，失效时结束交互，退出不等于 Host 已停止工作。文件仅从本地读取，配置不作为输出帧。
+
 使用双向管道启动 `dsh-pi-ctl session interact "$SID" --questions --approvals "继续处理"`。
 仅启用需要处理的回调。不传文本或附件时仅持有会话并回答实际投递的请求。
 初始消息沿用 send 的 `--attachment`、`--queue`/`--steer` 合同；stdin 专用于 NDJSON。

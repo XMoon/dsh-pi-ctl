@@ -89,6 +89,8 @@ the current SDK snapshot, and releases its handle; respect unavailable projectio
 
 ### Live Question and Approval interaction
 
+For a scoped contribution use `--system-prompt-file PATH` (literal UTF-8) and/or `--mcp-servers-file PATH` (nonempty SDK stdio/HTTP declaration array). Hold the same interaction process for the scope lifetime; callbacks and initial prompt are optional when a contribution is requested. Do not retry/fall back after acquisition failure or reacquire automatically after scope loss. Keep credentials in local files, not command text.
+
 Start `session interact ID [text] --questions and/or --approvals` through a
 bidirectional NDJSON pipe (omit text/attachments to hold without submitting).
 Do not use `--stdin`; initial text, attachments and queue/steer follow send.

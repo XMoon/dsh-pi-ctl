@@ -19,6 +19,7 @@ automation, using official DSH delegation and the selected Profile's Native Clie
   NDJSON follow, wait and request-ID acceptance reconciliation.
 - Session roster filters, one-shot owned snapshots, and scoped passive pending-input sampling.
 - Explicit live Question/Approval interaction via a retained Session and bidirectional NDJSON, with initial prompt receipts and local-only detach.
+- Handle-scoped literal SystemPrompt and MCP contributions through local files, including scope-only interaction.
 - Workspace-first cwd Session creation, rename, archive/unarchive, cancellation
   and Workspace management; ordinary writes refuse archived Sessions.
 - Text-only queued inbox editing, removal and steering; Job roster, logs, follow and stop;
@@ -48,6 +49,7 @@ Supports Linux and macOS.
   wait 及基于 requestId 的接受结果对账。
 - Session 列表筛选、一次性 owned 快照和显式范围的被动待输入采样。
 - 显式实时 Question/Approval 交互：双向 NDJSON、初始消息回执及仅本地 detach。
+- 从本地文件持有字面 SystemPrompt 和作用域 MCP 贡献，支持仅持有贡献的交互。
 - 按 cwd 创建或复用 Workspace 后创建成员 Session、重命名、归档/反归档、
   取消及 Workspace 管理；普通写入拒绝已归档 Session。
 - 纯文本 queued 条目编辑、移除及 steer；Job 列表、日志、观察和停止请求；

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativeAttachOptions, NativePromptResult } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativeAttachOptions, NativePromptResult, NativeOpenSessionOptions } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
@@ -15,6 +15,7 @@ import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Res
 import { CliError, inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
 import { interaction } from './interaction.js'
+import { readContributionOptions, type ContributionFiles } from './contributions.js'
 import { observeJob, observeSnapshots } from './observations.js'
 import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
 import { manageSkills, showSkill, type SkillOptions } from './skills.js'
@@ -30,6 +31,7 @@ let rawDelegation: 'acp-stdio' | 'other' | undefined
 let resultExit = 0
 let finalResult: Result | undefined
 let interactionReceipt: NativePromptResult | undefined
+let scopedInteraction = false
 
 function interrupt(code: number): void {
   interrupted ??= code
@@ -49,7 +51,7 @@ const onOutputError = (error: Error) => { outputFailure = error; controller.abor
 
 function cleanupFailure(error: unknown): void {
   cleanupFailed = true
-  process.stderr.write('Client cleanup failed: ' + JSON.stringify(errorResult(error)) + '\n')
+  process.stderr.write('Client cleanup failed: ' + JSON.stringify(scopedInteraction ? { ...errorResult(error), message: 'Scoped interaction cleanup failed.' } : errorResult(error)) + '\n')
 }
 
 function output(result: Result): void {
@@ -287,10 +289,18 @@ async function invoke(client: NativeClient, action: () => Promise<Result>): Prom
   if (signal.aborted) return notDispatched()
   return untilInterrupted(client, action)
 }
-async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>, lifetime = signal): Promise<Result> {
+async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>, lifetime = signal, scope?: NativeOpenSessionOptions): Promise<Result> {
   requireMethod(client, 'openSession')
   if (lifetime.aborted) return notDispatched()
-  const opened = await untilInterrupted(client, () => client.openSession(id), lifetime)
+  const opened = await untilInterrupted(client, async () => {
+    if (scope === undefined) return client.openSession(id)
+    try {
+      const result = await client.openSession(id, scope)
+      return result.kind === 'ok' ? result : { ...result, message: 'Scoped contribution acquisition failed.' }
+    } catch (error) {
+      throw new CliError(codeOf(error) ?? 'CTL_FAILED', 'Scoped contribution acquisition failed.', errorExit(error))
+    }
+  }, lifetime)
   if (opened.kind !== 'ok') return opened
   return await withSession(opened.value, handle => lifetime.aborted ? Promise.resolve(notDispatched()) : action(handle), cleanupFailure)
 }
@@ -862,13 +872,17 @@ session.command('send <id> [text]').description('Submit one prompt; report admis
 session.command('interact <id> [text]').description('Hold one live Session; NDJSON input/output; close or EOF detaches without cancelling Host work')
   .option('--questions', 'Enable explicit live Question responses')
   .option('--approvals', 'Enable explicit once/reject Approval responses')
+  .option('--system-prompt-file <path>', 'Hold a literal UTF-8 SystemPrompt append from a local file')
+  .option('--mcp-servers-file <path>', 'Hold scoped MCP declarations from a local JSON file')
   .addOption(new Option('--queue', 'Queue the initial prompt (default)').conflicts('steer'))
   .addOption(new Option('--steer', 'Steer with the initial prompt').conflicts('queue'))
   .option('--attachment <json>', 'Repeatable ordered local file/image descriptor', collectAttachment, [])
-  .action(async (id: string, argument: string | undefined, opts: { questions?: boolean; approvals?: boolean; queue?: boolean; steer?: boolean; attachment: string[] }) => {
+  .action(async (id: string, argument: string | undefined, opts: { questions?: boolean; approvals?: boolean; queue?: boolean; steer?: boolean; attachment: string[] } & ContributionFiles) => {
     streaming = true
     nonempty(id, 'Session id')
-    if (!opts.questions && !opts.approvals) throw inputError('Enable --questions and/or --approvals')
+    const scope = await readContributionOptions(opts, signal)
+    scopedInteraction = scope !== undefined
+    if (!opts.questions && !opts.approvals && !scope) throw inputError('Enable live callbacks and/or a scoped contribution')
     const content = await promptContent(argument, opts.attachment)
     if (content.length === 0 && (opts.queue || opts.steer)) throw inputError('Queue/steer requires an initial prompt')
     const owner = interaction(id, opts, signal, emitFrame)
@@ -903,9 +917,11 @@ session.command('interact <id> [text]').description('Hold one live Session; NDJS
           } finally {
             await following
           }
-        }, owner.signal)
+        }, owner.signal, scope)
       }, false, owner.signal, owner.callbacks)
       if (interactionReceipt && interactionReceipt.kind !== 'accepted') output(interactionReceipt)
+      // An explicit unknown acquisition is not erased by concurrent local detach.
+      else if (scope !== undefined && result.kind === 'unknown') output(result)
       else {
         output(owner.result ?? result)
         if (owner.result !== undefined && owner.result.kind !== 'ok') resultExit = 4

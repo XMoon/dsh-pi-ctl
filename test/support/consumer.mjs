@@ -259,8 +259,14 @@ export function consumer() {
             ? { kind: 'unknown', code: 'NATIVE_PROMPT_NOT_OBSERVED', message: 'Not observed', requestId }
             : { kind: 'accepted', requestId, value: { source: 'inbox-insertion', requestId, messageId: 'msg', target: 'next-turn', seq: 3 } }
         },
-        async openSession(id) {
-          record('openSession', [id])
+        async openSession(id, scope) {
+          record('openSession', scope === undefined ? [id] : [id, scope])
+          if (process.env.FIXTURE_SCOPE === 'invalid') throw Object.assign(new Error('secret-sentinel'), { code: 'NATIVE_CLIENT_INVALID_INPUT' })
+          if (process.env.FIXTURE_SCOPE === 'unknown-on-close') {
+            await new Promise(resolve => { releaseOpen = resolve })
+            return { kind: 'unknown', code: 'NATIVE_CONTRIBUTION_UNKNOWN', message: 'secret-sentinel', requestedSessionId: id }
+          }
+          if (process.env.FIXTURE_SCOPE === 'failed') return { kind: 'unavailable', code: 'NATIVE_CONTRIBUTION_START_FAILED', message: 'secret-sentinel' }
           if (childCase && id === childId) {
             advance('child-open')
             if (childCase === 'cold-refusal') return { kind: 'unavailable', code: 'NATIVE_SESSION_OPEN_FAILED', message: 'Child is not openable' }
@@ -415,7 +421,7 @@ export function consumer() {
               }
               return () => record('unsubscribe')
             },
-            async close() { record('session.close', childArgs(id)); revoke() },
+            async close() { record('session.close', childArgs(id)); revoke(); if (process.env.FIXTURE_SCOPE === 'cleanup-error') throw new Error('secret-sentinel') },
           } }
         },
         async close() {

@@ -175,6 +175,8 @@ is unsupported; never resend an unknown child prompt.
 
 ### Live interaction
 
+Use `--system-prompt-file <path>` for a literal UTF-8 SystemPrompt append and/or `--mcp-servers-file <path>` for an SDK-shaped nonempty JSON array of stdio/HTTP MCP declarations. A scope-only invocation needs neither callbacks nor an initial prompt. Contributions belong to this handle; acquisition failure does not fall back, loss ends interaction, and detach is not Host quiescence. Configuration files are local and are not output frames.
+
 Run `dsh-pi-ctl session interact "$SID" --questions --approvals "Continue"`
 with a bidirectional pipe. Enable only the callbacks you intend to handle.
 Omit text and attachments to observe and answer deliveries without submitting

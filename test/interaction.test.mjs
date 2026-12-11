@@ -252,3 +252,98 @@ test('wrong delivery authority and synchronous stream loss cannot submit a promp
     expect(methods()).not.toContain('prompt')
   })
 })
+
+test('scope files preserve literal text and declarations on one owned handle without enabling callbacks', async () => {
+  const prompt = join(scene.root, 'prompt.txt')
+  const mcp = join(scene.root, 'mcp.json')
+  const literal = '\ufeff  {{literal}}\r\n中文\n'
+  const servers = [
+    { name: 'local', command: '/bin/tool', args: ['  argument  '], env: [{ name: 'SECRET', value: 'secret-sentinel' }] },
+    { name: 'remote', type: 'http', url: 'https://example.invalid/mcp', headers: [{ name: 'Authorization', value: 'secret-sentinel' }] },
+  ]
+  writeFileSync(prompt, literal)
+  writeFileSync(mcp, JSON.stringify(servers))
+  await withInteraction(['--system-prompt-file', prompt, '--mcp-servers-file', mcp], {}, async c => {
+    await c.frame('ready')
+    expect((await c.called('openSession')).args).toEqual(['one', { systemPromptAppend: literal, mcpServers: servers }])
+    c.send({ type: 'close' })
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(0)
+    expect(JSON.stringify(result)).not.toContain('secret-sentinel')
+    expect(methods()).not.toContain('prompt')
+    expect(methods()).not.toContain('interaction.attach')
+    expect(methods().filter(x => ['openSession', 'session.close', 'close'].includes(x))).toEqual(['openSession', 'session.close', 'close'])
+  })
+})
+
+test('bad local contribution files fail before attach without echoing contents', () => {
+  const path = join(scene.root, 'bad')
+  for (const [flag, bytes] of [
+    ['--system-prompt-file', ''],
+    ['--system-prompt-file', Buffer.from([0xff])],
+    ['--mcp-servers-file', '[]'],
+    ['--mcp-servers-file', 'secret-sentinel'],
+    ['--mcp-servers-file', JSON.stringify([{ name: 'x', command: 'secret-sentinel', args: [], env: [{ name: 'X' }] }])],
+    ['--mcp-servers-file', JSON.stringify([{ name: 'x', type: 'http', url: 'secret-sentinel' }])],
+  ]) {
+    writeFileSync(path, bytes)
+    const result = scene.run(args([flag, path]))
+    expect(result.status, result.stderr + result.stdout).toBe(2)
+    expect(result.stderr + result.stdout).not.toContain('secret-sentinel')
+  }
+  expect(scene.run(args(['--system-prompt-file', join(scene.root, 'missing')])).status).toBe(2)
+  expect(methods()).toEqual([])
+})
+
+test('SDK scoped acquisition refusal never falls back or submits, and diagnostics do not leak configuration', async () => {
+  const prompt = join(scene.root, 'prompt.txt')
+  writeFileSync(prompt, 'secret-sentinel')
+  for (const [mode, code, error] of [
+    ['invalid', 2, 'NATIVE_CLIENT_INVALID_INPUT'],
+    ['failed', 4, 'NATIVE_CONTRIBUTION_START_FAILED'],
+  ]) {
+    await withInteraction(['--system-prompt-file', prompt, 'hello'], { FIXTURE_SCOPE: mode }, async c => {
+      const result = await c.finish()
+      expect(result.code, result.stderr).toBe(code)
+      expect(result.frames.at(-1).result.code).toBe(error)
+      expect(JSON.stringify(result)).not.toContain('secret-sentinel')
+      expect(result.frames.some(x => x.type === 'ready')).toBe(false)
+    })
+  }
+  await withInteraction(['--system-prompt-file', prompt, 'hello'], { FIXTURE_SCOPE: 'unknown-on-close' }, async c => {
+    await c.called('openSession', () => scene.calls().filter(x => x.method === 'openSession').length === 3)
+    c.child.stdin.end()
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(3)
+    expect(result.frames.at(-1).result).toMatchObject({ kind: 'unknown', code: 'NATIVE_CONTRIBUTION_UNKNOWN', requestedSessionId: 'one' })
+    expect(JSON.stringify(result)).not.toContain('secret-sentinel')
+    expect(result.frames.some(x => x.type === 'ready')).toBe(false)
+  })
+  expect(methods().filter(x => x === 'openSession')).toHaveLength(3)
+  expect(methods().filter(x => x === 'close')).toHaveLength(3)
+  expect(methods()).not.toContain('prompt')
+  expect(methods()).not.toContain('cancel')
+})
+
+test('scoped callback and initial prompt use the same acquisition; loss is terminal without replay or cancellation', async () => {
+  const prompt = join(scene.root, 'prompt.txt')
+  writeFileSync(prompt, 'literal')
+  await withInteraction(['--system-prompt-file', prompt, '--questions', 'hello'], { FIXTURE_INTERACT: 'live', FIXTURE_INTERACT_STREAM: 'loss-after-answer' }, async c => {
+    const q = await c.frame('delivery')
+    await c.frame('prompt-result')
+    c.send(answer(q.deliveryId, [select('q', 'Proceed')]))
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(4)
+    expect(result.frames.at(-1).result).toMatchObject({ kind: 'stale', code: 'NATIVE_CONTRIBUTION_LOST' })
+    expect(result.frames.find(x => x.type === 'prompt-result').result).toMatchObject({ kind: 'accepted', requestId: 'official-request' })
+    expect(methods().filter(x => ['openSession', 'prompt', 'session.close', 'close', 'cancel'].includes(x))).toEqual(['openSession', 'prompt', 'session.close', 'close'])
+  })
+  await withInteraction(['--system-prompt-file', prompt], { FIXTURE_SCOPE: 'cleanup-error' }, async c => {
+    await c.frame('ready')
+    c.send({ type: 'close' })
+    const result = await c.finish()
+    expect(result.code).toBe(4)
+    expect(result.stderr).toContain('cleanup failed')
+    expect(result.stderr).not.toContain('secret-sentinel')
+  })
+})
