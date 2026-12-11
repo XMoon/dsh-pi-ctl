@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
@@ -286,7 +286,7 @@ async function owned(client: NativeClient, id: string, action: (session: NativeS
 
 // Sample the official registry before opening a Session for an ordinary write.
 // This is Client admission, not an atomic Host write fence.
-async function ownedWrite(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
+async function archiveAdmission(client: NativeClient, id: string): Promise<Result | undefined> {
   if (signal.aborted) return notDispatched()
   requireMethod(client, 'listWorkspaces')
   const roster = await untilInterrupted(client, () => client.listWorkspaces())
@@ -294,7 +294,114 @@ async function ownedWrite(client: NativeClient, id: string, action: (session: Na
   if (roster.value.archivedSessionIds.includes(id)) {
     return { kind: 'rejected', code: 'CTL_SESSION_ARCHIVED', message: 'Session is archived; unarchive it before writing.' }
   }
-  return owned(client, id, action)
+}
+
+async function ownedWrite(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
+  return await archiveAdmission(client, id) ?? owned(client, id, action)
+}
+
+const parentOption = 'Open/retain the direct parent to address a continuable child'
+function validateParent(id: string, parent: string | undefined): void {
+  nonempty(id, 'Session id')
+  if (parent !== undefined) {
+    nonempty(parent, 'Parent Session id')
+    if (id === parent) throw inputError('Child and parent Session ids must differ')
+  }
+}
+const childUnavailable = (message = 'The current direct child address is unavailable.'): Result => ({
+  kind: 'unavailable', code: 'CTL_CHILD_ADDRESS_UNAVAILABLE', message,
+})
+const parentMismatch = (): Result => ({
+  kind: 'rejected', code: 'CTL_CHILD_PARENT_MISMATCH', message: 'The sampled address does not identify a direct child of the supplied parent.',
+})
+const childModeUnsupported = (): Result => ({
+  kind: 'unsupported', code: 'CTL_CHILD_MODE_UNSUPPORTED', message: 'Only continuable native children are supported.',
+})
+
+async function withChildAddress(
+  client: NativeClient, id: string, parent: string,
+  action: (check: () => Result | undefined) => Promise<Result>,
+): Promise<Result> {
+  const initial = client.status()
+  if (initial.kind !== 'ok') return initial
+  const generation = initial.value.generationId
+  if (initial.value.sessionAccess === 'expired') return {
+    kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'The Client generation has expired.',
+  }
+  if (initial.value.transport !== 'connected' || initial.value.sessionAccess !== 'current' || generation === undefined) {
+    return childUnavailable()
+  }
+  const checkGeneration = (): Result | undefined => {
+    if (signal.aborted) return notDispatched()
+    const now = client.status()
+    if (now.kind !== 'ok') return now
+    if (now.value.generationId !== generation || now.value.sessionAccess !== 'current') {
+      return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'The child address generation has expired.' }
+    }
+    if (now.value.transport !== 'connected') return childUnavailable()
+  }
+  return owned(client, parent, async handle => {
+    const failure = checkGeneration()
+    if (failure) return failure
+    requireMethod(handle, 'observeSubagents')
+    const sample = await observeSnapshots<NativeSubagentSnapshot>(listener => handle.observeSubagents(listener), signal)
+    if (sample.kind === 'unavailable') return childUnavailable(sample.code + ': ' + sample.message)
+    if (sample.kind !== 'ok') return sample
+    const { parentSessionId, parentAvailable, descendants } = sample.value
+    if (parentSessionId !== parent) return parentMismatch()
+    if (!parentAvailable) return childUnavailable()
+    const child = descendants.find(row => row.id === id)
+    if (!child || child.kind !== 'child') return childUnavailable()
+    if (child.parentId !== parent || child.depth !== 1) return parentMismatch()
+    if (child.mode !== 'continuable') return childModeUnsupported()
+    // The same root must retain the discovered address and the parent binding.
+    // Root reads alone do not necessarily fence a replacement generation.
+    requireMethod(handle, 'snapshot')
+    const check = (): Result | undefined => {
+      const failure = checkGeneration()
+      if (failure) return failure
+      const snapshot = handle.snapshot()
+      if (snapshot.kind !== 'ok') return snapshot
+      if (snapshot.value.removed || snapshot.value.openState !== 'open') return childUnavailable()
+    }
+    return check() ?? action(check)
+  })
+}
+
+async function addressedRead(client: NativeClient, id: string, parent: string | undefined, action: () => Promise<Result>): Promise<Result> {
+  if (parent === undefined) return action()
+  return withChildAddress(client, id, parent, async check => {
+    const result = await action()
+    return result.kind === 'ok' ? check() ?? result : result
+  })
+}
+
+async function addressedOwned(
+  client: NativeClient, id: string, parent: string | undefined, write: boolean,
+  action: (session: NativeSession) => Promise<Result>,
+): Promise<Result> {
+  if (parent === undefined) return write ? ownedWrite(client, id, action) : owned(client, id, action)
+  return withChildAddress(client, id, parent, async check => {
+    if (write) {
+      const failure = await archiveAdmission(client, id)
+      if (failure) return failure
+      const stale = check()
+      if (stale) return stale
+    }
+    return owned(client, id, async child => {
+      const failure = check()
+      if (failure) return failure
+      requireMethod(child, 'snapshot')
+      const snapshot = child.snapshot()
+      if (snapshot.kind !== 'ok') return snapshot
+      const address = snapshot.value.subagent
+      if (snapshot.value.removed || snapshot.value.openState !== 'open' || !address) return childUnavailable()
+      if (address.childSessionId !== id || address.parentSessionId !== parent) return parentMismatch()
+      if (address.mode !== 'continuable') return childModeUnsupported()
+      // Once dispatched, return the actual write receipt, even if the address expires.
+      return action(child)
+    })
+  })
 }
 
 const session = program.command('session').description('Read, send to, or observe an existing Session')
@@ -614,9 +721,10 @@ for (const [name, archived] of [['archive', true], ['unarchive', false]] as cons
     })
 }
 session.command('cancel <id>').description('Request Agent cancellation (admission only)')
-  .action(async (id: string) => {
-    nonempty(id, 'Session id')
-    await runCommand(client => owned(client, id, handle => {
+  .option('--parent <id>', parentOption)
+  .action(async (id: string, opts: { parent?: string }) => {
+    validateParent(id, opts.parent)
+    await runCommand(client => addressedOwned(client, id, opts.parent, false, handle => {
       requireMethod(handle, 'cancel')
       return invoke(client, () => handle.cancel())
     }))
@@ -636,20 +744,22 @@ workspace.command('create <path>').description('Create a Workspace at an absolut
     })
   })
 session.command('info <id>').description('Read passive Session metadata')
-  .action(async (id: string) => {
-    nonempty(id, 'Session id')
-    await runCommand(async client => {
+  .option('--parent <id>', parentOption)
+  .action(async (id: string, opts: { parent?: string }) => {
+    validateParent(id, opts.parent)
+    await runCommand(client => addressedRead(client, id, opts.parent, async () => {
       requireMethod(client, 'readSessionInfo')
       return client.readSessionInfo(id, { signal })
-    })
+    }))
   })
 session.command('status <id>').description('Read passive Session state and queue')
-  .action(async (id: string) => {
-    nonempty(id, 'Session id')
-    await runCommand(async client => {
+  .option('--parent <id>', parentOption)
+  .action(async (id: string, opts: { parent?: string }) => {
+    validateParent(id, opts.parent)
+    await runCommand(client => addressedRead(client, id, opts.parent, async () => {
       requireMethod(client, 'readSessionState')
       return client.readSessionState(id, { signal })
-    })
+    }))
   })
 session.command('snapshot <id>').description('Open/retain one Session, read its current complete snapshot, then release it; projections may be unavailable')
   .action(async (id: string) => {
@@ -660,21 +770,22 @@ session.command('snapshot <id>').description('Open/retain one Session, read its 
     }))
   })
 session.command('read <id>').description('Read a passive history page')
+  .option('--parent <id>', parentOption)
   .option('--before-seq <n>', 'Exclusive earlier sequence', integer(0))
   .option('--through-seq <n>', 'Fixed inclusive history cut', integer(-1))
   .option('--max-messages <n>', 'Page message bound', integer(1))
   .option('--min-messages <n>', 'Turn window minimum messages', integer(1))
   .option('--min-turns <n>', 'Turn window minimum turns', integer(1))
-  .action(async (id: string, opts: { beforeSeq?: number; throughSeq?: number; maxMessages?: number; minMessages?: number; minTurns?: number }) => {
-    nonempty(id, 'Session id')
-    const { minMessages, minTurns, ...page } = opts
+  .action(async (id: string, opts: { parent?: string; beforeSeq?: number; throughSeq?: number; maxMessages?: number; minMessages?: number; minTurns?: number }) => {
+    validateParent(id, opts.parent)
+    const { parent, minMessages, minTurns, ...page } = opts
     if ((minMessages === undefined) !== (minTurns === undefined)) throw inputError('--min-messages and --min-turns must be provided together')
     if (minMessages !== undefined && minMessages > (page.maxMessages ?? 50)) throw inputError('--min-messages exceeds the page message bound')
     const options: NativeHistoryOptions = { ...page, ...(minMessages === undefined || minTurns === undefined ? {} : { turnWindow: { minMessages, minTurns } }) }
-    await runCommand(async client => {
+    await runCommand(client => addressedRead(client, id, parent, async () => {
       requireMethod(client, 'readSession')
       return client.readSession(id, readOptions(options))
-    })
+    }))
   })
 session.command('wait <id>').description('Wait for Session idle, input required, or timeout (not prompt completion)')
   .option('--timeout-ms <n>', 'Host wait bound in milliseconds', integer(0))
@@ -698,13 +809,34 @@ session.command('resolve <id> <request-id>').description('Reconcile the original
       return client.resolvePrompt(id, requestId, readOptions(opts))
     })
   })
+async function submitPrompt(handle: NativeSession, content: NativePromptPart[], steer: boolean | undefined): Promise<Result> {
+  requireMethod(handle, 'prompt')
+  let requestId: string | undefined
+  try {
+    return await handle.prompt({
+      content,
+      mode: steer ? 'steer' : 'queue',
+      signal,
+      onRequestId: value => {
+        requestId = value
+        process.stderr.write(`requestId: ${value} (minted, not an acceptance ACK)\n`)
+      },
+    })
+  } catch (error) {
+    // A thrown failure after mint cannot prove the dispatch outcome.
+    if (requestId !== undefined) return { kind: 'unknown', code: codeOf(error) ?? 'CTL_PROMPT_OUTCOME_UNKNOWN', message: messageOf(error), requestId }
+    throw error
+  }
+}
+
 session.command('send <id> [text]').description('Submit one prompt; report admission, never completion')
+  .option('--parent <id>', parentOption)
   .addOption(new Option('--queue', 'Queue for the next turn (default)').conflicts('steer'))
   .addOption(new Option('--steer', 'Steer the active turn').conflicts('queue'))
   .option('--stdin', 'Read UTF-8 prompt text from stdin')
   .option('--attachment <json>', 'Repeatable ordered local file/image descriptor', collectAttachment, [])
-  .action(async (id: string, argument: string | undefined, opts: { steer?: boolean; stdin?: boolean; attachment: string[] }) => {
-    nonempty(id, 'Session id')
+  .action(async (id: string, argument: string | undefined, opts: { parent?: string; steer?: boolean; stdin?: boolean; attachment: string[] }) => {
+    validateParent(id, opts.parent)
     if (opts.stdin && argument !== undefined) throw inputError('Text argument and --stdin are mutually exclusive')
     const text = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : argument
     if (text !== undefined) nonempty(text, 'prompt')
@@ -713,25 +845,8 @@ session.command('send <id> [text]').description('Submit one prompt; report admis
       ...await readAttachments(opts.attachment, signal),
     ]
     if (content.length === 0) throw inputError('Supply text, --stdin or an attachment')
-    await runCommand(async client => ownedWrite(client, id, async handle => {
-      requireMethod(handle, 'prompt')
-      let requestId: string | undefined
-      try {
-        return await handle.prompt({
-          content,
-          mode: opts.steer ? 'steer' : 'queue',
-          signal,
-          onRequestId: value => {
-            requestId = value
-            process.stderr.write(`requestId: ${value} (minted, not an acceptance ACK)\n`)
-          },
-        })
-      } catch (error) {
-        // A thrown failure after mint cannot prove the dispatch outcome.
-        if (requestId !== undefined) return { kind: 'unknown', code: codeOf(error) ?? 'CTL_PROMPT_OUTCOME_UNKNOWN', message: messageOf(error), requestId }
-        throw error
-      }
-    }), !opts.stdin)
+    if (opts.parent !== undefined && content.some(part => part.type === 'file')) throw inputError('Child prompts do not support file attachments')
+    await runCommand(client => addressedOwned(client, id, opts.parent, true, handle => submitPrompt(handle, content, opts.steer)), !opts.stdin)
   })
 session.command('follow <id>').description('Observe live Session changes as NDJSON until interrupted or terminal failure')
   .action(async (id: string) => {

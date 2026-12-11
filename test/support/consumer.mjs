@@ -52,11 +52,24 @@ export function consumer() {
       let releaseOpen
       let releaseMutation
       let closed = false
+      const childCase = process.env.FIXTURE_CHILD
+      let generationId = 1
+      let parentId, childId
+      let parentRemoved = false
+      const advance = phase => {
+        if (process.env.FIXTURE_CHILD_LOSS === phase) generationId++
+        if (process.env.FIXTURE_CHILD_REMOVED === phase) parentRemoved = true
+      }
+      const childArgs = id => childCase ? [id] : []
+      const readChild = (method, args, value) => {
+        advance('read')
+        return success(method, args, value)
+      }
       const capture = { opaque: 'not-output-data' }
       const settings = { effective: { enabled: false, allowedModels: [] }, inherited: { enabled: false, allowedModels: [] }, writable: true, revision: 2, expected: capture }
       const parts = content => content.map(part => part.type === 'text' ? part : { ...part, bytes: Array.from(part.bytes) })
       return {
-        status() { return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
+        status() { return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', ...(childCase ? { generationId, sessionAccess: generationId === 1 ? 'current' : 'expired' } : {}), identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
         async listSessions() {
           if (process.env.FIXTURE_SEARCH_ROSTER === 'unavailable') {
             record('listSessions')
@@ -78,7 +91,7 @@ export function consumer() {
           if (process.env.FIXTURE_SEARCH === 'disabled') return { kind: 'unavailable', code: 'gateway/internal', message: 'Index disabled' }
           return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
         },
-        async readSessionInfo(id) { return success('readSessionInfo', [id], { sessionId: id }) },
+        async readSessionInfo(id, options) { return readChild('readSessionInfo', childCase ? [id, options?.signal instanceof AbortSignal] : [id], { sessionId: id }) },
         async readFile(id, { signal, ...input }) {
           return success('readFile', [id, input, signal instanceof AbortSignal], { absolutePath: '/host/data.bin', version: 'official-version', bytes: 10, offset: input.range?.offset ?? 0, data: Uint8Array.of(0, 255, 128, 10), eof: false })
         },
@@ -111,6 +124,7 @@ export function consumer() {
           return { kind: 'ok', value: { kind: 'ready', sessionId: id, approval: { state: 'ready', effective: 'ask' }, sandbox: { state: 'unavailable', reason: 'service-not-installed' } } }
         },
         async listWorkspaces() {
+          advance('archive')
           if (process.env.FIXTURE_WORKSPACES === 'unavailable') {
             record('listWorkspaces')
             return { kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'No current registry' }
@@ -140,6 +154,7 @@ export function consumer() {
           return { kind: 'committed', value: { archivedSessionIds: archived ? [id] : [] } }
         },
         async readSessionState(id, options) {
+          if (childCase) return readChild('readSessionState', [id, options?.signal instanceof AbortSignal], { active: true, running: true, queue: [], cursor: 12, pendingInput: [] })
           if (process.env.FIXTURE_OBSERVATION) {
             record('readSessionState', [id, options?.signal instanceof AbortSignal])
             if (process.env.FIXTURE_OBSERVATION === 'partial' && id === 'old') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost sample' }
@@ -198,7 +213,7 @@ export function consumer() {
           record('stopJob', [id, jobId])
           return { kind: 'accepted', value: { outcome: 'requested' } }
         },
-        async readSession(id, { signal, ...opts }) { return success('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true }) },
+        async readSession(id, { signal, ...opts }) { return readChild('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true }) },
         async waitSession(id, { signal, ...opts }) { return success('waitSession', [id, opts, signal instanceof AbortSignal], { reason: process.env.FIXTURE_WAIT ?? 'idle', state: { active: true, running: true, queue: [], cursor: 12 }, output: { records: [], truncated: true } }) },
         async resolvePrompt(id, requestId, { signal, ...opts }) {
           record('resolvePrompt', [id, requestId, opts, signal instanceof AbortSignal])
@@ -208,6 +223,10 @@ export function consumer() {
         },
         async openSession(id) {
           record('openSession', [id])
+          if (childCase && id === childId) {
+            advance('child-open')
+            if (childCase === 'cold-refusal') return { kind: 'unavailable', code: 'NATIVE_SESSION_OPEN_FAILED', message: 'Child is not openable' }
+          }
           if (process.env.FIXTURE_OPEN === 'rejected') return { kind: 'rejected', code: 'session/not-found', message: 'Not found' }
           if (process.env.FIXTURE_OPEN === 'pending') {
             process.stdin.resume()
@@ -222,9 +241,12 @@ export function consumer() {
                 record('snapshot')
                 return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' }
               }
-              return success('snapshot', [], {
+              return success('snapshot', childArgs(id), {
                 sessionId: id, pendingSubmissions: [{ requestId: 'queued', placement: 'queued', time: 1, text: 'queued text', attachments: [] }],
-                running: true, subagent: null, removed: false, openState: 'open', openError: null,
+                running: true, subagent: childCase && id === childId ? {
+                  parentSessionId: childCase === 'wrong-binding' ? 'different-parent' : parentId,
+                  childSessionId: id, mode: 'continuable',
+                } : null, removed: parentRemoved && id === parentId, openState: 'open', openError: null,
                 historyWasPartial: true, blank: false, lastAgentError: null, awaitingFirstTurn: false,
                 projections: process.env.FIXTURE_SNAPSHOT === 'loading' ? { state: 'unavailable', reason: 'loading' } : {
                   state: 'current', tokenUsage: { uncachedInputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
@@ -274,7 +296,30 @@ export function consumer() {
                 : { kind: 'accepted', value: undefined }
             },
             observeSubagents(listener) {
-              record('observeSubagents')
+              record('observeSubagents', childArgs(id))
+              if (childCase) {
+                parentId = id
+                childId = childCase === 'archived' ? 'old' : 'child'
+                if (childCase === 'pending') {
+                  process.stdin.resume()
+                  return () => { process.stdin.pause(); record('subagents.unsubscribe', [id]) }
+                }
+                if (childCase === 'stale') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost generation' })
+                else if (childCase === 'unavailable') listener({ kind: 'unavailable', code: 'NATIVE_SUBAGENTS_UNAVAILABLE', message: 'Unavailable' })
+                else listener({ kind: 'ok', value: {
+                  parentSessionId: childCase === 'wrong-root' ? 'different-parent' : id,
+                  parentAvailable: childCase !== 'parent-unavailable',
+                  descendants: childCase === 'missing' ? [] : [{
+                    ...(childCase === 'diagnostic' ? { kind: 'diagnostic', reason: 'unavailable' } : {
+                      kind: 'child', mode: ['external', 'one-shot'].includes(childCase) ? childCase : 'continuable',
+                      activity: 'inactive', hasChildren: false,
+                    }),
+                    id: childId, parentId: childCase === 'wrong-parent' ? 'different-parent' : id, depth: childCase === 'nested' ? 2 : 1,
+                  }],
+                } })
+                advance('discovery')
+                return () => record('subagents.unsubscribe', [id])
+              }
               const snapshot = { parentSessionId: id, parentAvailable: true, descendants: [{ kind: 'child', id: 'child', mode: 'continuable', activity: 'running', hasChildren: false, parentId: id, depth: 1 }] }
               listener({ kind: 'ok', value: snapshot })
               if (process.env.FIXTURE_SUBAGENTS === 'follow') {
@@ -284,12 +329,15 @@ export function consumer() {
               return () => record('subagents.unsubscribe')
             },
             async cancel() {
-              record('cancel')
+              record('cancel', childArgs(id))
+              advance('cancel')
+              if (childCase === 'cancel-unknown') return { kind: 'unknown', code: 'NATIVE_CANCEL_UNKNOWN', message: 'Reply lost' }
               return { kind: 'accepted', value: undefined }
             },
             async prompt({ content, mode, signal, onRequestId }) {
               onRequestId('official-request')
-              record('prompt', [parts(content), mode, signal instanceof AbortSignal])
+              record('prompt', [...childArgs(id), parts(content), mode, signal instanceof AbortSignal])
+              advance('prompt')
               if (process.env.FIXTURE_PROMPT === 'wait-input') {
                 await once(process.stdin, 'data')
                 process.stdin.pause()
@@ -321,7 +369,7 @@ export function consumer() {
               }
               return () => record('unsubscribe')
             },
-            async close() { record('session.close') },
+            async close() { record('session.close', childArgs(id)) },
           } }
         },
         async close() {

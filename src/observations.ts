@@ -2,6 +2,15 @@ import type { NativeClient, NativeReadResult } from '@xmoon76/dsh-pi-tui/native-
 import type { Result } from './output.js'
 
 // One first sample, or a series of whole-set snapshots. No local roster/cache.
+export function observeSnapshots<T>(
+  subscribe: (listener: (result: NativeReadResult<T>) => void) => () => void,
+  signal: AbortSignal,
+): Promise<NativeReadResult<T>>
+export function observeSnapshots<T>(
+  subscribe: (listener: (result: NativeReadResult<T>) => void) => () => void,
+  signal: AbortSignal,
+  emit: ((frame: object) => void) | undefined,
+): Promise<Result>
 export async function observeSnapshots<T>(
   subscribe: (listener: (result: NativeReadResult<T>) => void) => () => void,
   signal: AbortSignal,

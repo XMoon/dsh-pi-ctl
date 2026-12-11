@@ -70,14 +70,14 @@ the current SDK snapshot, and releases its handle; respect unavailable projectio
   use explicit `--steer` only for that intent. Use `--stdin` for multiline text.
 - Save the official requestId (stderr mint witness is not an ACK).
   `accepted` proves admission, not completion. `unknown` (exit 3) can still
-  have committed. Resolve the same id; never blindly resend. A missing
+  have committed. For ordinary Sessions, resolve the same id; never blindly resend. A missing
   request is not evidence of rejection.
   If stdout fails, inspect stderr for the actual JSON receipt, distinct
   from the mint witness. Never resend solely because output failed.
 - Wait reports Session state: idle, input-required (6), timeout (5). It
   cannot establish the completion of a particular prompt. Read actual
   history and correlate authoritative request evidence.
-- Passive list/info/status/read/search/wait/resolve/attention do not activate a
+- Without `--parent`, passive list/info/status/read/search/wait/resolve/attention do not activate a
   Session. Follow opens a retained observation, emits NDJSON baseline/state/
   append/settle-assistant/error/end; treat baseline as a replacement cut and
   state as state, not new journal events. Stop follow with SIGINT, not Agent
@@ -116,7 +116,16 @@ nonqueued, missing or unreadable items. This is not a CAS.
 JOB --from BYTE` stops at the opening output high-water target (whole frames).
 Preserve next/lossy/gapBefore. Stop requests (`job stop ID JOB`) are not
 termination. `subagent list ID` and `subagent follow ID` observe whole
-descendant snapshots through the parent. No arbitrary child control.
+descendant snapshots through the parent. Only the explicit parent-addressed subset is supported:
+`session info/status/read/send/cancel CHILD --parent PARENT`. Use the actual
+direct continuable child ID from `subagent list PARENT`. Each command retains
+the supplied parent and discovers its address in the same Client generation;
+these reads are not passive. Missing/diagnostic or stale addresses are
+unavailable; never guess a parent or retry another address. One-shot, external
+and indirect descendants are unsupported. Send accepts text/images only,
+checks the child's own archive status, and reports admission, not completion.
+Cancel is admission only. Child resolve is unsupported: retain unknown receipts
+and do not resend.
 
 ## Runtime configuration
 

@@ -21,7 +21,7 @@ automation, using official DSH delegation and the selected Profile's Native Clie
 - Workspace-first cwd Session creation, rename, archive/unarchive, cancellation
   and Workspace management; ordinary writes refuse archived Sessions.
 - Text-only queued inbox editing, removal and steering; Job roster, logs, follow and stop;
-  read-only Subagent observation.
+  Subagent observation and explicit direct continuable child info/status/read/send/cancel.
 - Model, Agent preset, permission preset and Plan configuration; read-only Session policy.
 - Host command execution, skill discovery, ordered file/image prompt and
   command attachments, passive Host file/image reads and Subagent model settings CAS.
@@ -49,7 +49,7 @@ Supports Linux and macOS.
 - 按 cwd 创建或复用 Workspace 后创建成员 Session、重命名、归档/反归档、
   取消及 Workspace 管理；普通写入拒绝已归档 Session。
 - 纯文本 queued 条目编辑、移除及 steer；Job 列表、日志、观察和停止请求；
-  Subagent 只读观察。
+  Subagent 观察及显式直接 continuable 子 Agent 的 info/status/read/send/cancel。
 - Model、Agent Preset、Permission Preset、Plan 配置及只读 Session Policy。
 - Host 命令执行、Skill 目录、有序文件/图片消息与命令附件、
   被动 Host 文件/图片读取，以及 Subagent 模型设置 CAS。

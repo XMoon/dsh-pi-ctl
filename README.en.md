@@ -155,12 +155,22 @@ An empty pendingInput only describes that sample; failures are not empty results
 Partial failure exits 4 while retaining the successful samples. These reads are
 not atomic and do not identify pending requests or answer them.
 
-Passive commands do not open or activate Sessions. Snapshot/send/follow retain only
+Without `--parent`, passive commands do not open or activate Sessions. Snapshot/send/follow retain only
 this invocation's own Session reference. Closing or Ctrl-C does not cancel
 the Agent. Snapshot preserves the official current projection or unavailable reason
 without waiting or inventing missing values. The CLI never answers approvals/questions or retries writes.
 There is no `send --wait`: Session idle does not prove a specific prompt
 completed.
+
+`session info/status/read/send/cancel CHILD --parent PARENT` explicitly
+retains the supplied parent, discovers its current direct continuable child
+and addresses that child in the same Client generation. Discover actual IDs
+with `subagent list PARENT`. These reads are not purely passive with
+`--parent`. Missing/diagnostic addresses are unavailable; one-shot, external,
+nested and stale addresses are not supported. Child send accepts text and
+images only, checks the child's own archive membership and preserves the
+SDK admission receipt; cancel is admission only. Child request resolution
+is unsupported; never resend an unknown child prompt.
 
 ## Session and Workspace management
 
@@ -207,7 +217,7 @@ projection, not proof of lossless output or OS resource exit.
 `job stop ID JOB` requests kill, not confirmed termination.
 `subagent list ID` and `subagent follow ID` retain the parent Session for
 whole descendant snapshots; follow emits NDJSON until interruption or
-terminal failure. No arbitrary child control. Closing observations does not
+terminal failure. Child control requires the explicit parent address described above. Closing observations does not
 stop Host work.
 
 ## Runtime configuration
@@ -298,7 +308,7 @@ retaining SDK `kind/code/message/requestId/value`. Official delegation and
 the installer retain upstream output.
 Send reports the official minted requestId on stderr before dispatch, not
 an acceptance ACK. Acceptance proves admission only. Unknown means the
-outcome is not proven: preserve the original id, reconcile via resolve, and
+outcome is not proven: preserve the original id, reconcile ordinary Sessions via resolve, and
 **never automatically resend**. Read preserves cursor/records/hasMore, wait
 preserves reason/state/output/truncated.
 

@@ -138,10 +138,17 @@ dsh-pi-ctl session follow "$SID"
 空 pendingInput 只表示该次采样未发现待输入，失败项不是空结果；部分失败退出 4，仍保留已读结果。
 这些读取不是原子事务，也不提供待处理请求 ID 或回答能力。
 
-被动命令不会打开或激活会话。snapshot/send/follow 只持有本次调用自己的 Session 引用；
+未指定 `--parent` 时，被动命令不会打开或激活会话。snapshot/send/follow 只持有本次调用自己的 Session 引用；
 snapshot 保留官方当前 projection 或 unavailable 原因，不等待或猜测缺失值。
 释放引用和 Ctrl-C 不会取消 Agent。CLI 不自动回答审批或问题，不自动重发写入，
 也没有 `send --wait`：Session idle 不等于某个请求执行完成。
+
+`session info/status/read/send/cancel CHILD --parent PARENT` 显式持有指定父 Session，
+发现其当前直接 continuable 子 Agent 并在同一 Client generation 中寻址。
+先用 `subagent list PARENT` 获取真实 ID。带 `--parent` 的读取不再是纯被动读取。
+缺失或诊断地址返回不可用；不支持 one-shot、external、间接后代及失效地址。
+子 Agent send 仅支持文本和图片，检查子 Agent 自己的归档状态，保留真实 SDK 投递回执；
+cancel 只证明取消请求已接受。不支持子 Agent 的请求对账，unknown 不得自动重发。
 
 ## Session 与 Workspace 管理
 
@@ -178,7 +185,7 @@ UTF-8 offset、next、lossy/gapBefore；不会自动续订。status 是官方终
 不证明无丢失或 OS 资源已退出。`job stop ID JOB` 只请求 kill，不保证已停止。
 `subagent list ID` 及 `subagent follow ID` 持有父 Session 观察，返回
 完整 descendants snapshot；后者持续 NDJSON，直到中断或终态错误。
-不提供任意子 Agent 控制。停止观察不影响 Host 工作。
+子 Agent 控制限于上述显式父地址入口。停止观察不影响 Host 工作。
 
 ## Runtime 配置
 
@@ -255,7 +262,7 @@ dsh-pi-ctl skills show --files
 `--json` 显式选择 JSON，保留 SDK 的 `kind/code/message/requestId/value`；
 官方委派及实际安装器仍使用上游原始输出。send 在 stderr 提前报告官方 mint 的 requestId，
 这不是接受 ACK。接受结果仅证明官方 admission，unknown 表示尚不能证明结果；
-保留原 ID，通过 resolve 对账，**不要自动重发**。read 保留实际 cursor/records/
+保留原 ID，普通 Session 通过 resolve 对账，**不要自动重发**。read 保留实际 cursor/records/
 hasMore，wait 保留实际 reason/state/output/truncated。
 
 默认 search 在官方会话列表和 Workspace 成员关系中，按 ID、标题、cwd、

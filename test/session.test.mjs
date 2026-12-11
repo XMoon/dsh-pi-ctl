@@ -1,5 +1,7 @@
 import { beforeEach, afterEach, expect, test } from 'vitest'
 import { once } from 'node:events'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { consumer } from './support/consumer.mjs'
 
@@ -11,15 +13,16 @@ const body = result => JSON.parse(result.stdout)
 const methods = () => scene.calls().map(row => row.method)
 
 // Synchronize with the actual SDK call boundary in the child, not elapsed time.
-async function interruptSend(env, ready, interrupt) {
-  const child = scene.start(['--config', scene.config, '--json', 'session', 'send', 'one', 'message'], env)
+async function interruptSend(env, ready, interrupt, args = ['send', 'one', 'message']) {
+  const start = methods().length
+  const child = scene.start(['--config', scene.config, '--json', 'session', ...args], env)
   const exited = once(child, 'close')
   let stdout = '', stderr = ''
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
   try {
     const deadline = Date.now() + 3000
-    while (!methods().includes(ready)) {
+    while (!methods().slice(start).includes(ready)) {
       if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) {
         throw new Error('Child did not reach ' + ready + ': ' + stdout + stderr)
       }
@@ -343,4 +346,147 @@ test('follow handles a synchronous terminal notification before subscribe return
   expect(result.status).toBe(4)
   expect(body(result)).toMatchObject({ type: 'error', result: { kind: 'stale' } })
   expect(methods()).toEqual(['attach', 'openSession', 'subscribe', 'unsubscribe', 'session.close', 'close'])
+})
+
+
+test('explicit parent discovers the exact continuable child before each read, preserving root arguments and release order', () => {
+  for (const [args, expected] of [
+    [['info', 'child', '--parent', 'one'], { method: 'readSessionInfo', args: ['child', true] }],
+    [['status', 'child', '--parent', 'one'], { method: 'readSessionState', args: ['child', true] }],
+    [['read', 'child', '--parent', 'one', '--before-seq', '12', '--max-messages', '5', '--min-messages', '2', '--min-turns', '1'], { method: 'readSession', args: ['child', { beforeSeq: 12, maxMessages: 5, turnWindow: { minMessages: 2, minTurns: 1 } }, true] }],
+  ]) {
+    const start = scene.calls().length
+    const result = run(args, { FIXTURE_CHILD: 'ready' })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(body(result).kind).toBe('ok')
+    expect(scene.calls().slice(start + 1)).toEqual([
+      { method: 'openSession', args: ['one'] },
+      { method: 'observeSubagents', args: ['one'] },
+      { method: 'subagents.unsubscribe', args: ['one'] },
+      { method: 'snapshot', args: ['one'] },
+      expected,
+      { method: 'snapshot', args: ['one'] },
+      { method: 'session.close', args: ['one'] },
+      { method: 'close', args: [] },
+    ])
+  }
+})
+
+test('child discovery refuses missing, diagnostic, non-direct or unsupported addresses without falling back', () => {
+  for (const [mode, code, exit] of [
+    ['missing', 'CTL_CHILD_ADDRESS_UNAVAILABLE', 4],
+    ['diagnostic', 'CTL_CHILD_ADDRESS_UNAVAILABLE', 4],
+    ['parent-unavailable', 'CTL_CHILD_ADDRESS_UNAVAILABLE', 4],
+    ['wrong-root', 'CTL_CHILD_PARENT_MISMATCH', 1],
+    ['wrong-parent', 'CTL_CHILD_PARENT_MISMATCH', 1],
+    ['nested', 'CTL_CHILD_PARENT_MISMATCH', 1],
+    ['external', 'CTL_CHILD_MODE_UNSUPPORTED', 4],
+    ['one-shot', 'CTL_CHILD_MODE_UNSUPPORTED', 4],
+    ['stale', 'NATIVE_GENERATION_STALE', 4],
+    ['unavailable', 'CTL_CHILD_ADDRESS_UNAVAILABLE', 4],
+  ]) {
+    const start = methods().length
+    const result = run(['send', 'child', 'text', '--parent', 'one'], { FIXTURE_CHILD: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result).code).toBe(code)
+    expect(methods().slice(start)).toEqual(['attach', 'openSession', 'observeSubagents', 'subagents.unsubscribe', 'session.close', 'close'])
+  }
+  const start = methods().length
+  expect(run(['info', 'other-child', '--parent', 'one'], { FIXTURE_CHILD: 'ready' }).status).toBe(4)
+  expect(methods().slice(start)).not.toContain('readSessionInfo')
+  for (const args of [
+    ['info', 'one', '--parent', 'one'], ['status', 'child', '--parent', ' '],
+    ['snapshot', 'child', '--parent', 'one'], ['resolve', 'child', 'request', '--parent', 'one'],
+  ]) {
+    const count = methods().length
+    expect(run(args).status).toBe(2)
+    expect(methods().length).toBe(count)
+  }
+})
+
+test('child send checks the child archive set, preserves ordered image input and closes child before parent; cancel bypasses archive admission', () => {
+  const image = join(scene.root, 'image.png')
+  writeFileSync(image, Buffer.from([1, 2, 3]))
+  const descriptor = JSON.stringify({ type: 'image', path: image, mediaType: 'image/png' })
+  const env = { FIXTURE_CHILD: 'ready' }
+  const result = run(['send', 'child', 'text', '--parent', 'old', '--steer', '--attachment', descriptor], env)
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(body(result)).toMatchObject({ kind: 'accepted', requestId: 'official-request' })
+  expect(scene.calls().slice(1)).toEqual([
+    { method: 'openSession', args: ['old'] },
+    { method: 'observeSubagents', args: ['old'] },
+    { method: 'subagents.unsubscribe', args: ['old'] },
+    { method: 'snapshot', args: ['old'] },
+    { method: 'listWorkspaces', args: [] },
+    { method: 'snapshot', args: ['old'] },
+    { method: 'openSession', args: ['child'] },
+    { method: 'snapshot', args: ['old'] },
+    { method: 'snapshot', args: ['child'] },
+    { method: 'prompt', args: ['child', [{ type: 'text', text: 'text' }, { type: 'image', mediaType: 'image/png', bytes: [1, 2, 3] }], 'steer', true] },
+    { method: 'session.close', args: ['child'] },
+    { method: 'session.close', args: ['old'] },
+    { method: 'close', args: [] },
+  ])
+  const archived = run(['send', 'old', 'text', '--parent', 'one'], { FIXTURE_CHILD: 'archived' })
+  expect(body(archived).code).toBe('CTL_SESSION_ARCHIVED')
+  expect(archived.status).toBe(1)
+  const start = methods().length
+  const cancel = run(['cancel', 'old', '--parent', 'one'], { FIXTURE_CHILD: 'archived' })
+  expect(cancel.status).toBe(0)
+  expect(body(cancel).kind).toBe('accepted')
+  expect(methods().slice(start)).not.toContain('listWorkspaces')
+  expect(scene.calls().slice(-4)).toEqual([
+    { method: 'cancel', args: ['old'] }, { method: 'session.close', args: ['old'] },
+    { method: 'session.close', args: ['one'] }, { method: 'close', args: [] },
+  ])
+  const count = methods().length
+  const file = run(['send', 'child', '--parent', 'one', '--attachment', JSON.stringify({ type: 'file', path: image })], env)
+  expect(file.status).toBe(2)
+  expect(methods().length).toBe(count)
+})
+
+test('child admission refuses changed parent or generation before dispatch, and a replacement cannot publish a successful read', () => {
+  for (const [mode, loss, code] of [
+    ['ready', 'discovery', 'NATIVE_GENERATION_STALE'],
+    ['ready', 'archive', 'NATIVE_GENERATION_STALE'],
+    ['ready', 'child-open', 'NATIVE_GENERATION_STALE'],
+    ['wrong-binding', '', 'CTL_CHILD_PARENT_MISMATCH'],
+    ['cold-refusal', '', 'NATIVE_SESSION_OPEN_FAILED'],
+  ]) {
+    const start = methods().length
+    const result = run(['send', 'child', 'text', '--parent', 'one'], { FIXTURE_CHILD: mode, FIXTURE_CHILD_LOSS: loss })
+    expect(body(result).code).toBe(code)
+    expect(result.status).toBe(mode === 'wrong-binding' ? 1 : 4)
+    expect(methods().slice(start)).not.toContain('prompt')
+    expect(scene.calls().slice(-2)).toEqual([{ method: 'session.close', args: ['one'] }, { method: 'close', args: [] }])
+  }
+  const removed = run(['send', 'child', 'text', '--parent', 'one'], { FIXTURE_CHILD: 'ready', FIXTURE_CHILD_REMOVED: 'archive' })
+  expect(body(removed).code).toBe('CTL_CHILD_ADDRESS_UNAVAILABLE')
+  for (const verb of ['info', 'status', 'read']) {
+    const result = run([verb, 'child', '--parent', 'one'], { FIXTURE_CHILD: 'ready', FIXTURE_CHILD_LOSS: 'read' })
+    expect(result.status).toBe(4)
+    expect(body(result)).toMatchObject({ kind: 'stale', code: 'NATIVE_GENERATION_STALE' })
+    expect(body(result).value).toBeUndefined()
+  }
+})
+
+test('child mutation receipts survive generation loss without replay, and interruption releases pending discovery', async () => {
+  for (const [verb, mode, expected, exit] of [
+    ['send', 'ready', 'accepted', 0], ['send', 'ready', 'unknown', 3],
+    ['cancel', 'ready', 'accepted', 0], ['cancel', 'cancel-unknown', 'unknown', 3],
+  ]) {
+    const start = methods().length
+    const method = verb === 'send' ? 'prompt' : 'cancel'
+    const result = run([verb, 'child', '--parent', 'one', ...(verb === 'send' ? ['text'] : [])], {
+      FIXTURE_CHILD: mode, FIXTURE_CHILD_LOSS: method, FIXTURE_PROMPT: expected === 'unknown' ? 'unknown' : '',
+    })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result).kind).toBe(expected)
+    if (verb === 'send') expect(body(result).requestId).toBe('official-request')
+    expect(methods().slice(start).filter(x => x === method)).toHaveLength(1)
+  }
+  const start = methods().length
+  const interrupted = await interruptSend({ FIXTURE_CHILD: 'pending' }, 'observeSubagents', child => child.kill('SIGINT'), ['send', 'child', 'text', '--parent', 'one'])
+  expect(interrupted.code).toBe(130)
+  expect(methods().slice(start)).toEqual(['attach', 'openSession', 'observeSubagents', 'subagents.unsubscribe', 'session.close', 'close'])
 })
