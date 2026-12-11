@@ -1,6 +1,6 @@
 ---
 name: dsh-pi-ctl
-description: Inspect, message, observe and reconcile existing DeepSeek Harness PiTUI daemon Sessions through the local dsh-pi-ctl CLI.
+description: Discover, inspect, message, observe and reconcile existing DeepSeek Harness PiTUI daemon Sessions and continuable children through dsh-pi-ctl, including live questions, approvals and scoped contributions.
 ---
 
 # Manage an existing Session
@@ -54,15 +54,40 @@ without the content index. Use `--content` for indexed message content;
 `value.content`, with a nonzero exit if either fails. Keep successful
 metadata results even if content search is unavailable.
 
-Filter `session list` by exact `--workspace ID`, `--running`/`--idle`, or
-`--archived`/`--unarchived`; idle means roster running=false only. Use
-`session attention ID [ID...]`, `session attention --workspace ID`, or explicitly
-`session attention --all` to sample pending input without opening Sessions.
-Inspect each `value.items[].result` (pendingInput/running/active/cursor on success).
-Empty pendingInput is a sampled fact, not a completed request; partial failures
-exit 4 and retain the actual successful and failed samples. Categories are not
-request IDs or reply authority. Snapshot explicitly retains one Session, returns
-the current SDK snapshot, and releases its handle; respect unavailable projections.
+### Choose the right observation
+
+Use the official Workspace ID from `workspace list` and Session IDs from
+`session list`. List returns a roster array in `value`; filters intersect
+without opening Sessions. The `--running`/`--idle` and
+`--archived`/`--unarchived` pairs are each mutually exclusive. Idle means roster running=false, not completion.
+An unknown Workspace or unavailable registry is an error, not an empty roster.
+
+```sh
+dsh-pi-ctl --json session list --workspace "$WID" --running --unarchived
+dsh-pi-ctl --json session attention "$SID" "$OTHER_SID"
+dsh-pi-ctl --json session attention --workspace "$WID"
+dsh-pi-ctl --json session attention --all
+dsh-pi-ctl --json session snapshot "$SID"
+```
+
+- **Attention:** choose exactly one scope (one or more IDs, a Workspace, or
+  explicitly all). Samples all selected Sessions, including inactive ones,
+  without opening them. Inspect each `value.items[]` entry's `sessionId` and
+  `result`. On success, `result.value` contains `pendingInput` (question,
+  approval, other), `running`, `active` and `cursor`. An empty pendingInput
+  means no input was observed at that sample, not that a request completed.
+  Partial failure normally exits 4 with `CTL_ATTENTION_INCOMPLETE`; keep successful
+  samples and report failed targets separately. Do not treat the batch as an
+  atomic snapshot, filter out idle Sessions, or turn categories into reply IDs.
+- **Snapshot:** explicitly opens/retains one Session, samples once and releases
+  it. Use `value.openState`, `openError`, `pendingSubmissions`,
+  `historyWasPartial` and `lastAgentError`; when `value.projections.state` is
+  current, read available `tokenUsage`, `contextPressure`, `userQuestions`,
+  `inbox` and `plan`. Unavailable projections include a reason; missing
+  optional fields are not zero/default values. Even an empty userQuestions
+  projection does not enumerate all pending input (e.g. keyless Questions).
+  Use attention for passive triage, follow for continuous observation, and
+  interact only for actual live deliveries. Snapshot does not grant reply authority.
 
 ## Submission and observation
 
@@ -89,23 +114,116 @@ the current SDK snapshot, and releases its handle; respect unavailable projectio
 
 ### Live Question and Approval interaction
 
-For a scoped contribution use `--system-prompt-file PATH` (literal UTF-8) and/or `--mcp-servers-file PATH` (nonempty SDK stdio/HTTP declaration array). Hold the same interaction process for the scope lifetime; callbacks and initial prompt are optional when a contribution is requested. Do not retry/fall back after acquisition failure or reacquire automatically after scope loss. Keep credentials in local files, not command text.
+Start a retained process for one explicitly chosen Session:
 
-Start `session interact ID [text] --questions and/or --approvals` through a
-bidirectional NDJSON pipe (omit text/attachments to hold without submitting).
-Do not use `--stdin`; initial text, attachments and queue/steer follow send.
-Only enabled callback types are claimed. Read `delivery` frames even before
-`ready`. Use the exact live `deliveryId`; Question input is
-`{"type":"question-answer","deliveryId":"...","answers":[{"id":"...","selected":["..."]}]}`
-with optional custom feedback. Respect the official options/intent and ask the
-user for authorization on plan/permission decisions. Approval input is
-`{"type":"approval-response","deliveryId":"...","outcome":"allowed-once"}`
-or rejected; never grant permanent approval or fabricate an answer.
-`answer-supplied` is NOT a Host ACK. Ignore revoked/consumed IDs and do not
-replay them; inspect actual follow events for settlement. The initial
-`prompt-result` preserves admission/unknown; resolve unknown without retry.
-Send `{"type":"close"}` or close stdin to detach, not to cancel Host work.
-Do not assume existing pending input will be delivered to a new process.
+```sh
+dsh-pi-ctl session interact "$SID" --questions --approvals
+# Alternative: submit one authorized initial prompt and keep the process open.
+dsh-pi-ctl session interact "$SID" --questions 'Continue the requested task'
+```
+
+Enable only the callback types you intend to handle, or request a scoped
+contribution (below). Omit text/attachments to hold without submitting.
+Initial text, repeatable `--attachment` and mutually exclusive
+`--queue`/`--steer` follow send; modes require an initial prompt.
+There is no `--stdin` prompt option or subsequent prompt input frame.
+
+1. Use a subprocess/agent tool with persistent writable stdin and readable
+   stdout/stderr. Keep it alive, drain both outputs, and parse stdout one
+   JSON object per line. Do not use an input-only pipe, heredoc or a one-shot
+   execution that immediately closes stdin. If no bidirectional process
+   control is available, report the limitation; do not simulate answers with send.
+2. Handle `delivery` frames immediately, even before `ready`. Ready identifies
+   the acquired Session/Host/generation, not prompt acceptance or projection
+   readiness. Match the exact `sessionId` and local `deliveryId` in this process.
+   The official `callId` may be absent; a timed delivery does not itself prove
+   whether the Question is continued.
+3. Obtain the required user decision, then write one valid JSON object plus a
+   newline to that same process's stdin. For example, a Question delivery and
+   the corresponding authorized response (illustrative IDs; never copy them):
+
+   ```json
+   {"type":"delivery","kind":"question","sessionId":"session-example","deliveryId":"delivery-example","questions":[{"id":"q1","question":"Proceed?","options":[{"label":"Proceed"},{"label":"Cancel"}],"multiSelect":false}]}
+   ```
+
+   Write only the response to stdin, using the actual live IDs and option labels:
+
+   ```json
+   {"type":"question-answer","deliveryId":"delivery-example","answers":[{"id":"q1","selected":["Proceed"]}]}
+   ```
+
+   Each answer uses the original question ID once and exact offered labels
+   (not indexes); honor multiSelect and optional string `custom` feedback.
+   For approval-intent Questions explicitly select the offered approve/reject
+   label, never `always` or custom bypass. For plan-review use an explicitly
+   authorized offered choice or nonblank revision feedback, not approval plus
+   feedback. An independent Approval uses the actual Approval delivery ID:
+
+   ```json
+   {"type":"approval-response","deliveryId":"approval-example","outcome":"rejected"}
+   ```
+
+   Only `allowed-once` or `rejected` are accepted; neither grant permanent
+   permission nor fabricate a decision. Use the exact toolName/reason and
+   question/intent when asking the user.
+4. `answer-supplied` is local delivery, NOT a Host ACK. Observe actual follow
+   events/history for settlement. `revoked` invalidates that ID;
+   `answer-refused` with CTL_INVALID_ANSWER permits correcting a still-live
+   offer, CTL_DELIVERY_UNAVAILABLE means do not reuse the ID. `input-error`
+   means malformed/unsupported input, not a Host rejection. A fresh delivery
+   requires its own ID even if callId is unchanged. Never replay across processes.
+5. Keep the initial `request-id` (mint only) and full `prompt-result.result`
+   separately from the final `end`/`error`. Accepted keeps the process open;
+   any non-accepted prompt result terminates it. If stdout fails and an
+   initial prompt result is obtained, read that full original JSON from stderr
+   (including explicit failures and requestId when supplied). Unknown is exit 3
+   even on interruption/output failure. Without a signal, rejected/not-dispatched
+   exits 1, stale/unavailable exits 4, and accepted plus stream failure exits 4
+   without changing the acceptance fact.
+   Resolve an unknown ordinary prompt by its original ID, never resubmit it.
+6. When no longer needed, write `{"type":"close"}` plus newline or close stdin,
+   then collect the terminal result and exit status. Close/EOF normally exit 0;
+   SIGINT/SIGTERM detach locally, not cancel Host work. The process does not
+   exit merely because the Session is idle. Never infer that all pending
+   Questions/Approvals will be delivered; another Client may own them.
+
+### Scoped SystemPrompt and MCP contributions
+
+Use `--system-prompt-file PATH` (nonempty literal UTF-8, including whitespace
+and BOM) and/or `--mcp-servers-file PATH` (nonempty JSON array). Both files
+are local; the MCP command/URL and execution context belong to the Host.
+For example, the following is the exact shape of a local MCP JSON file with
+one stdio and one HTTP server. Replace the illustrative command/URL with
+authorized real values; include only servers needed for this task.
+
+```json
+[
+  {"name":"local-tools","command":"/absolute/host/path/to/mcp-server","args":[],"env":[]},
+  {"name":"remote-tools","type":"http","url":"https://mcp.example.invalid/mcp","headers":[]}
+]
+```
+
+For stdio omit `type`; `args` is an array of strings. Both `env` and
+`headers` are arrays of objects with string `name` and `value` fields
+(not maps); use [] when none are needed. Keep credentials in protected local
+files, not command arguments or diagnostic logs. Do not dump those files.
+
+```sh
+# Scope-only: keep stdin open and hold without sending a prompt.
+dsh-pi-ctl session interact "$SID" --system-prompt-file ./instructions.txt
+# Combined scope, optional callback and one authorized initial prompt.
+dsh-pi-ctl session interact "$SID" --questions \
+  --system-prompt-file ./instructions.txt --mcp-servers-file ./servers.json \
+  'Use the requested tools for this task'
+```
+
+Use the same bidirectional process lifecycle. Contributions are acquired on
+the exact Session handle before ready/initial submission and last only while
+the handle remains current. Do not close just because the initial prompt was
+accepted. No persistent Profile/MCP changes are made. On acquisition failure
+do not fall back to an unscoped submission; preserve an unknown result
+(exit 3). On `NATIVE_CONTRIBUTION_LOST` (stale, exit 4) do not automatically
+reacquire. Detach releases local ownership, not proof of remote quiescence.
 
 ## Session and Workspace management
 
@@ -135,17 +253,44 @@ nonqueued, missing or unreadable items. This is not a CAS.
 `job follow ID JOB --from BYTE` streams authoritative frames; `job logs ID
 JOB --from BYTE` stops at the opening output high-water target (whole frames).
 Preserve next/lossy/gapBefore. Stop requests (`job stop ID JOB`) are not
-termination. `subagent list ID` and `subagent follow ID` observe whole
-descendant snapshots through the parent. Only the explicit parent-addressed subset is supported:
-`session info/status/read/send/cancel CHILD --parent PARENT`. Use the actual
-direct continuable child ID from `subagent list PARENT`. Each command retains
-the supplied parent and discovers its address in the same Client generation;
-these reads are not passive. Missing/diagnostic or stale addresses are
-unavailable; never guess a parent or retry another address. One-shot, external
-and indirect descendants are unsupported. Send accepts text/images only,
-checks the child's own archive status, and reports admission, not completion.
-Cancel is admission only. Child resolve is unsupported: retain unknown receipts
-and do not resend.
+termination.
+
+### Inspect and address a child Agent
+
+`subagent list PARENT` reads one descendant snapshot; `subagent follow PARENT`
+streams whole descendant snapshots. Both retain the parent, not passive reads.
+For child operations, require a successful list with `value.parentSessionId`
+equal to the supplied parent and `value.parentAvailable` true. Select a
+`value.descendants[]` row with `kind:"child"`, `mode:"continuable"`, matching
+`parentId` and `depth:1`; use its exact `id`, not a label, path or guessed ID.
+
+```sh
+dsh-pi-ctl --json subagent list "$PARENT"
+# After choosing the actual direct child, independent examples:
+dsh-pi-ctl --json session info "$CHILD" --parent "$PARENT"
+dsh-pi-ctl --json session status "$CHILD" --parent "$PARENT"
+dsh-pi-ctl --json session read "$CHILD" --parent "$PARENT" --max-messages 50
+# Only when the user authorizes the corresponding write:
+dsh-pi-ctl --json session send "$CHILD" --parent "$PARENT" 'Continue'
+dsh-pi-ctl --json session cancel "$CHILD" --parent "$PARENT"
+```
+
+Each command retains the supplied parent and rediscovers the direct child in
+the same Client generation. Only info/status/read/send/cancel accept
+`--parent`; do not use snapshot/wait/resolve/follow/interact or other
+commands as child-addressed operations. Missing/diagnostic, stale or
+unavailable addresses are not proof of nonexistence. One-shot, external and
+indirect children relative to the supplied parent are unsupported.
+Do not guess another parent, fall back to an ordinary Session route, or
+automatically wake/retry a refused cold child. Inactive continuable children
+are not necessarily unsupported: let the official operation decide.
+
+Child send supports text (including `--stdin`) and image attachments, not
+file attachments; queue/steer semantics are unchanged. It checks the child's
+own archive status, not the parent's. Cancel is admission only; it does not
+prove the child stopped or its queue was cleared. Recheck actual child
+status/history. There is no child request resolution command: retain the
+original unknown receipt, inspect the actual child and never blindly resend.
 
 ## Runtime configuration
 
