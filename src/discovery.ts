@@ -25,15 +25,20 @@ export function manifest(path: string): PackageManifest {
 
 function executable(name: string): string | undefined {
   if (process.env.PATH === undefined) return undefined
+  const names = process.platform === 'win32'
+    ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map(ext => name + ext.toLowerCase())
+    : [name]
   for (const dir of process.env.PATH.split(delimiter)) {
-    const candidate = resolve(dir, name)
-    try {
-      if (statSync(candidate).isFile()) {
-        accessSync(candidate, constants.X_OK)
-        return candidate
+    for (const filename of names) {
+      const candidate = resolve(dir, filename)
+      try {
+        if (statSync(candidate).isFile()) {
+          accessSync(candidate, constants.X_OK)
+          return candidate
+        }
+      } catch {
+        // PATH entries need not exist or be executable.
       }
-    } catch {
-      // PATH entries need not exist or be executable.
     }
   }
 }
@@ -55,10 +60,66 @@ function packageAnchor(entry: string): string {
   throw new Error('Unrecognized DSH launcher; configure dsh_anchor with the installed DSH package.json')
 }
 
-export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: string; launcher: string; entry: string } {
+// Windows .cmd files cannot be spawned without a shell. Recognize the complete
+// generated wrapper, not just a package resolved near an arbitrary script.
+function windowsWrapper(wrapper: string) {
+  const script = readFileSync(wrapper, 'utf8').replace(/\r\n/g, '\n').trimEnd()
+  const target = /"%dp0%\\([^"%!\r\n]+)" %\*$/m.exec(script)?.[1]
+  if (!target || isAbsolute(target)) throw new Error('Unrecognized Windows DSH launcher; configure dsh_anchor')
+  const call = '"%dp0%\\' + target + '" %*'
+  const npm = [
+    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  ' + call,
+  ].join('\n')
+  const aube = [
+    '@GOTO start', ':find_dp0', '@SET "dp0=%~dp0"', '@EXIT /b', ':start', '@SETLOCAL', '@CALL :find_dp0',
+    '@SET NODE_PATH=%dp0%..;%dp0%..\\.mise\\node_modules', '@IF EXIST "%dp0%\\node.exe" (',
+    '  "%dp0%\\node.exe" ' + call, ') ELSE (', '  @SET PATHEXT=%PATHEXT:;.JS;=;%', '  node ' + call, ')',
+  ].join('\n')
+  if (script !== npm && script !== aube) throw new Error('Unrecognized Windows DSH launcher; configure dsh_anchor')
+  const anchor = realpathSync(createRequire(wrapper).resolve(DSH + '/package.json'))
+  const pkg = manifest(anchor)
+  if (pkg.name !== DSH || typeof pkg.bin?.dsh !== 'string') throw new Error('Invalid DSH package manifest')
+  const bin = realpathSync(join(dirname(anchor), pkg.bin.dsh))
+  if (realpathSync(resolve(dirname(wrapper), target)) !== bin) throw new Error('Windows DSH launcher target does not match its package; configure dsh_anchor')
+  return { anchor, bin, aube: script === aube }
+}
+
+interface Runtime {
+  dshAnchor: string
+  dshVersion: string
+  launcher: string
+  entry: string
+  windows?: { wrapper: string; mise?: string; aube: boolean }
+}
+
+function windowsLauncher(launcher: string) {
+  const entry = realpathSync(launcher)
+  let wrapper = entry
+  let mise: string | undefined
+  if (basename(entry).toLowerCase() === 'dsh.exe') {
+    mise = executable('mise')
+    if (!mise || !mise.toLowerCase().endsWith('.exe')
+      || !readFileSync(entry).equals(readFileSync(join(dirname(realpathSync(mise)), 'mise-shim.exe')))) {
+      throw new Error('Unrecognized Windows DSH executable; configure dsh_anchor')
+    }
+    const query = (args: string[]) => execFileSync(mise!, args, { encoding: 'utf8', timeout: 15_000 }).trim()
+    if (query(['which', 'dsh', '--plugin']) !== 'npm:' + DSH) throw new Error('Unrecognized mise DSH provider; configure dsh_anchor')
+    const selected = query(['which', 'dsh'])
+    wrapper = realpathSync(basename(selected).toLowerCase() === 'dsh' ? selected + '.cmd' : selected)
+  }
+  if (basename(wrapper).toLowerCase() !== 'dsh.cmd') throw new Error('Unrecognized Windows DSH launcher; configure dsh_anchor')
+  const { anchor, bin, aube } = windowsWrapper(wrapper)
+  return { anchor, entry: bin, windows: { wrapper, mise, aube } }
+}
+
+export function locateRuntime(config: Config): Runtime {
   let entry: string
   let anchor: string
   let launcher: string
+  let windows: Runtime['windows']
   if (config.dshAnchor !== undefined) {
     anchor = realpathSync(config.dshAnchor)
     const pkg = manifest(anchor)
@@ -69,15 +130,35 @@ export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: 
     const found = executable('dsh')
     if (found === undefined) throw new Error('No executable dsh found on PATH; configure dsh_anchor')
     launcher = found
-    entry = realpathSync(launcher)
-    if (entry !== launcher && basename(entry) === 'mise') {
-      entry = realpathSync(execFileSync(entry, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
+    if (process.platform === 'win32') {
+      ({ anchor, entry, windows } = windowsLauncher(launcher))
+    } else {
+      entry = realpathSync(launcher)
+      if (entry !== launcher && basename(entry) === 'mise') {
+        entry = realpathSync(execFileSync(entry, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
+      }
+      anchor = packageAnchor(entry)
     }
-    anchor = packageAnchor(entry)
   }
   const dsh = manifest(anchor)
   if (basename(anchor) !== 'package.json' || dsh.name !== DSH || typeof dsh.version !== 'string') throw new Error('Invalid DSH package manifest')
-  return { dshAnchor: anchor, dshVersion: dsh.version, launcher, entry }
+  return { dshAnchor: anchor, dshVersion: dsh.version, launcher, entry, ...(windows === undefined ? {} : { windows }) }
+}
+
+// Known Windows wrappers prefer a sibling node.exe; otherwise use the
+// selected launcher's Node resolution. No arbitrary batch execution.
+export function windowsNode(runtime: NonNullable<Runtime['windows']>): { file: string; sibling: boolean } {
+  const sibling = join(dirname(runtime.wrapper), 'node.exe')
+  try {
+    if (statSync(sibling).isFile()) return { file: sibling, sibling: true }
+  } catch (error) {
+    if (codeOf(error) !== 'ENOENT') throw error
+  }
+  const file = runtime.mise
+    ? execFileSync(runtime.mise, ['exec', '--', 'node', '-p', 'process.execPath'], { encoding: 'utf8', timeout: 15_000 }).trim()
+    : executable('node')
+  if (!file || !file.toLowerCase().endsWith('.exe')) throw new Error('No Windows Node executable available to the selected DSH launcher')
+  return { file, sibling: false }
 }
 
 // The supported package-manager wrappers prefer an executable sibling node;
@@ -85,6 +166,7 @@ export function locateRuntime(config: Config): { dshAnchor: string; dshVersion: 
 // is invoked with the current Node executable.
 export function launcherNodeVersion(config: Config, runtime: ReturnType<typeof locateRuntime>): string {
   if (config.dshAnchor !== undefined) return process.versions.node
+  if (runtime.windows) return execFileSync(windowsNode(runtime.windows).file, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
   const sibling = join(dirname(runtime.entry), 'node')
   let node = executable('node')
   if (basename(runtime.entry) === 'dsh' && basename(dirname(runtime.entry)) === '.bin') {

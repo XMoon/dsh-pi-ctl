@@ -181,7 +181,12 @@ interface NativeDarwinKernelIdentity {
 type NativeHostKernelIdentity = {
   readonly platform: 'linux';
   readonly hostStarttime: string;
-} | NativeDarwinKernelIdentity;
+} | NativeDarwinKernelIdentity | {
+  readonly platform: 'win32';
+  readonly pid: number;
+  readonly ownerSid: string;
+  readonly creationFiletime: string;
+};
 interface NativeHostIdentity {
   readonly scopeId: string;
   readonly instanceId: string;

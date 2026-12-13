@@ -163,7 +163,7 @@ test('interrupted attention keeps completed samples and does not dispatch later 
       if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('Attention read not reached: ' + stdout + stderr)
       await delay(10)
     }
-    child.kill('SIGINT')
+    scene.interrupt(child)
     const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('Attention did not settle: ' + stderr) })])
     expect(code, stdout + stderr).toBe(130)
     expect(signal).toBeNull()
@@ -193,7 +193,7 @@ test('a closed stdout pipe preserves the accepted receipt and never repeats the 
 }, 8000)
 
 test('SIGINT during a pending open closes the Client and settles without submitting a prompt', async () => {
-  const result = await interruptSend({ FIXTURE_OPEN: 'pending' }, 'openSession', child => child.kill('SIGINT'))
+  const result = await interruptSend({ FIXTURE_OPEN: 'pending' }, 'openSession', child => scene.interrupt(child))
   expect(result.code, result.stdout + result.stderr).toBe(130)
   expect(result.signal).toBeNull()
   expect(body(result)).toMatchObject({ kind: 'closed' })
@@ -201,7 +201,7 @@ test('SIGINT during a pending open closes the Client and settles without submitt
 }, 8000)
 
 test('SIGINT after mint preserves the SDK unknown receipt and takes precedence over signal exit', async () => {
-  const result = await interruptSend({ FIXTURE_PROMPT: 'wait-abort' }, 'prompt', child => child.kill('SIGINT'))
+  const result = await interruptSend({ FIXTURE_PROMPT: 'wait-abort' }, 'prompt', child => scene.interrupt(child))
   expect(result.code, result.stdout + result.stderr).toBe(3)
   expect(result.signal).toBeNull()
   expect(body(result)).toMatchObject({ kind: 'unknown', requestId: 'official-request' })
@@ -486,7 +486,7 @@ test('child mutation receipts survive generation loss without replay, and interr
     expect(methods().slice(start).filter(x => x === method)).toHaveLength(1)
   }
   const start = methods().length
-  const interrupted = await interruptSend({ FIXTURE_CHILD: 'pending' }, 'observeSubagents', child => child.kill('SIGINT'), ['send', 'child', 'text', '--parent', 'one'])
+  const interrupted = await interruptSend({ FIXTURE_CHILD: 'pending' }, 'observeSubagents', child => scene.interrupt(child), ['send', 'child', 'text', '--parent', 'one'])
   expect(interrupted.code).toBe(130)
   expect(methods().slice(start)).toEqual(['attach', 'openSession', 'observeSubagents', 'subagents.unsubscribe', 'session.close', 'close'])
 })

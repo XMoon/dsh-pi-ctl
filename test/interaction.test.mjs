@@ -125,7 +125,7 @@ test('timed and Approval DTOs retain official identity; revoke refuses a late an
   await withInteraction(['--questions'], { FIXTURE_INTERACT: 'timed' }, async c => {
     const q = await c.frame('delivery')
     expect(q).toMatchObject({ timed: true, callId: 'official-question', sessionId: 'one' })
-    c.child.kill('SIGINT')
+    scene.interrupt(c.child)
     expect((await c.finish()).code).toBe(130)
   })
   await withInteraction(['--approvals'], { FIXTURE_INTERACT: 'live' }, async c => {
@@ -133,7 +133,7 @@ test('timed and Approval DTOs retain official identity; revoke refuses a late an
     c.send({ type: 'approval-response', deliveryId: offer.deliveryId, outcome: 'allowed-once' })
     await c.frame('answer-supplied')
     await c.called('interaction.answer', row => row.args[1] === 'allowed-once')
-    c.child.kill('SIGTERM')
+    scene.interrupt(c.child, 'SIGTERM')
     const result = await c.finish()
     expect(result.code).toBe(143)
     expect(scene.calls().filter(x => x.method === 'interaction.answer').at(-1).args).toEqual(['one', 'allowed-once'])
@@ -185,7 +185,7 @@ test('EOF during attach or open settles only local ownership; signals retain min
   })
   await withInteraction(['--questions', 'hello'], { FIXTURE_PROMPT: 'wait-abort' }, async c => {
     await c.called('prompt')
-    c.child.kill('SIGTERM')
+    scene.interrupt(c.child, 'SIGTERM')
     const result = await c.finish()
     expect(result.code, result.stderr).toBe(3)
     expect(result.frames.at(-1).result).toMatchObject({ kind: 'unknown', requestId: 'official-request' })

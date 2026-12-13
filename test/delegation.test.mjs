@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { writeFileSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { dirname, join, delimiter } from 'node:path'
 import { consumer } from './support/consumer.mjs'
 
 let scene
@@ -26,7 +26,8 @@ test('official management commands preserve the Profile and all upstream argumen
       : ['--profile', scene.profile, entry, ...args]
     expect(result.status, result.stderr).toBe(7)
     expect(JSON.parse(result.stdout).argv).toEqual(expected)
-    expect(JSON.parse(result.stdout).pid).toBe(result.pid)
+    if (process.platform === 'win32') expect(JSON.parse(result.stdout).pid).not.toBe(result.pid)
+    else expect(JSON.parse(result.stdout).pid).toBe(result.pid)
   }
   expect(scene.calls()).toEqual([])
 })
@@ -63,7 +64,10 @@ test('official TUI launch preserves arguments, process identity and home without
   ]) {
     const result = scene.run(['--config', scene.config, '--profile=chosen', ...args])
     expect(result.status, result.stdout + result.stderr).toBe(7)
-    expect(JSON.parse(result.stdout)).toEqual({ argv: ['--profile', scene.profile, ...forwarded], pid: result.pid, cwd: process.cwd(), home: scene.dshHome })
+    const { pid, ...output } = JSON.parse(result.stdout)
+    expect(output).toEqual({ argv: ['--profile', scene.profile, ...forwarded], cwd: process.cwd(), home: scene.dshHome })
+    if (process.platform === 'win32') expect(pid).not.toBe(result.pid)
+    else expect(pid).toBe(result.pid)
   }
   expect(scene.calls()).toEqual([])
 })
@@ -76,5 +80,59 @@ test('implicit launch is refused without a TTY and raw delegation does not prete
   expect(JSON.parse(json.stdout).code).toBe('CTL_INVALID_INPUT')
   expect(scene.run([...prefix, 'unknown-command']).status).toBe(2)
   expect(scene.run([...prefix, '--help'], { PATH: '/nonexistent' }).status).toBe(0)
+  expect(scene.calls()).toEqual([])
+})
+
+test.runIf(process.platform === 'win32')('recognized Windows wrappers preserve arguments and reject altered dispatch without falling through', () => {
+  const root = dirname(dirname(dirname(dirname(scene.anchor))))
+  const launcher = join(root, 'dsh.cmd')
+  const target = 'node_modules\\@deepseek-ai\\dsh\\bin.js'
+  writeFileSync(launcher, [
+    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\' + target + '" %*',
+    '',
+  ].join('\r\n'))
+  writeFileSync(scene.config, 'profile = ' + JSON.stringify(scene.profile) + '\ndsh_home = ' + JSON.stringify(scene.dshHome) + '\n')
+  const path = [root, dirname(process.execPath)].join(delimiter)
+  const args = ['status', 'a b', '', 'literal"quote', 'a&b', '%PATH%', '世界', 'trailing\\']
+  const result = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: path, PATHEXT: '.EXE;.CMD' })
+  expect(result.status, result.stderr + result.stdout).toBe(7)
+  expect(JSON.parse(result.stdout).argv).toEqual(['--profile', scene.profile, 'daemon', ...args])
+  const bin = join(root, 'node_modules', '.bin')
+  mkdirSync(bin)
+  const aube = join(bin, 'dsh.cmd')
+  const call = '"%dp0%\\..\\@deepseek-ai\\dsh\\bin.js" %*'
+  const wrapper = [
+    '@GOTO start', ':find_dp0', '@SET "dp0=%~dp0"', '@EXIT /b', ':start', '@SETLOCAL', '@CALL :find_dp0',
+    '@SET NODE_PATH=%dp0%..;%dp0%..\\.mise\\node_modules', '@IF EXIST "%dp0%\\node.exe" (',
+    '  "%dp0%\\node.exe" ' + call, ') ELSE (', '  @SET PATHEXT=%PATHEXT:;.JS;=;%', '  node ' + call, ')',
+  ].join('\r\n')
+  writeFileSync(aube, wrapper)
+  const aubePath = [bin, path].join(delimiter)
+  const native = scene.run(['--config', scene.config, '--json', 'host', 'status'], { PATH: aubePath, PATHEXT: '.EXE;.CMD' })
+  expect(native.status, native.stderr + native.stdout).toBe(4) // Fixture runtime is deliberately older.
+  expect(JSON.parse(native.stdout).message).toContain('0.2.2-rc.5')
+  const delegated = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: aubePath, PATHEXT: '.EXE;.CMD' })
+  expect(delegated.status, delegated.stderr + delegated.stdout).toBe(7)
+  expect(JSON.parse(delegated.stdout).argv).toEqual(['--profile', scene.profile, 'daemon', ...args])
+  writeFileSync(aube, wrapper + '\r\n@echo unexpected extra command')
+  const altered = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: aubePath, PATHEXT: '.EXE;.CMD' })
+  expect(altered.status).toBe(4)
+  expect(altered.stderr).toContain('dsh_anchor')
+  expect(altered.stdout).toBe('')
+  writeFileSync(join(bin, 'other.js'), 'process.exit(99)')
+  writeFileSync(aube, wrapper.replaceAll('..\\@deepseek-ai\\dsh\\bin.js', 'other.js'))
+  const mismatched = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: aubePath, PATHEXT: '.EXE;.CMD' })
+  expect(mismatched.status).toBe(4)
+  expect(mismatched.stderr).toContain('target does not match its package')
+  expect(mismatched.stdout).toBe('')
+  const unknown = join(scene.root, 'unknown')
+  mkdirSync(unknown)
+  writeFileSync(join(unknown, 'dsh.cmd'), '@echo never execute this\r\n')
+  const rejected = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: [unknown, path].join(delimiter), PATHEXT: '.EXE;.CMD' })
+  expect(rejected.status).toBe(4)
+  expect(rejected.stdout).toBe('')
   expect(scene.calls()).toEqual([])
 })

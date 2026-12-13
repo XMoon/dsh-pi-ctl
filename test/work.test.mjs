@@ -101,7 +101,7 @@ test('SIGINT while Job follow awaits output aborts and releases observation with
     }
     expect(child.exitCode).toBeNull()
     expect(child.signalCode).toBeNull()
-    expect(child.kill('SIGINT')).toBe(true)
+    expect(scene.interrupt(child)).toBe(true)
     const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('Job follow did not settle after SIGINT') })])
     expect(code, stdout + stderr).toBe(130)
     expect(signal).toBeNull()

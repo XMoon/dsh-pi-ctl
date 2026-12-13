@@ -9,7 +9,8 @@ Host startup, or private Session storage access.
 
 ## Prerequisites
 
-- Node 24.9 or later within Node 24, Linux or macOS, and an installed DSH.
+- Node 24.9 or later within Node 24, Linux, macOS or Windows x64, and an installed DSH.
+  Windows Native commands require a same-user local fixed-NTFS Profile.
 - Launch requires a Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui)
   installed and enabled. Use `install` below for first-time setup; launch
   respects PiTUI's backend configuration.
@@ -95,6 +96,13 @@ selected `dsh` on PATH: qualified package-bin symlinks, mise shims and
 recognized package-manager wrappers. Unknown wrappers require an explicit
 installed anchor; other installations are not searched. The SDK belongs to
 the selected Profile under that DSH home, not the CLI's dependencies.
+On Windows, recognized npm/Aube `dsh.cmd` wrappers and mise `dsh.exe` shims
+are supported; arbitrary batch wrappers are not executed. Unix delegation
+replaces the current process; Windows waits for the official child and returns
+its exit code. Windows console Ctrl+C is delivered by the OS; forced process
+termination is not graceful interruption.
+Use native absolute Host paths (e.g. `C:/work/project`) on Windows for
+`workspace create` and `session create --cwd`; paths are passed unchanged.
 
 ```sh
 dsh-pi-ctl config

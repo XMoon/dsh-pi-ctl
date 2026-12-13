@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { consumer } from './support/consumer.mjs'
 import { formatResult } from '../dist/output.js'
 
@@ -72,7 +73,7 @@ mkdirSync(pkg,{recursive:true})
 writeFileSync(join(dir,'package.json'), JSON.stringify({dependencies:{'${name}':version},dsh:{profile:{bundles:['${name}']}}}))
 writeFileSync(join(pkg,'package.json'), JSON.stringify({name:'${name}',version:process.env.FIXTURE_INSTALL==='wrong'?'0.0.1':version}))
 `)
-  env = { NODE_OPTIONS: '--import=' + preload }
+  env = { NODE_OPTIONS: '--import=' + pathToFileURL(preload).href }
 })
 afterEach(() => scene.close())
 const body = result => JSON.parse(result.stdout)
