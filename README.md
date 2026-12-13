@@ -14,6 +14,9 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
 - Native 业务命令另需 DSH `0.2.2-rc.5`、支持 API 1 和 Host protocol
   `dsh-pi-tui/local/3` 的 PiTUI Native Client，以及同用户运行的 Daemon。
 
+0.1.0 推荐配对：PiTUI 0.6.0 + DSH `0.2.2-rc.5`。
+此配对是 Native 业务命令的推荐运行环境，不改变普通启动、安装及升级的兼容性判定。
+
 ## 安装
 
 ```sh

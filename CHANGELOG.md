@@ -7,6 +7,13 @@
 Initial release of the unified PiTUI CLI for interactive launch and agent
 automation, using official DSH delegation and the selected Profile's Native Client.
 
+Companion release: [dsh-pi-tui 0.6.0](https://github.com/XMoon/dsh-pi-tui/releases/tag/v0.6.0) ([project](https://github.com/XMoon/dsh-pi-tui)).
+Recommended pairing: PiTUI 0.6.0 and DSH `0.2.2-rc.5`. Install separately:
+
+```sh
+npm install -g @xmoon76/dsh-pi-ctl@0.1.0
+```
+
 - TOML configuration commands, interactive Profile discovery and selection,
   automatic runtime discovery, doctor and Host status.
 - Transparent official daemon, Web, ACP and plugin management delegation.
@@ -37,6 +44,13 @@ Supports Linux, macOS and Windows x64.
 ### 简体中文
 
 首个统一 PiTUI CLI 版本，支持官方交互启动和基于所选 Profile Native Client 的自动化。
+
+配套发布：[dsh-pi-tui 0.6.0](https://github.com/XMoon/dsh-pi-tui/releases/tag/v0.6.0)（[项目](https://github.com/XMoon/dsh-pi-tui)）。
+推荐配对 PiTUI 0.6.0 与 DSH `0.2.2-rc.5`。独立安装：
+
+```sh
+npm install -g @xmoon76/dsh-pi-ctl@0.1.0
+```
 
 - TOML 配置管理、交互式 Profile 发现及选择、Runtime 自动发现、doctor 及 Host 状态查询。
 - 官方 daemon、Web、ACP 和插件管理命令透明委派。
