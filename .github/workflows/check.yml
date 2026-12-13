@@ -2,6 +2,7 @@ name: Check and package candidate
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -33,15 +34,21 @@ jobs:
         run: |
           set -euo pipefail
           version="$(mise exec -- node -p 'require("./package.json").version')"
+          mkdir -p candidate
           if [ "$RELEASE_BUILD" = "true" ]; then
             test "$GITHUB_REF" = "refs/tags/v$version"
+            awk -v heading="## $version" '
+              $0 == heading { found = 1; next }
+              found && /^## / { exit }
+              found { print; if (NF) content = 1 }
+              END { if (!content) exit 1 }
+            ' CHANGELOG.md > candidate/release-notes.md
           fi
-          mkdir -p candidate
-          mise exec -- npm pack --pack-destination candidate
+          mise exec -- npm pack --pack-destination candidate --registry=https://registry.npmjs.org
           package="$PWD/candidate/xmoon76-dsh-pi-ctl-$version.tgz"
           temp="$(mktemp -d)"
           trap 'rm -rf "$temp"' EXIT
-          mise exec -- npm install --prefix "$temp" --omit=dev --no-audit --no-fund "$package"
+          mise exec -- npm install --prefix "$temp" --omit=dev --no-audit --no-fund --registry=https://registry.npmjs.org "$package"
           test "$(mise exec -- "$temp/node_modules/.bin/dsh-pi-ctl" --version)" = "$version"
           mise exec -- "$temp/node_modules/.bin/dsh-pi-ctl" --help
           sha256sum "$package"
@@ -50,5 +57,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: npm-candidate
-          path: candidate/*.tgz
+          path: candidate/
           if-no-files-found: error
