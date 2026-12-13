@@ -1,7 +1,8 @@
 name: Publish reviewed release
 
 on:
-  workflow_dispatch:
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -28,7 +29,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24.22.2'
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Publish the checked artifact
         run: |
@@ -36,3 +36,34 @@ jobs:
           package="candidate/xmoon76-dsh-pi-ctl-${GITHUB_REF_NAME#v}.tgz"
           sha256sum "$package"
           npm publish "$package" --access public --registry=https://registry.npmjs.org
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-candidate
+          path: candidate
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          package="xmoon76-dsh-pi-ctl-$version.tgz"
+          (
+            cd candidate
+            sha256sum "$package" > "$package.sha256"
+          )
+          args=()
+          if [[ "${version%%+*}" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            "candidate/$package" "candidate/$package.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "dsh-pi-ctl $version" \
+            --notes-file candidate/release-notes.md "${args[@]}"
