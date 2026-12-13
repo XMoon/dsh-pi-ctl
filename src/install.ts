@@ -26,7 +26,9 @@ async function runInstaller(invocation: ReturnType<typeof officialInvocation>, s
   await new Promise<void>((resolve, reject) => {
     const child = spawn(invocation.file, invocation.args, { env: invocation.env, stdio: 'inherit' })
     const abort = () => child.kill('SIGTERM')
-    signal.addEventListener('abort', abort, { once: true })
+    // Windows Ctrl+C reaches the console child directly. child.kill there
+    // forcibly terminates it instead of allowing the official installer to settle.
+    if (process.platform !== 'win32') signal.addEventListener('abort', abort, { once: true })
     child.once('error', error => {
       signal.removeEventListener('abort', abort)
       reject(error)
@@ -36,7 +38,7 @@ async function runInstaller(invocation: ReturnType<typeof officialInvocation>, s
       if (code === 0 && !signal.aborted) resolve()
       else reject(new CliError('CTL_INSTALL_FAILED', `Official installer exited with ${exitSignal ?? code}; inspect the selected Profile before retrying.`, 1))
     })
-    if (signal.aborted) abort()
+    if (signal.aborted && process.platform !== 'win32') abort()
   })
 }
 
@@ -83,7 +85,7 @@ export async function smartInstall(
   const invocation = officialInvocation({ ...selected, dshHome: runtime.dshHome }, [
     'plugin', '--profile', selected.profile, '--', 'add', SDK + '@' + plan.target,
     '--save-exact', '--registry=' + registry, '--config.@xmoon76:registry=' + registry, ...options.extra,
-  ])
+  ], runtime)
   await runInstaller(invocation, signal)
   let verified
   try { verified = installed(runtime, selected.profile) }

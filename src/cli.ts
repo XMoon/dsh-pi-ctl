@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command, CommanderError, Option } from 'commander'
 import { readFileSync } from 'node:fs'
-import { posix } from 'node:path'
+import { isAbsolute } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
 import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativeAttachOptions, NativePromptResult, NativeOpenSessionOptions } from '@xmoon76/dsh-pi-tui/native-client'
@@ -42,7 +42,7 @@ function emitFrame(frame: object): void {
   if (!outputFailure) process.stdout.write(JSON.stringify(frame) + '\n')
 }
 function hostPath(value: string): string {
-  if (!posix.isAbsolute(value) || value.includes('\0')) throw inputError('Expected an absolute Host POSIX path')
+  if (!isAbsolute(value) || value.includes('\0')) throw inputError('Expected an absolute Host path')
   return value
 }
 const onInterrupt = () => interrupt(130)
@@ -696,7 +696,7 @@ plan.command('set <id> <mode>').description('Request official Plan mode (on or o
 
 session.command('create').description('Create a Session in an explicit Host location or the Host default')
   .addOption(new Option('--workspace <id>', 'Official Workspace id').conflicts('cwd'))
-  .addOption(new Option('--cwd <path>', 'Create or reuse the Workspace for this absolute Host POSIX path').conflicts('workspace'))
+  .addOption(new Option('--cwd <path>', 'Create or reuse the Workspace for this absolute Host path').conflicts('workspace'))
   .option('--preset <id>', 'Agent preset')
   .option('--id <id>', 'Explicit requested Session id')
   .action(async (opts: { workspace?: string; cwd?: string; preset?: string; id?: string }) => {
@@ -1035,6 +1035,7 @@ models.command('set').description('Write both settings fields against one same-r
     })
   })
 
+let delegatedExit: number | undefined
 process.on('SIGINT', onInterrupt)
 process.on('SIGTERM', onTerminate)
 process.stdout.on('error', onOutputError)
@@ -1055,7 +1056,7 @@ try {
       throw inputError('No interactive terminal. Specify a command or use --help.')
     }
     const config = await selectProfile(loadConfig(options), canSelect, controller.signal)
-    await delegate(config, delegationArguments(route, config.profile), controller.signal)
+    delegatedExit = await delegate(config, delegationArguments(route, config.profile), controller.signal)
   }
 } catch (error) {
   if (error instanceof CommanderError) {
@@ -1070,7 +1071,7 @@ try {
     resultExit = errorExit(error)
   }
 } finally {
-  if (!outputFailure) await new Promise<void>(resolve => process.stdout.write('', () => resolve()))
+  if (delegatedExit === undefined && !outputFailure) await new Promise<void>(resolve => process.stdout.write('', () => resolve()))
   process.off('SIGINT', onInterrupt)
   process.off('SIGTERM', onTerminate)
   process.stdout.off('error', onOutputError)
@@ -1085,4 +1086,4 @@ if (outputFailure) {
     resultExit = 4
   }
 }
-process.exitCode = resultExit === 3 ? 3 : interrupted ?? (cleanupFailed && resultExit === 0 ? 4 : resultExit)
+process.exitCode = delegatedExit ?? (resultExit === 3 ? 3 : interrupted ?? (cleanupFailed && resultExit === 0 ? 4 : resultExit))

@@ -14,7 +14,7 @@ test('Workspace list retains registry-global facts and create forwards the liter
   const list = run(['workspace', 'list'])
   expect(list.status, list.stdout + list.stderr).toBe(0)
   expect(body(list)).toEqual({ kind: 'ok', value: { items: [{ workspaceId: 'ws', path: '/host/project', title: 'Project', sessionIds: ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] } })
-  const path = '/host/project/../other/'
+  const path = process.platform === 'win32' ? 'C:\\host\\项目 space\\..\\other\\' : '/host/project/../other/'
   const create = run(['workspace', 'create', path])
   expect(create.status, create.stdout + create.stderr).toBe(0)
   expect(body(create)).toMatchObject({ kind: 'committed', value: { workspace: { path }, created: true } })
@@ -34,11 +34,15 @@ test('Session create forwards exactly the selected Host location or the official
   for (const args of [['session', 'create', '--workspace', 'ws', '--cwd', '/host'], ['session', 'create', '--cwd', 'relative'], ['workspace', 'create', 'relative']]) {
     expect(run(args).status).toBe(2)
   }
+  if (process.platform === 'win32') {
+    expect(run(['session', 'create', '--cwd', 'C:relative']).status).toBe(2)
+    expect(run(['workspace', 'create', 'C:relative']).status).toBe(2)
+  }
   expect(operations()).toHaveLength(2)
 })
 
 test('cwd creates or reuses the official Workspace before creating a member Session', () => {
-  const path = '/host/a/../b'
+  const path = process.platform === 'win32' ? 'C:\\host\\a\\..\\b' : '/host/a/../b'
   for (const mode of ['new', 'existing']) {
     const result = run(['session', 'create', '--cwd', path, '--preset', 'standard', '--id', 'requested'], { FIXTURE_WORKSPACE: mode })
     expect(result.status, result.stdout + result.stderr).toBe(0)
@@ -199,7 +203,7 @@ test('signal during an unsignalled SDK write closes the owned root, preserving u
       if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('rename not reached: ' + stderr)
       await delay(10)
     }
-    child.kill('SIGINT')
+    scene.interrupt(child)
     const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('rename not settled') })])
     expect(code, stdout + stderr).toBe(3)
     expect(signal).toBeNull()

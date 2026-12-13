@@ -22,7 +22,7 @@ export function consumer() {
     return dir
   }
   function start(args, extra = {}) {
-    return spawn(process.execPath, [resolve('dist/cli.js'), ...args], { env: commandEnv(extra), stdio: ['pipe', 'pipe', 'pipe'] })
+    return spawn(process.execPath, [resolve('dist/cli.js'), ...args], { env: commandEnv(extra), stdio: process.platform === 'win32' ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] })
   }
   const dshDir = pkg(runtime, '@deepseek-ai/dsh', { version: '0.2.2-rc.5', bin: { dsh: 'bin.js' } })
   const anchor = join(dshDir, 'package.json')
@@ -46,6 +46,13 @@ export function consumer() {
     const record = (method, args = []) => appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, args }) + '\\n')
     export const NATIVE_CLIENT_API_VERSION = 1
     export async function attachNativeClient(opts) {
+      // Windows child.kill is termination, not a catchable console event.
+      // Exercise the CLI's JS cancellation/receipt contract here; real
+      // console delivery is qualified separately on the installed candidate.
+      if (process.channel) {
+        process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
+        process.channel.unref()
+      }
       record('attach', [opts.profile, opts.dshAnchor, process.env.DSH_HOME])
       if (opts.onQuestion || opts.onApproval) record('interaction.attach', [Boolean(opts.onQuestion), Boolean(opts.onApproval)])
       if (process.env.FIXTURE_INTERACT === 'attach-pending') {
@@ -436,10 +443,12 @@ export function consumer() {
     }
   `)
   const config = join(root, 'config.toml')
-  writeFileSync(config, `profile = "${profile}"\ndsh_home = "${dshHome}"\ndsh_anchor = "${anchor}"\n`)
+  writeFileSync(config, `profile = ${JSON.stringify(profile)}\ndsh_home = ${JSON.stringify(dshHome)}\ndsh_anchor = ${JSON.stringify(anchor)}\n`)
   const env = { ...process.env, XDG_CONFIG_HOME: join(root, 'xdg'), DSH_HOME: undefined, DSH_PI_CTL_PROFILE: undefined }
   function commandEnv(extra) {
-    const merged = { ...env, ...extra }
+    const merged = process.platform === 'win32'
+      ? Object.fromEntries([...Object.entries(env), ...Object.entries(extra)].map(([key, value]) => [key.toUpperCase(), value]))
+      : { ...env, ...extra }
     for (const key of Object.keys(merged)) if (merged[key] === undefined) delete merged[key]
     return merged
   }
@@ -452,5 +461,5 @@ export function consumer() {
     try { return readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) }
     catch (error) { if (error.code === 'ENOENT') return []; throw error }
   }
-  return { root, profile, profileDir, sdkDir, dshHome, anchor, config, env, trace, run, start, calls, close: () => rmSync(root, { recursive: true, force: true }) }
+  return { root, profile, profileDir, sdkDir, dshHome, anchor, config, env, trace, run, start, calls, interrupt: (child, signal = 'SIGINT') => process.platform === 'win32' ? child.send(signal) : child.kill(signal), close: () => rmSync(root, { recursive: true, force: true }) }
 }

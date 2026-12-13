@@ -105,7 +105,7 @@ dsh-pi-ctl --json session snapshot "$SID"
 - Without `--parent`, passive list/info/status/read/search/wait/resolve/attention do not activate a
   Session. Follow opens a retained observation, emits NDJSON baseline/state/
   append/settle-assistant/error/end; treat baseline as a replacement cut and
-  state as state, not new journal events. Stop follow with SIGINT, not Agent
+  state as state, not new journal events. Stop follow with a graceful interrupt (console Ctrl+C on Windows), not Agent
   cancellation. Reattach explicitly after a stale generation.
 - Other exits: 0 success/admission, 1 business failure, 2 usage/config,
   4 runtime/Host/unavailable/stale or local output failure, 130/143 local signal. Search unavailable
@@ -183,7 +183,7 @@ There is no `--stdin` prompt option or subsequent prompt input frame.
    Resolve an unknown ordinary prompt by its original ID, never resubmit it.
 6. When no longer needed, write `{"type":"close"}` plus newline or close stdin,
    then collect the terminal result and exit status. Close/EOF normally exit 0;
-   SIGINT/SIGTERM detach locally, not cancel Host work. The process does not
+   A graceful SIGINT/SIGTERM detaches locally, not cancels Host work; on Windows use console Ctrl+C or close/EOF, not forced process termination. The process does not
    exit merely because the Session is idle. Never infer that all pending
    Questions/Approvals will be delivered; another Client may own them.
 
@@ -230,6 +230,7 @@ reacquire. Detach releases local ownership, not proof of remote quiescence.
 `workspace list` includes membership and global archive/pin sets.
 `workspace create /absolute/host/path`; `session create --workspace ID` or
 `session create --cwd /absolute/host/path` (optional `--preset ID`, `--id ID`).
+On Windows x64 use native absolute Host paths (e.g. `C:/work/project`).
 With cwd, the Host creates or reuses the Workspace and creates a member Session.
 Keep the returned Workspace receipt even if Session creation fails; do not retry
 an unknown Workspace or Session result. An omitted location has no membership guarantee.

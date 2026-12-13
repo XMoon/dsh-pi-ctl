@@ -32,7 +32,7 @@ automation, using official DSH delegation and the selected Profile's Native Clie
 
 Requires Node 24.9 or later within Node 24. Native commands require DSH 0.2.2-rc.5 and a PiTUI
 Native Client supporting API 1 and Host protocol `dsh-pi-tui/local/3`.
-Supports Linux and macOS.
+Supports Linux, macOS and Windows x64.
 
 ### 简体中文
 
@@ -61,4 +61,4 @@ Supports Linux and macOS.
   不隐式取消 Host 工作。
 
 需要 Node 24.9 或以上的 24.x。Native 业务命令需要 DSH 0.2.2-rc.5 及支持 API 1 和 Host protocol
-`dsh-pi-tui/local/3` 的 PiTUI Native Client。支持 Linux 和 macOS。
+`dsh-pi-tui/local/3` 的 PiTUI Native Client。支持 Linux、macOS 和 Windows x64。

@@ -27,7 +27,7 @@ test('local config manages an explicit file without DSH, preserves other fields 
   expect(JSON.parse(changedHome.stdout).value).toMatchObject({ key: 'dsh_home', stored: scene.dshHome })
   expect(changedHome.stderr).toMatch(/Profile.*new DSH home/)
   expect(run(['set', 'dsh_home', scene.dshHome]).stderr).toBe('')
-  expect(statSync(file).mode & 0o777).toBe(0o600)
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   expect(JSON.parse(run(['get', 'profile'], { DSH_PI_CTL_PROFILE: 'temporary' }).stdout).value).toEqual({ value: 'temporary', source: 'environment' })
   expect(JSON.parse(run(['get', 'profile']).stdout).value).toEqual({ value: 'chosen', source: 'file' })
   expect(JSON.parse(run(['get', 'dsh_home']).stdout).value.value).toBe(scene.dshHome)
@@ -57,7 +57,7 @@ test('Profile discovery selects only declared enabled owned installations, witho
   cpSync(old, disabled, { recursive: true })
   writeFileSync(join(disabled, 'package.json'), JSON.stringify({ dependencies: { '@xmoon76/dsh-pi-tui': '0.5.7' } }))
   const file = join(scene.root, 'unselected.toml')
-  const config = `dsh_home="${scene.dshHome}"\ndsh_anchor="${scene.anchor}"\n`
+  const config = `dsh_home=${JSON.stringify(scene.dshHome)}\ndsh_anchor=${JSON.stringify(scene.anchor)}\n`
   writeFileSync(file, config)
   const run = args => scene.run(['--config', file, '--json', ...args])
   const list = run(['config', 'profiles'])
@@ -90,7 +90,7 @@ test('explicit CLI profile and home win over environment and config; environment
     { DSH_HOME: '/wrong', DSH_PI_CTL_PROFILE: 'wrong' })
   expect(cli.status, cli.stdout + cli.stderr).toBe(0)
   const config = join(scene.root, 'wrong.toml')
-  writeFileSync(config, `profile="wrong"\ndsh_home="/wrong"\ndsh_anchor="${scene.anchor}"\n`)
+  writeFileSync(config, `profile="wrong"\ndsh_home="/wrong"\ndsh_anchor=${JSON.stringify(scene.anchor)}\n`)
   const env = scene.run(['--config', config, '--json', 'host', 'status'], { DSH_HOME: scene.dshHome, DSH_PI_CTL_PROFILE: scene.profile })
   expect(env.status, env.stdout + env.stderr).toBe(0)
   expect(scene.calls().filter(row => row.method === 'attach').map(row => row.args)).toEqual([[scene.profile, scene.anchor, scene.dshHome], [scene.profile, scene.anchor, scene.dshHome]])
@@ -125,11 +125,11 @@ test('a resolved ancestor SDK cannot substitute for the selected profile install
   expect(scene.calls()).toEqual([])
 })
 
-test('a real package-bin symlink is accepted but a nearby unrelated executable is not', () => {
+test.skipIf(process.platform === 'win32')('a real package-bin symlink is accepted but a nearby unrelated executable is not', () => {
   const bin = join(scene.root, 'bin')
   mkdirSync(bin)
   symlinkSync(join(dirname(scene.anchor), 'bin.js'), join(bin, 'dsh'))
-  writeFileSync(scene.config, `profile="${scene.profile}"\ndsh_home="${scene.dshHome}"\n`)
+  writeFileSync(scene.config, `profile="${scene.profile}"\ndsh_home=${JSON.stringify(scene.dshHome)}\n`)
   const result = scene.run(['--config', scene.config, '--json', 'host', 'status'], { PATH: bin })
   expect(result.status, result.stdout + result.stderr).toBe(0)
   const unrelated = join(scene.root, 'runtime', 'node_modules', '.bin')
@@ -140,10 +140,10 @@ test('a real package-bin symlink is accepted but a nearby unrelated executable i
   expect(scene.calls().filter(row => row.method === 'attach')).toHaveLength(1)
 })
 
-test('recognized package-manager shim targets must match the resolved DSH package bin', () => {
+test.skipIf(process.platform === 'win32')('recognized package-manager shim targets must match the resolved DSH package bin', () => {
   const bin = join(scene.root, 'runtime', 'node_modules', '.bin')
   mkdirSync(bin)
-  writeFileSync(scene.config, `profile="${scene.profile}"\ndsh_home="${scene.dshHome}"\n`)
+  writeFileSync(scene.config, `profile="${scene.profile}"\ndsh_home=${JSON.stringify(scene.dshHome)}\n`)
   for (const marker of ['# aube-bin-shim v2 target=', '# cmd-shim-target=']) {
     writeFileSync(join(bin, 'dsh'), '#!/bin/sh\n' + marker + '../@deepseek-ai/dsh/bin.js\n', { mode: 0o755 })
     const result = scene.run(['--config', scene.config, '--json', 'host', 'status'], { PATH: bin })
@@ -188,7 +188,7 @@ test('doctor reports local installation facts despite an incompatible Native run
 })
 
 test('doctor with no Profile reports actual candidates without persisting or attaching', () => {
-  const config = `dsh_home="${scene.dshHome}"\ndsh_anchor="${scene.anchor}"\n`
+  const config = `dsh_home=${JSON.stringify(scene.dshHome)}\ndsh_anchor=${JSON.stringify(scene.anchor)}\n`
   writeFileSync(scene.config, config)
   const result = scene.run(['--config', scene.config, '--json', 'doctor'])
   expect(result.status).toBe(2)

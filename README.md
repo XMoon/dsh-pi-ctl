@@ -8,7 +8,7 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
 
 ## 前置条件
 
-- Node.js 24.9 或以上的 24.x，Linux 或 macOS，已安装 DSH。
+- Node.js 24.9 或以上的 24.x，Linux、macOS 或 Windows x64，已安装 DSH。Windows Native 命令限同用户、本地固定 NTFS Profile。
 - 启动需要已安装并启用 [PiTUI](https://github.com/XMoon/dsh-pi-tui) 的 Profile，
   TUI 遵循 PiTUI 的 backend 配置。首次安装可使用下方 `install` 命令。
 - Native 业务命令另需 DSH `0.2.2-rc.5`、支持 API 1 和 Host protocol
@@ -82,6 +82,10 @@ profile = "pi-tui-dev"
 `dsh` launcher 发现 Runtime；支持合格的包入口 symlink、mise shim 和已识别的
 包管理器 wrapper。不识别的 wrapper 请显式配置 anchor，不会尝试其他安装。
 Native SDK 从该 Home 的所选 Profile 加载，而非 CLI 的依赖目录。
+Windows 支持已识别的 npm/Aube `dsh.cmd` 及 mise `dsh.exe` shim；不执行任意 batch wrapper。
+Unix 委派替换当前进程，Windows 等待官方子进程退出，原样返回其退出码。
+Windows 控制台 Ctrl+C 由系统传递；强制终止进程不等同于受控中断。
+Windows 的 `workspace create` 和 `session create --cwd` 使用原生绝对 Host 路径（如 `C:/work/project`），不改写路径。
 
 ```sh
 dsh-pi-ctl config

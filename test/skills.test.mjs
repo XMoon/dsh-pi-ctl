@@ -41,7 +41,7 @@ function copiedPackage() {
   const pkg = join(root, 'candidate')
   mkdirSync(pkg)
   for (const path of ['dist', 'skills', 'package.json']) cpSync(resolve(path), join(pkg, path), { recursive: true })
-  symlinkSync(resolve('node_modules'), join(pkg, 'node_modules'), 'dir')
+  symlinkSync(resolve('node_modules'), join(pkg, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
   cli = join(pkg, 'dist/cli.js')
   return { pkg, skill: join(pkg, 'skills/dsh-pi-ctl') }
 }
@@ -54,7 +54,7 @@ beforeEach(() => {
   universal = join(home, '.agents/skills/dsh-pi-ctl')
   claude = join(home, '.claude/skills/dsh-pi-ctl')
   cli = resolve('dist/cli.js')
-  env = { ...process.env, HOME: home, PATH: join(root, 'no-runtime'), XDG_CONFIG_HOME: join(home, '.config'), DSH_HOME: join(root, 'unavailable-dsh') }
+  env = { ...process.env, HOME: home, USERPROFILE: home, PATH: join(root, 'no-runtime'), XDG_CONFIG_HOME: join(home, '.config'), DSH_HOME: join(root, 'unavailable-dsh') }
   write(join(env.XDG_CONFIG_HOME, 'dsh-pi-ctl/config.toml'), 'invalid = [')
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -97,7 +97,11 @@ test('shows, installs and synchronizes complete multi-file bundles without execu
   }
   result(['show', 'SKILL.md', '--files'], 2)
   result(['show', '--agent', 'universal'], 2)
-  symlinkSync(outside, join(skill, 'link'))
+  if (process.platform === 'win32') {
+    const linked = join(root, 'linked-dir')
+    write(join(linked, 'secret'), 'not a bundled file')
+    symlinkSync(linked, join(skill, 'link'), 'junction')
+  } else symlinkSync(outside, join(skill, 'link'))
   expect(run(['skills', 'show', 'link'], 4).stdout.length).toBe(0)
   result(['install', '--agent', 'universal'], 4)
   expect(existsSync(universal)).toBe(false)
@@ -162,8 +166,9 @@ test('requires explicit mutation targets outside a TTY and isolates user, projec
   expect(result(['uninstall', '--dir', '~/extra']).value.items[0].action).toBe('uninstalled')
   // Keep even the erroneous absolute destination inside the isolated root.
   const escapedRoot = join(root, 'escaped-skills')
-  const repeated = '~/' + escapedRoot
-  const expected = join(home, escapedRoot.slice(1), 'dsh-pi-ctl')
+  const rooted = process.platform === 'win32' ? escapedRoot.slice(2) : escapedRoot
+  const repeated = '~/' + rooted
+  const expected = join(home, rooted.slice(1), 'dsh-pi-ctl')
   expect(result(['install', '--dir', repeated]).value.items[0]).toMatchObject({ path: expected, action: 'installed', state: 'up-to-date' })
   expect(contents(expected)).toEqual(contents(bundled))
   expect(existsSync(escapedRoot)).toBe(false)
@@ -181,7 +186,7 @@ test('deduplicates explicitly configured roots that resolve to the same real dir
   mkdirSync(shared)
   for (const dir of [dirname(universal), dirname(claude)]) {
     mkdirSync(dirname(dir), { recursive: true })
-    symlinkSync(shared, dir, 'dir')
+    symlinkSync(shared, dir, process.platform === 'win32' ? 'junction' : 'dir')
   }
   const installed = result(['install', '--agent', 'universal', '--agent', 'claude-code']).value.items
   expect(installed).toHaveLength(1)
@@ -212,9 +217,11 @@ test('refuses to overwrite or uninstall locally modified skill contents and pres
   write(join(universal, 'local-notes.md'), 'user notes')
   rejectModified()
   rmSync(join(universal, 'local-notes.md'))
-  chmodSync(path, 0o755)
-  rejectModified()
-  chmodSync(path, 0o644)
+  if (process.platform !== 'win32') {
+    chmodSync(path, 0o755)
+    rejectModified()
+    chmodSync(path, 0o644)
+  }
   rmSync(path)
   rejectModified()
   write(path, original)
@@ -241,7 +248,7 @@ test('does not claim unmanaged, damaged-record or linked skill directories', () 
   rmSync(universal, { recursive: true })
   const outside = join(root, 'outside-skill')
   write(join(outside, 'SKILL.md'), 'external sentinel')
-  symlinkSync(outside, universal, 'dir')
+  symlinkSync(outside, universal, process.platform === 'win32' ? 'junction' : 'dir')
   reject()
   expect(readFileSync(join(outside, 'SKILL.md'), 'utf8')).toBe('external sentinel')
   rmSync(universal)
@@ -254,7 +261,8 @@ test('does not claim unmanaged, damaged-record or linked skill directories', () 
   reject()
   expect(readFileSync(recordPath)).toEqual(invalid)
   write(recordPath, valid)
-  symlinkSync(join(outside, 'SKILL.md'), join(universal, 'external'))
+  if (process.platform === 'win32') symlinkSync(outside, join(universal, 'external'), 'junction')
+  else symlinkSync(join(outside, 'SKILL.md'), join(universal, 'external'))
   reject()
   expect(readFileSync(join(outside, 'SKILL.md'), 'utf8')).toBe('external sentinel')
 })

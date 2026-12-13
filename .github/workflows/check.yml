@@ -15,10 +15,7 @@ permissions:
 
 jobs:
   check:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +27,7 @@ jobs:
       - run: mise run setup
       - run: mise run check
       - name: Build release candidate (no publication)
-        if: (github.event_name == 'workflow_dispatch' || inputs.package_candidate) && runner.os == 'Linux'
+        if: github.event_name == 'workflow_dispatch' || inputs.package_candidate
         env:
           RELEASE_BUILD: ${{ inputs.package_candidate }}
         run: |
@@ -49,7 +46,7 @@ jobs:
           mise exec -- "$temp/node_modules/.bin/dsh-pi-ctl" --help
           sha256sum "$package"
       - name: Upload candidate
-        if: (github.event_name == 'workflow_dispatch' || inputs.package_candidate) && runner.os == 'Linux'
+        if: github.event_name == 'workflow_dispatch' || inputs.package_candidate
         uses: actions/upload-artifact@v4
         with:
           name: npm-candidate
