@@ -17,6 +17,9 @@ Host startup, or private Session storage access.
 - Native commands additionally require DSH `0.2.2-rc.5`, a Native Client supporting
   API 1 and Host protocol `dsh-pi-tui/local/3`, and an existing same-user daemon.
 
+Recommended pairing for 0.1.0: PiTUI 0.6.0 + DSH `0.2.2-rc.5`.
+This is the recommended runtime for Native commands, not an additional version restriction on ordinary launch, installation or upgrade.
+
 ## Installation
 
 ```sh
