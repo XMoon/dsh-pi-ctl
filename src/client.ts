@@ -9,9 +9,6 @@ export function requireMethod<T extends object, K extends keyof T>(owner: T, met
 export function currentStatus(client: NativeClient): NativeClientStatus {
   const status = client.status()
   if (status.kind !== 'ok') throw new CliError(status.code, status.message)
-  if (status.value.identity.protocol !== 'dsh-pi-tui/local/3') {
-    throw new CliError('CTL_SDK_PROTOCOL', `Native Client protocol ${status.value.identity.protocol} is not qualified; require dsh-pi-tui/local/3`)
-  }
   return status.value
 }
 

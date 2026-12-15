@@ -3,13 +3,13 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import semver from 'semver'
 import type * as NativeSdk from '@xmoon76/dsh-pi-tui/native-client'
 import { type Config, type SelectedConfig } from './config.js'
 import { CliError, codeOf, messageOf } from './errors.js'
 
 const DSH = '@deepseek-ai/dsh'
 export const SDK = '@xmoon76/dsh-pi-tui'
-const DSH_VERSION = '0.2.2-rc.5'
 
 export interface PackageManifest {
   name?: string
@@ -238,9 +238,6 @@ export async function discover(config: SelectedConfig, inspected?: ReturnType<ty
   try {
     const runtime = inspected?.environment ?? locateRuntime(config)
     const { dshAnchor, dshVersion } = runtime
-    if (dshVersion !== DSH_VERSION) {
-      throw new Error(`Native Client requires the installed ${DSH} ${DSH_VERSION} package.json`)
-    }
     // The selected installed DSH is the authority for its home/profile semantics.
     const local = inspected ?? profileInstallation(await profileEnvironment(config, runtime), config.profile)
     const { profileDir, declared, installation } = local
@@ -249,13 +246,15 @@ export async function discover(config: SelectedConfig, inspected?: ReturnType<ty
     if (!installation) throw new Error(`${SDK} is not installed in the selected Profile`)
     const { profileRequire, sdkManifest, sdkVersion } = installation
     if (realpathSync(profileRequire.resolve(SDK + '/package.json')) !== sdkManifest) throw new Error('SDK resolution is outside the selected Profile installation')
+    if (!semver.satisfies(sdkVersion, '>=0.6.0')) throw new CliError('CTL_SDK_INCOMPATIBLE', 'Native commands require stable PiTUI 0.6.0 or later in the selected Profile')
     const sdkEntry = realpathSync(profileRequire.resolve(SDK + '/native-client'))
     const path = relative(dirname(sdkManifest), sdkEntry)
     if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Native Client entry is outside its installed package')
     const sdk: typeof NativeSdk = await import(pathToFileURL(sdkEntry).href)
-    if (sdk.NATIVE_CLIENT_API_VERSION !== 1 || typeof sdk.attachNativeClient !== 'function') throw new Error('Unsupported Native Client API; install a qualified SDK in the selected Profile')
+    if (sdk.NATIVE_CLIENT_API_VERSION !== 1 || typeof sdk.attachNativeClient !== 'function') throw new CliError('CTL_SDK_INCOMPATIBLE', 'Native commands require Native Client API 1 and attachNativeClient in the selected Profile')
     return { profile: config.profile, dshHome, profileDir, dshAnchor, dshVersion, sdkEntry, sdkVersion, apiVersion: sdk.NATIVE_CLIENT_API_VERSION, sdk }
   } catch (error) {
+    if (error instanceof CliError) throw error
     throw new CliError('CTL_DISCOVERY_FAILED', messageOf(error))
   }
 }

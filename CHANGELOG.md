@@ -5,10 +5,12 @@
 ### English
 
 - Optional Bash, Zsh and Fish completion for local CTL command and option names, without DSH or a running Host.
+- Native commands require stable PiTUI 0.6.0 or later and API 1; the installed SDK decides DSH runtime and Host wire compatibility. Local doctor reports observed optional content-search method availability.
 
 ### 简体中文
 
 - 支持可选的 Bash、Zsh 和 Fish 本地命令名及选项名补全，无需 DSH 或运行中的 Host。
+- Native 业务命令要求稳定版 PiTUI 0.6.0 或以上及 API 1，由已安装 SDK 判定 DSH Runtime 和 Host wire 兼容性；本地 doctor 报告实际观察到的可选内容搜索方法。
 
 ## 0.1.0
 

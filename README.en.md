@@ -14,11 +14,14 @@ Host startup, or private Session storage access.
 - Launch requires a Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui)
   installed and enabled. Use `install` below for first-time setup; launch
   respects PiTUI's backend configuration.
-- Native commands additionally require DSH `0.2.2-rc.5`, a Native Client supporting
-  API 1 and Host protocol `dsh-pi-tui/local/3`, and an existing same-user daemon.
+- Native commands additionally require stable PiTUI (>=0.6.0) with Native API 1
+  installed in the selected Profile, and an existing same-user daemon.
+  The installed [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/native-client.md)
+  decides DSH runtime and Host wire compatibility; failures retain their actual
+  error and nonzero exit. Official launch, management and installation checks
+  remain available for older versions independently of Native admission.
 
-Recommended pairing for 0.1.0: PiTUI 0.6.0 + DSH `0.2.2-rc.5`.
-This is the recommended runtime for Native commands, not an additional version restriction on ordinary launch, installation or upgrade.
+Original recommended pairing for 0.1.0: PiTUI 0.6.0 + DSH `0.2.2-rc.5`.
 
 ## Installation
 
@@ -151,7 +154,12 @@ dsh-pi-ctl session list
 
 `doctor` reports local runtime and Profile installation facts independently
 of Native/Host readiness. It does not select or save a Profile, contact the
-network or start a Host. `doctor --online` explicitly checks release
+network or start a Host. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
+`incompatible` (base SDK contract refusal), or `not-verified`; its
+`features["session.search.content"]` is `sdk-present`, `sdk-missing`, or
+`not-verified`. Method presence is not proof of index or Host business
+availability; a disconnected carrier still exits 4. Use the actual operation result.
+`doctor --online` explicitly checks release
 compatibility; `host status` returns authenticated Host identity and carrier state.
 
 ## Session commands

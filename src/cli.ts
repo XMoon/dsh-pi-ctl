@@ -81,8 +81,12 @@ async function runCommand(action: Action, canSelect = true): Promise<void> {
 
 async function localDoctor(): Promise<void> {
   const config = loadConfig(program.opts<GlobalOptions>())
+  const nativeCapabilities: {
+    baseline: 'admitted' | 'incompatible' | 'not-verified'
+    features: { 'session.search.content': 'sdk-present' | 'sdk-missing' | 'not-verified' }
+  } = { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } }
   const facts: Record<string, unknown> = {
-    configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node,
+    configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node, nativeCapabilities,
   }
   try {
     const runtime = locateRuntime(config)
@@ -101,16 +105,21 @@ async function localDoctor(): Promise<void> {
     })
     const found = await discover(selected, local)
     Object.assign(facts, { sdkEntry: found.sdkEntry, apiVersion: found.apiVersion })
-    const status = await withClient(found, controller.signal, async (_client, status) => status, cleanupFailure)
+    const status = await withClient(found, controller.signal, async (client, status) => {
+      nativeCapabilities.baseline = 'admitted'
+      nativeCapabilities.features['session.search.content'] = typeof client.searchSessions === 'function' ? 'sdk-present' : 'sdk-missing'
+      return status
+    }, cleanupFailure)
     output({ kind: 'ok', value: { ...facts, host: status } })
     resultExit = exitFor({ kind: 'ok', value: status })
   } catch (error) {
     const result = !config.profile && !facts.profiles ? new CliError('CTL_PROFILE_REQUIRED', 'Specify --profile or configure a default Profile. ' + messageOf(error), 2) :
-      error instanceof CliError || codeOf(error)?.startsWith('NATIVE_') ? error :
+      error instanceof CliError || facts.apiVersion !== undefined || codeOf(error)?.startsWith('NATIVE_') ? error :
       new CliError('CTL_DISCOVERY_FAILED', messageOf(error))
+    if (codeOf(result) === 'CTL_SDK_INCOMPATIBLE') nativeCapabilities.baseline = 'incompatible'
     if (!facts.dshAnchor) facts.guidance = 'Install or repair DSH using its original package manager; check PATH or config dsh_anchor.'
     else if (codeOf(result) === 'NATIVE_CLIENT_HOST_UNAVAILABLE') facts.guidance = 'If a daemon is needed, start it explicitly with daemon start.'
-    else if (codeOf(result) === 'CTL_SDK_PROTOCOL' || codeOf(result) === 'CTL_DISCOVERY_FAILED') {
+    else if (['CTL_SDK_INCOMPATIBLE', 'CTL_DISCOVERY_FAILED', 'NATIVE_CLIENT_UNSUPPORTED_DSH', 'HOST_PROTOCOL_INCOMPATIBLE'].includes(codeOf(result) ?? '')) {
       facts.guidance = 'Inspect config profiles and upgrade --check. TUI launch and official management do not require Native Client compatibility.'
     }
     output({ ...errorResult(result), value: facts })

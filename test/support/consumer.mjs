@@ -61,6 +61,7 @@ export function consumer() {
         record('attach.aborted')
         throw Object.assign(new Error('Attach aborted'), { code: 'NATIVE_CLIENT_CLOSED' })
       }
+      if (process.env.FIXTURE_ATTACH_ERROR) throw Object.assign(new Error('SDK refused attachment'), { code: process.env.FIXTURE_ATTACH_ERROR })
       if (process.env.FIXTURE_HOST === 'absent') throw Object.assign(new Error('Host unavailable'), { code: 'NATIVE_CLIENT_HOST_UNAVAILABLE' })
       const success = (method, args, value) => { record(method, args); return { kind: 'ok', value } }
       let releaseOpen
@@ -114,7 +115,9 @@ export function consumer() {
       const settings = { effective: { enabled: false, allowedModels: [] }, inherited: { enabled: false, allowedModels: [] }, writable: true, revision: 2, expected: capture }
       const parts = content => content.map(part => part.type === 'text' ? part : { ...part, bytes: Array.from(part.bytes) })
       return {
-        status() { return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', ...(childCase ? { generationId, sessionAccess: generationId === 1 ? 'current' : 'expired' } : {}), identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
+        status() {
+          if (process.env.FIXTURE_STATUS === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_CLIENT_FATAL', message: 'The authenticated Native Client transport failed.' }
+          return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', ...(childCase ? { generationId, sessionAccess: generationId === 1 ? 'current' : 'expired' } : {}), identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
         async listSessions() {
           if (process.env.FIXTURE_SEARCH_ROSTER === 'unavailable') {
             record('listSessions')
@@ -131,7 +134,7 @@ export function consumer() {
             { sessionId: 'three', cwd: '/host/project', running: false, agentAvailable: false },
           ] : [{ sessionId: 'one', running: false, agentAvailable: false }])
         },
-        async searchSessions(query) {
+        searchSessions: process.env.FIXTURE_SEARCH === 'missing' ? undefined : async function(query) {
           record('searchSessions', [query])
           if (process.env.FIXTURE_SEARCH === 'disabled') return { kind: 'unavailable', code: 'gateway/internal', message: 'Index disabled' }
           return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }

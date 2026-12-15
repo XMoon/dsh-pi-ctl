@@ -234,6 +234,23 @@ test('default search uses only official roster metadata and Workspace membership
   expect(methods()).toEqual(Array(7).fill(['attach', 'listSessions', 'listWorkspaces', 'close']).flat())
 })
 
+test('a missing content search method leaves metadata search available and preserves the partial result', () => {
+  const env = { FIXTURE_SEARCH_ROSTER: 'metadata', FIXTURE_SEARCH: 'missing' }
+  const content = run(['search', 'BUILD', '--content'], env)
+  expect(content.status).toBe(4)
+  expect(body(content)).toMatchObject({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY' })
+  const metadata = run(['search', 'BUILD'], env)
+  expect(metadata.status).toBe(0)
+  expect(body(metadata)).toMatchObject({ kind: 'ok', value: { items: [{ sessionId: 'one' }] } })
+  const all = run(['search', 'BUILD', '--all'], env)
+  expect(all.status).toBe(4)
+  expect(body(all)).toMatchObject({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', value: {
+    metadata: { kind: 'ok', value: { items: [{ sessionId: 'one' }] } },
+    content: { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY' },
+  } })
+  expect(methods()).toEqual(['attach', 'close', 'attach', 'listSessions', 'listWorkspaces', 'close', 'attach', 'listSessions', 'listWorkspaces', 'close'])
+})
+
 test('metadata search preserves roster failures rather than reporting no matches', () => {
   for (const env of [{ FIXTURE_SEARCH_ROSTER: 'unavailable' }, { FIXTURE_WORKSPACES: 'unavailable' }]) {
     const result = run(['search', 'one'], env)

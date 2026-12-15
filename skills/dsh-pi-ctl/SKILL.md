@@ -49,6 +49,12 @@ dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
 ```
 
+Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
+and `features["session.search.content"]`. `sdk-present` means the root method
+exists, not that the index or a Host operation is available. Respect the actual
+operation result; `sdk-missing` or `not-verified` is not authorization to
+install, upgrade, or substitute a different operation.
+
 Default search matches Session ID/title/cwd and member Workspace name/path
 without the content index. Use `--content` for indexed message content;
 `--all` returns separate result envelopes at `value.metadata` and
