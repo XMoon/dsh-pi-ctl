@@ -12,6 +12,8 @@ export interface Delegation {
   implicit: boolean
 }
 
+export const tuiShortcuts = ['-c', '--continue', '--session', '--preset']
+
 export function delegationArguments(route: Delegation, profile: string): string[] {
   if (route.entry === 'plugin') return ['plugin', '--profile', profile, '--', ...route.args]
   return ['--profile', profile, ...(route.entry === 'tui' ? [] : [route.entry]), ...route.args]
@@ -37,7 +39,7 @@ export function delegationRoute(program: Command, argv: string[]): Delegation | 
   if (first === 'daemon' || first === 'web' || first === 'acp' || first === 'plugin') {
     return { prefix, entry: first, args: rest.slice(1), implicit: false }
   }
-  if (['-c', '--continue', '--session', '--preset'].includes(first.split('=', 1)[0]!)) {
+  if (tuiShortcuts.includes(first.split('=', 1)[0]!)) {
     return { prefix, entry: 'tui', args: rest, implicit: false }
   }
 }

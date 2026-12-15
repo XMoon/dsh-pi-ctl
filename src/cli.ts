@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command, CommanderError, Option } from 'commander'
+import { Argument, Command, CommanderError, Option } from 'commander'
 import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { addAbortSignal } from 'node:stream'
@@ -8,6 +8,7 @@ import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOpti
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
+import { completionCandidates, completionScripts, completionShells, type CompletionShell } from './completion.js'
 import { smartInstall } from './install.js'
 import { discover, locateRuntime, profileEnvironment, profileInstallation, type Discovery } from './discovery.js'
 import { withClient, withSession, requireMethod } from './client.js'
@@ -141,6 +142,21 @@ for (const [entry, description] of [
   program.command(`${entry} [args...]`).description(description!)
     .action(() => { throw inputError('Place CTL global options before the official command.') })
 }
+
+program.command('completion').description('Generate local shell completion setup')
+  .addArgument(new Argument('<shell>').choices([...completionShells]))
+  .action((shell: CompletionShell) => {
+    if (program.opts<GlobalOptions>().json) throw inputError('Shell completion emits source code; omit --json.')
+    process.stdout.write(completionScripts[shell])
+  })
+program.command('__complete', { hidden: true })
+  .addArgument(new Argument('<shell>').choices([...completionShells]))
+  .argument('<prefix>')
+  .argument('[words...]')
+  .action((shell: CompletionShell, prefix: string, words: string[]) => {
+    const candidates = completionCandidates(program, shell, prefix, words)
+    if (candidates.length) process.stdout.write(candidates.join('\n') + '\n')
+  })
 
 const skills = program.command('skills').description('Manage the local bundled Agent Skill (offline, independent of DSH)')
   .option('--agent <type>', 'Repeatable: universal (DSH, Codex, OpenCode, ...) or claude-code', (value: string, previous: string[]) => [...previous, value], [])

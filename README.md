@@ -48,6 +48,26 @@ dsh-pi-ctl --json doctor --online
 `--reporter=<mode>`，其他 pnpm 参数使用 `plugin` 原样委派。
 TUI 发布兼容性不等于 Native SDK/Host 兼容性。
 
+### Shell 补全（可选）
+
+安装 CTL 后，可按 Shell 加载以下脚本（Zsh 在 `compinit` 后执行）：
+
+```bash
+dsh-pi-ctl completion bash > ~/.dsh-pi-ctl-completion.bash
+source ~/.dsh-pi-ctl-completion.bash
+```
+
+```zsh
+source <(dsh-pi-ctl completion zsh)
+```
+
+```fish
+dsh-pi-ctl completion fish | source
+```
+
+补全仅提供 CTL 本地命令名和选项名，不需要 DSH、Host 或网络；不补全委派后的参数或资源 ID。
+如需持久生效，请自行配置 Shell 启动文件。
+
 ## 启动 PiTUI
 
 ```sh

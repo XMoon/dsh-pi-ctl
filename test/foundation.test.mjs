@@ -16,6 +16,65 @@ test('help and version do not load a missing configuration or runtime', () => {
   expect(scene.calls()).toEqual([])
 })
 
+test('completion emits local shell source without configuration or runtime', () => {
+  const file = join(scene.root, 'missing.toml')
+  const run = args => scene.run(['--config', file, ...args], { PATH: '/nonexistent' })
+  for (const [shell, registration] of [['bash', 'complete -F'], ['zsh', 'compdef'], ['fish', 'complete -c']]) {
+    const result = run(['completion', shell])
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toBe('')
+    expect(result.stdout).toContain(registration)
+    expect(result.stdout).toMatch(/\n$/)
+    expect(result.stdout).not.toMatch(/^\s*\{/)
+  }
+  const invalid = run(['completion', 'powershell'])
+  expect(invalid.status).toBe(2)
+  expect(invalid.stderr).toContain('powershell')
+  const json = run(['--json', 'completion', 'bash'])
+  expect(json.status).toBe(2)
+  expect(JSON.parse(json.stdout).code).toBe('CTL_INVALID_INPUT')
+  const help = run(['--help'])
+  expect(help.status).toBe(0)
+  expect(help.stdout).toContain('completion')
+  expect(help.stdout).not.toContain('__complete')
+  expect(existsSync(file)).toBe(false)
+  expect(scene.calls()).toEqual([])
+})
+
+test('completion follows registered commands and options without crossing delegation or consuming values as commands', () => {
+  const file = join(scene.root, 'missing.toml')
+  const query = (shell, prefix, ...words) => {
+    const result = scene.run(['--config', file, '__complete', '--', shell, prefix, ...words], { PATH: '/nonexistent' })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stderr).toBe('')
+    return result.stdout.split('\n').filter(Boolean)
+  }
+  for (const [prefix, words, candidate] of [
+    ['se', [], 'session'], ['--pro', [], '--profile'], ['--cont', [], '--continue'],
+    ['se', ['--profile', 'chosen', 'session'], 'send'],
+    ['sen', ['--profile=chosen', 'session'], 'send'],
+    ['sen', ['--profile', '=', 'chosen', 'session'], 'send'],
+    ['sen', ['--config', 'a b', 'session'], 'send'],
+    ['se', ['subagent', 'models'], 'set'],
+    ['--ag', ['skills', 'install'], '--agent'],
+    ['sh', ['skills', '--agent', 'session'], 'show'],
+    ['--att', ['session', 'send', 'id'], '--attachment'],
+    ['--att', ['session', 'send', 'id', '--attachment', '{"path":"a b"}'], '--attachment'],
+  ]) expect(query('bash', prefix, ...words), JSON.stringify(words)).toContain(candidate)
+  for (const words of [
+    ['--profile'], ['--profile', '='], ['session', 'send', 'id', '--attachment'],
+    ['session', '--'], ['session', 'unknown'], ['--unknown'], ['help'], ['--version'],
+    ['tui'], ['daemon'], ['web'], ['acp'], ['plugin'], ['-c'], ['--continue'], ['--session=abc'], ['--preset'],
+  ]) expect(query('bash', '--pro', ...words), JSON.stringify(words)).toEqual([])
+  for (const shell of ['bash', 'zsh', 'fish']) {
+    expect(query(shell, 'f', 'completion')).toEqual(['fish'])
+    expect(query(shell, 'sen', '--profile=chosen', 'session')).toContain('send')
+  }
+  expect(query('bash', '')).not.toContain('__complete')
+  expect(existsSync(file)).toBe(false)
+  expect(scene.calls()).toEqual([])
+})
+
 test('local config manages an explicit file without DSH, preserves other fields and reports effective overrides', () => {
   const file = join(scene.root, 'fresh', 'config.toml')
   const run = (args, env = {}) => scene.run(['--config', file, '--json', 'config', ...args], { PATH: '/nonexistent', ...env })
