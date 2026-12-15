@@ -11,11 +11,12 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
 - Node.js 24.9 或以上的 24.x，Linux、macOS 或 Windows x64，已安装 DSH。Windows Native 命令限同用户、本地固定 NTFS Profile。
 - 启动需要已安装并启用 [PiTUI](https://github.com/XMoon/dsh-pi-tui) 的 Profile，
   TUI 遵循 PiTUI 的 backend 配置。首次安装可使用下方 `install` 命令。
-- Native 业务命令另需 DSH `0.2.2-rc.5`、支持 API 1 和 Host protocol
-  `dsh-pi-tui/local/3` 的 PiTUI Native Client，以及同用户运行的 Daemon。
+- Native 业务命令另需所选 Profile 实际安装的稳定版 PiTUI（>=0.6.0）及其 Native API 1，
+  以及同用户运行的 Daemon。由该 [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/native-client.md)
+  判定 DSH Runtime 与 Host wire 兼容性；不兼容时保留实际错误及非零退出。
+  旧版仍可使用官方启动、管理及安装检查入口，不受 Native 准入限制。
 
-0.1.0 推荐配对：PiTUI 0.6.0 + DSH `0.2.2-rc.5`。
-此配对是 Native 业务命令的推荐运行环境，不改变普通启动、安装及升级的兼容性判定。
+0.1.0 首发推荐配对：PiTUI 0.6.0 + DSH `0.2.2-rc.5`。
 
 ## 安装
 
@@ -132,6 +133,9 @@ dsh-pi-ctl session list
 
 `doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
 也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host。
+`doctor --json` 的 `value.nativeCapabilities.baseline` 为 `admitted`、`incompatible`（基础 SDK 合同拒绝）或
+`not-verified`；`features["session.search.content"]` 为 `sdk-present`、`sdk-missing` 或 `not-verified`。
+方法存在不代表内容索引已启用或 Host 业务可用；非 connected 仍退出 4，以实际业务结果为准。
 `doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
 ## Session 命令

@@ -137,11 +137,19 @@ test('Profile discovery selects only declared enabled owned installations, witho
 })
 
 test('the selected TOML profile owns the SDK and doctor closes the authenticated client', () => {
-  const result = scene.run(['--config', scene.config, 'doctor', '--json'])
-  expect(result.status, result.stderr + result.stdout).toBe(0)
-  const output = JSON.parse(result.stdout)
-  expect(output).toMatchObject({ kind: 'ok', value: { profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, host: { identity: { hostPid: 123 } } } })
-  expect(scene.calls()).toEqual([{ method: 'attach', args: [scene.profile, scene.anchor, scene.dshHome] }, { method: 'close', args: [] }])
+  const manifest = join(scene.sdkDir, 'package.json')
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version: '0.6.0' }))
+  for (const [mode, observed] of [['enabled', 'sdk-present'], ['missing', 'sdk-missing']]) {
+    const start = scene.calls().length
+    const result = scene.run(['--config', scene.config, 'doctor', '--json'], { FIXTURE_SEARCH: mode })
+    expect(result.status, result.stderr + result.stdout).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'ok', value: {
+      profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, sdkVersion: '0.6.0', apiVersion: 1,
+      host: { identity: { hostPid: 123 } },
+      nativeCapabilities: { baseline: 'admitted', features: { 'session.search.content': observed } },
+    } })
+    expect(scene.calls().slice(start)).toEqual([{ method: 'attach', args: [scene.profile, scene.anchor, scene.dshHome] }, { method: 'close', args: [] }])
+  }
 })
 
 test('explicit CLI profile and home win over environment and config; environment wins over config', () => {
@@ -180,8 +188,59 @@ test('a resolved ancestor SDK cannot substitute for the selected profile install
   renameSync(scene.sdkDir, ancestor)
   const result = scene.run(['--config', scene.config, '--json', 'doctor'])
   expect(result.status).toBe(4)
-  expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED' })
+  expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED', value: {
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } },
+  } })
   expect(scene.calls()).toEqual([])
+})
+
+test('the selected package must export the public Native Client entry', () => {
+  const path = join(scene.sdkDir, 'package.json')
+  const pkg = JSON.parse(readFileSync(path, 'utf8'))
+  delete pkg.exports['./native-client']
+  writeFileSync(path, JSON.stringify(pkg))
+  const result = scene.run(['--config', scene.config, '--json', 'doctor'])
+  expect(result.status).toBe(4)
+  expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED', value: {
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } },
+  } })
+  expect(scene.calls()).toEqual([])
+})
+
+test.skipIf(process.platform === 'win32')('a public Native entry must resolve inside its installed package', () => {
+  const entry = join(scene.sdkDir, 'index.mjs')
+  const outside = join(scene.root, 'outside.mjs')
+  renameSync(entry, outside)
+  symlinkSync(outside, entry)
+  const result = scene.run(['--config', scene.config, '--json', 'doctor'])
+  expect(result.status).toBe(4)
+  expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED', value: {
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } },
+  } })
+  expect(scene.calls()).toEqual([])
+})
+
+test('Native admission requires a stable semantic baseline, API 1 and a callable attach export', () => {
+  const path = join(scene.sdkDir, 'package.json')
+  const pkg = JSON.parse(readFileSync(path, 'utf8'))
+  const entry = join(scene.sdkDir, 'index.mjs')
+  const source = readFileSync(entry, 'utf8')
+  for (const [version, module] of [
+    ['0.5.9', source],
+    ['0.6.1-rc.1', source],
+    ['1.0.0', source.replace('NATIVE_CLIENT_API_VERSION = 1', 'NATIVE_CLIENT_API_VERSION = 2')],
+    ['1.0.0', source.replace('export async function attachNativeClient', 'async function attachNativeClient')],
+  ]) {
+    writeFileSync(path, JSON.stringify({ ...pkg, version }))
+    writeFileSync(entry, module)
+    const result = scene.run(['--config', scene.config, '--json', 'doctor'])
+    expect(result.status, result.stdout + result.stderr).toBe(4)
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_SDK_INCOMPATIBLE', value: {
+      sdkVersion: version,
+      nativeCapabilities: { baseline: 'incompatible', features: { 'session.search.content': 'not-verified' } },
+    } })
+    expect(scene.calls()).toEqual([])
+  }
 })
 
 test.skipIf(process.platform === 'win32')('a real package-bin symlink is accepted but a nearby unrelated executable is not', () => {
@@ -215,14 +274,20 @@ test.skipIf(process.platform === 'win32')('recognized package-manager shim targe
   expect(scene.calls().filter(row => row.method === 'attach')).toHaveLength(2)
 })
 
-test('missing host is a failure and old wire compatibility is not silently accepted', () => {
-  const absent = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_HOST: 'absent' })
-  expect(absent.status).toBe(4)
-  expect(JSON.parse(absent.stdout)).toMatchObject({ code: 'NATIVE_CLIENT_HOST_UNAVAILABLE' })
-  const old = scene.run(['--config', scene.config, '--json', 'host', 'status'], { FIXTURE_PROTOCOL: 'dsh-pi-tui/local/2' })
-  expect(old.status).toBe(4)
-  expect(JSON.parse(old.stdout)).toMatchObject({ code: 'CTL_SDK_PROTOCOL' })
-  expect(scene.calls().map(row => row.method)).toEqual(['attach', 'attach', 'close'])
+test('doctor preserves the SDK host and wire refusal without observing capabilities', () => {
+  for (const [env, code] of [
+    [{ FIXTURE_HOST: 'absent' }, 'NATIVE_CLIENT_HOST_UNAVAILABLE'],
+    [{ FIXTURE_ATTACH_ERROR: 'HOST_PROTOCOL_INCOMPATIBLE' }, 'HOST_PROTOCOL_INCOMPATIBLE'],
+  ]) {
+    const start = scene.calls().length
+    const result = scene.run(['--config', scene.config, '--json', 'doctor'], env)
+    expect(result.status).toBe(4)
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code, value: {
+      apiVersion: 1,
+      nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } },
+    } })
+    expect(scene.calls().slice(start).map(row => row.method)).toEqual(['attach'])
+  }
 })
 
 test('status and doctor preserve a disconnected carrier identity instead of claiming readiness', () => {
@@ -231,19 +296,39 @@ test('status and doctor preserve a disconnected carrier identity instead of clai
   expect(JSON.parse(status.stdout)).toMatchObject({ kind: 'ok', value: { transport: 'reconnecting', identity: { hostPid: 123 } } })
   const doctor = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_TRANSPORT: 'reconnecting' })
   expect(doctor.status).toBe(4)
-  expect(JSON.parse(doctor.stdout)).toMatchObject({ kind: 'ok', value: { host: { transport: 'reconnecting', identity: { hostPid: 123 } } } })
+  expect(JSON.parse(doctor.stdout)).toMatchObject({ kind: 'ok', value: {
+    host: { transport: 'reconnecting', identity: { hostPid: 123 } },
+    nativeCapabilities: { baseline: 'admitted', features: { 'session.search.content': 'sdk-present' } },
+  } })
+  const failed = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_STATUS: 'unavailable' })
+  expect(failed.status).toBe(4)
+  expect(JSON.parse(failed.stdout)).toMatchObject({ kind: 'error', code: 'NATIVE_CLIENT_FATAL', value: {
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } },
+  } })
+  expect(scene.calls().map(row => row.method)).toEqual(['attach', 'close', 'attach', 'close', 'attach', 'close'])
 })
 
-test('doctor reports local installation facts despite an incompatible Native runtime', () => {
+test('the installed SDK decides Runtime and wire compatibility, while doctor preserves local facts', () => {
   const pkg = JSON.parse(readFileSync(scene.anchor, 'utf8'))
   writeFileSync(scene.anchor, JSON.stringify({ ...pkg, version: '0.2.1-rc.5' }))
-  const result = scene.run(['--config', scene.config, '--json', 'doctor'])
+  const run = (args, env) => scene.run(['--config', scene.config, '--json', ...args], env)
+  const result = run(['doctor'], { FIXTURE_ATTACH_ERROR: 'NATIVE_CLIENT_UNSUPPORTED_DSH' })
   expect(result.status).toBe(4)
   expect(JSON.parse(result.stdout)).toMatchObject({
-    code: 'CTL_DISCOVERY_FAILED',
-    value: { dshVersion: '0.2.1-rc.5', sdkVersion: '1.0.0', tui: { installed: true, enabled: true, compatibility: 'not-checked' } },
+    code: 'NATIVE_CLIENT_UNSUPPORTED_DSH',
+    value: { dshVersion: '0.2.1-rc.5', sdkVersion: '1.0.0', tui: { installed: true, enabled: true, compatibility: 'not-checked' },
+      nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } },
+    },
   })
-  expect(scene.calls()).toEqual([])
+  expect(scene.calls()).toEqual([{ method: 'attach', args: [scene.profile, scene.anchor, scene.dshHome] }])
+  const env = { FIXTURE_PROTOCOL: 'fixture/compatible-wire' }
+  const list = run(['session', 'list'], env)
+  expect(list.status, list.stdout + list.stderr).toBe(0)
+  expect(JSON.parse(list.stdout)).toMatchObject({ kind: 'ok', value: [{ sessionId: 'one' }] })
+  const status = run(['host', 'status'], env)
+  expect(status.status, status.stdout + status.stderr).toBe(0)
+  expect(JSON.parse(status.stdout)).toMatchObject({ kind: 'ok', value: { identity: { protocol: env.FIXTURE_PROTOCOL } } })
+  expect(scene.calls().map(row => row.method)).toEqual(['attach', 'attach', 'listSessions', 'close', 'attach', 'close'])
 })
 
 test('doctor with no Profile reports actual candidates without persisting or attaching', () => {
