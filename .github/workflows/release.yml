@@ -33,7 +33,7 @@ jobs:
       - name: Publish the checked artifact
         run: |
           set -euo pipefail
-          package="candidate/xmoon76-dsh-pi-ctl-${GITHUB_REF_NAME#v}.tgz"
+          package="./candidate/xmoon76-dsh-pi-ctl-${GITHUB_REF_NAME#v}.tgz"
           sha256sum "$package"
           npm publish "$package" --access public --registry=https://registry.npmjs.org
 
