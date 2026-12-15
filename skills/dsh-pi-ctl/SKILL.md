@@ -21,6 +21,7 @@ the reason. Do not install/upgrade plugins, change profiles, start/restart
 the Host or enable its search index without separate authorization.
 
 The bare CLI is a human TUI launcher. Agents should always specify a command.
+`completion <bash|zsh|fish>` emits raw source only for human shell setup, without `--json` or a Host.
 Official `tui`, `daemon`, `web`, `acp` and `plugin` delegation uses upstream
 output and exit status, not CTL JSON; put CTL global options before the route.
 Use `--json upgrade --check` or `--json doctor --online` for an explicitly

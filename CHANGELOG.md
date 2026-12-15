@@ -1,5 +1,15 @@
 # Changelog / 更新日志
 
+## Unreleased
+
+### English
+
+- Optional Bash, Zsh and Fish completion for local CTL command and option names, without DSH or a running Host.
+
+### 简体中文
+
+- 支持可选的 Bash、Zsh 和 Fish 本地命令名及选项名补全，无需 DSH 或运行中的 Host。
+
 ## 0.1.0
 
 ### English

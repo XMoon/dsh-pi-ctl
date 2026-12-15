@@ -56,6 +56,27 @@ Smart install accepts `--save-exact`, `--no-progress` and
 `--reporter=<mode>` after `--`; use `plugin` for arbitrary pnpm options.
 TUI release compatibility does not imply Native SDK/Host compatibility.
 
+### Shell completion (optional)
+
+After installing CTL, load the script for your shell (after `compinit` for Zsh):
+
+```bash
+dsh-pi-ctl completion bash > ~/.dsh-pi-ctl-completion.bash
+source ~/.dsh-pi-ctl-completion.bash
+```
+
+```zsh
+source <(dsh-pi-ctl completion zsh)
+```
+
+```fish
+dsh-pi-ctl completion fish | source
+```
+
+Completion offers local CTL command and option names without DSH, a Host, or
+network access. It does not complete delegated arguments or resource IDs.
+Configure your shell startup files yourself if you want persistent setup.
+
 ## Launch PiTUI
 
 ```sh
