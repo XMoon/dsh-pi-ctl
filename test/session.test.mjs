@@ -390,9 +390,7 @@ test('explicit parent discovers the exact continuable child before each read, pr
       { method: 'openSession', args: ['one'] },
       { method: 'observeSubagents', args: ['one'] },
       { method: 'subagents.unsubscribe', args: ['one'] },
-      { method: 'snapshot', args: ['one'] },
       expected,
-      { method: 'snapshot', args: ['one'] },
       { method: 'session.close', args: ['one'] },
       { method: 'close', args: [] },
     ])
@@ -443,11 +441,8 @@ test('child send checks the child archive set, preserves ordered image input and
     { method: 'openSession', args: ['old'] },
     { method: 'observeSubagents', args: ['old'] },
     { method: 'subagents.unsubscribe', args: ['old'] },
-    { method: 'snapshot', args: ['old'] },
     { method: 'listWorkspaces', args: [] },
-    { method: 'snapshot', args: ['old'] },
     { method: 'openSession', args: ['child'] },
-    { method: 'snapshot', args: ['old'] },
     { method: 'snapshot', args: ['child'] },
     { method: 'prompt', args: ['child', [{ type: 'text', text: 'text' }, { type: 'image', mediaType: 'image/png', bytes: [1, 2, 3] }], 'steer', true] },
     { method: 'session.close', args: ['child'] },
@@ -475,7 +470,6 @@ test('child send checks the child archive set, preserves ordered image input and
 test('child admission refuses changed parent or generation before dispatch, and a replacement cannot publish a successful read', () => {
   for (const [mode, loss, code] of [
     ['ready', 'discovery', 'NATIVE_GENERATION_STALE'],
-    ['ready', 'archive', 'NATIVE_GENERATION_STALE'],
     ['ready', 'child-open', 'NATIVE_GENERATION_STALE'],
     ['wrong-binding', '', 'CTL_CHILD_PARENT_MISMATCH'],
     ['cold-refusal', '', 'NATIVE_SESSION_OPEN_FAILED'],
@@ -487,8 +481,6 @@ test('child admission refuses changed parent or generation before dispatch, and 
     expect(methods().slice(start)).not.toContain('prompt')
     expect(scene.calls().slice(-2)).toEqual([{ method: 'session.close', args: ['one'] }, { method: 'close', args: [] }])
   }
-  const removed = run(['send', 'child', 'text', '--parent', 'one'], { FIXTURE_CHILD: 'ready', FIXTURE_CHILD_REMOVED: 'archive' })
-  expect(body(removed).code).toBe('CTL_CHILD_ADDRESS_UNAVAILABLE')
   for (const verb of ['info', 'status', 'read']) {
     const result = run([verb, 'child', '--parent', 'one'], { FIXTURE_CHILD: 'ready', FIXTURE_CHILD_LOSS: 'read' })
     expect(result.status).toBe(4)

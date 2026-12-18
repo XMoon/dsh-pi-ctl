@@ -62,6 +62,24 @@ test('malformed or unreadable attachments fail before Host attach and command li
   expect(scene.calls()).toEqual([])
 })
 
+test('image mediaType validation is delegated to the SDK and returns its input error', () => {
+  const image = join(scene.root, 'picture.bmp')
+  writeFileSync(image, Buffer.from([66, 77]))
+  const descriptor = JSON.stringify({ type: 'image', path: image, mediaType: 'image/bmp' })
+  for (const args of [
+    ['session', 'send', 'one', '--attachment', descriptor],
+    ['command', 'run', 'one', '/inspect', '--attachment', descriptor],
+  ]) {
+    const result = run(args)
+    expect(result.status, result.stdout + result.stderr).toBe(2)
+    expect(body(result)).toMatchObject({ kind: 'error', code: 'NATIVE_CLIENT_INVALID_INPUT' })
+  }
+  expect(scene.calls().map(row => row.method)).toEqual([
+    'attach', 'listWorkspaces', 'openSession', 'session.close', 'close',
+    'attach', 'listWorkspaces', 'openSession', 'command', 'session.close', 'close',
+  ])
+})
+
 test('Host file range and full image reference remain passive; bytes are lossless base64 with actual metadata', () => {
   const file = run(['file', 'read', 'one', '../host-only.bin', '--base-file', '/host/path/base.md', '--offset', '6', '--length', '4'])
   expect(file.status, file.stdout + file.stderr).toBe(0)

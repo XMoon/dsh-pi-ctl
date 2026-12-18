@@ -22,22 +22,10 @@ function questionAnswer(input: Input, request: NativeQuestionRequest): NativeQue
   for (const answer of input.answers) {
     if (!record(answer) || !onlyKeys(answer, ['id', 'selected', 'custom'])
       || typeof answer.id !== 'string' || seen.has(answer.id)
+      || !request.questions.some(question => question.id === answer.id)
       || !Array.isArray(answer.selected) || !answer.selected.every((value: unknown) => typeof value === 'string')
       || (answer.custom !== undefined && typeof answer.custom !== 'string')) return
-    const item = request.questions.find(question => question.id === answer.id)
-    if (!item) return
     const selected: string[] = answer.selected
-    if ((!item.multiSelect && selected.length > 1) || selected.some(label => !item.options?.some(option => option.label === label))) return
-    if (item.intent?.kind === 'approval') {
-      if (answer.custom !== undefined || selected.length !== 1
-        || (selected[0] !== item.intent.approve && selected[0] !== item.intent.reject)
-        || selected[0] === item.intent.always) return
-    }
-    if (item.intent?.kind === 'plan-review') {
-      // Official Plan mode treats custom feedback as a decline, not approval.
-      if (answer.custom === undefined ? selected.length !== 1
-        : selected.includes(item.intent.approve) || !answer.custom.trim()) return
-    }
     seen.add(answer.id)
     answers.push({ id: answer.id, selected, ...(answer.custom === undefined ? {} : { custom: answer.custom }) })
   }
