@@ -1,5 +1,23 @@
 # Changelog / 更新日志
 
+## Unreleased
+
+### English
+
+- Node.js engine range now matches PiTUI (`^24.22.3 || >=26.13.1`), with the pinned mise toolchain on Node 24.22.3.
+- Compatibility checks evaluate prerelease DSH peers, no longer block on a separate recommended-DSH npm lookup, and accept source overrides via `--registry` / `--compat-matrix-root` or `DSH_PI_CTL_REGISTRY` / `DSH_PI_CTL_COMPAT_MATRIX_ROOT`. Independent HTTPS CDN tarballs are accepted for mirrors.
+- `interact` returns the actual rejected/unknown exit code, Commander usage errors emit one result in JSON/non-TTY modes, `session read` leaves message-window bounds to the SDK, and implicit default DSH homes are not persisted into `config.toml`.
+- Launcher discovery accepts standard POSIX shell shims and npm/pnpm/Aube/cmd-shim Windows wrappers by binding the referenced relative target to the installed `@deepseek-ai/dsh` package bin.
+- Removed redundant Native method checks and SDK-owned MCP/image/question validation, and simplified the bundled skill installer to a single-file managed copy with lightweight hashes and symlink checks.
+
+### 简体中文
+
+- Node.js 引擎范围对齐 PiTUI（`^24.22.3 || >=26.13.1`），mise 固定工具链升级到 Node 24.22.3。
+- 兼容性检查支持预发布 DSH peer，不再因独立查询推荐 DSH 的 npm 元数据而阻断，并支持用 `--registry` / `--compat-matrix-root` 或 `DSH_PI_CTL_REGISTRY` / `DSH_PI_CTL_COMPAT_MATRIX_ROOT` 覆盖源；镜像源可指向独立 HTTPS CDN 的 tarball。
+- `interact` 返回实际 rejected/unknown 退出码；Commander 用法错误在 JSON/非 TTY 模式下只输出一次；`session read` 将消息窗口边界交给 SDK；不再把隐式默认 DSH Home 写入 `config.toml`。
+- Launcher 发现按引用的相对目标与已安装 `@deepseek-ai/dsh` 包 bin 绑定（并校验包身份），兼容常见 POSIX shell shim 及 Windows npm/pnpm/Aube/cmd-shim wrapper。
+- 移除冗余的 Native 方法检查与重复的 MCP/图片/问题细分校验，并将内置 Skill 安装器简化为带轻量哈希和 symlink 保护的单文件受管副本。
+
 ## 0.1.1
 
 ### English

@@ -110,10 +110,10 @@ profile = "pi-tui-dev"
 `--dsh-home` > `DSH_HOME` > `dsh_home` > DSH 默认 Home。
 `--config <path>` 指定其他 TOML 文件（普通读取时文件必须存在）。
 显式相对路径以调用时的 cwd 解析。未配置 `dsh_anchor` 时从 PATH 上实际选中的
-`dsh` launcher 发现 Runtime；支持合格的包入口 symlink、mise shim 和已识别的
-包管理器 wrapper。不识别的 wrapper 请显式配置 anchor，不会尝试其他安装。
+`dsh` launcher 发现 Runtime；支持合格的包入口 symlink、mise shim、常见 POSIX
+shell shim 和已识别的包管理器 wrapper。不识别的 wrapper 请显式配置 anchor，不会尝试其他安装。
 Native SDK 从该 Home 的所选 Profile 加载，而非 CLI 的依赖目录。
-Windows 支持已识别的 npm/Aube `dsh.cmd` 及 mise `dsh.exe` shim；不执行任意 batch wrapper。
+Windows 支持已识别的 npm/pnpm/Aube/cmd-shim `dsh.cmd` 及 mise `dsh.exe` shim；不执行任意 batch wrapper。
 Unix 委派替换当前进程，Windows 等待官方子进程退出，原样返回其退出码。
 Windows 控制台 Ctrl+C 由系统传递；强制终止进程不等同于受控中断。
 Windows 的 `workspace create` 和 `session create --cwd` 使用原生绝对 Host 路径（如 `C:/work/project`），不改写路径。
@@ -313,9 +313,10 @@ dsh-pi-ctl skills show
 dsh-pi-ctl skills show --files
 ```
 
-`skills show <relative-file>` 原样读取文件清单中的指定资源（默认 `SKILL.md`），
-显式 `--json` 返回 UTF-8 或 base64 数据。安装和更新复制整个 Skill，使用当前 CLI
-自带的内容，不联网、不依赖 DSH，也不保证运行中的 Agent 自动加载。
+`skills show <relative-file>` 读取已打包的相对资源（当前仅 `SKILL.md`），统一按
+UTF-8 文本输出；显式 `--json` 返回 `{ path, encoding: 'utf8', data }`。安装和更新
+管理该单文件 Skill 及轻量安装标记，使用当前 CLI 自带的内容，不联网、不依赖 DSH，
+也不保证运行中的 Agent 自动加载。
 默认用户级根目录为 `~/.agents/skills`（Universal）或 `~/.claude/skills`（Claude Code）；
 可重复 `--agent` 同时选择两种，使用 `--scope project` 安装到当前 Git 项目对应目录，
 或用 `--dir <skills-root>` 指定自定义根（后续管理须再次指定）。

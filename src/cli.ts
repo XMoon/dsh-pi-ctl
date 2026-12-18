@@ -181,8 +181,8 @@ skills.command('show [relative-file]')
     try {
       const targets = skills.opts<SkillOptions>()
       if (targets.agent?.length || targets.scope !== undefined || targets.dir !== undefined) throw inputError('skills show does not accept installation targets.')
-      const result = showSkill(path, Boolean(options.files), json, Boolean(process.stdout.isTTY))
-      if (Buffer.isBuffer(result)) process.stdout.write(result)
+      const result = showSkill(path, Boolean(options.files), json)
+      if (typeof result === 'string') process.stdout.write(result)
       else output(result)
     } catch (error) {
       if (json || options.files) throw error

@@ -72,22 +72,14 @@ test('bundled skill help and raw entry are available without DSH or valid CLI co
   expect(readdirSync(home)).toEqual(['.config'])
 })
 
-test('shows, installs and synchronizes complete multi-file bundles without executing resources', () => {
+test('shows, installs and synchronizes the bundled skill and skips unchanged updates', () => {
   const { pkg, skill } = copiedPackage()
-  const script = join(skill, 'scripts/check.sh')
-  const guide = join(skill, 'references/nested/guide.md')
-  const asset = Buffer.from([0, 255, 9, 128])
-  write(script, '#!/bin/sh\ntouch "' + join(root, 'executed') + '"\n', 0o755)
-  write(guide, '# Guide 世界\n')
-  write(join(skill, 'references/retired.md'), 'old only')
-  write(join(skill, 'assets/data.bin'), asset)
-  const listed = result(['show', '--files']).value.files
-  expect(listed).toEqual(contents(skill).map(([path]) => path).sort())
-  expect(run(['skills', 'show', 'references/nested/guide.md']).stdout).toEqual(readFileSync(guide))
-  expect(run(['skills', 'show', 'scripts/check.sh']).stdout).toEqual(readFileSync(script))
-  expect(run(['skills', 'show', 'assets/data.bin']).stdout).toEqual(asset)
-  expect(result(['show', 'assets/data.bin']).value).toEqual({ path: 'assets/data.bin', encoding: 'base64', data: asset.toString('base64') })
-  expect(result(['show', 'references/nested/guide.md']).value.data).toBe(readFileSync(guide, 'utf8'))
+  const entry = join(skill, 'SKILL.md')
+  const original = readFileSync(entry)
+  expect(result(['show', '--files']).value.files).toEqual(['SKILL.md'])
+  expect(run(['skills', 'show']).stdout).toEqual(original)
+  expect(run(['skills', 'show', 'SKILL.md']).stdout).toEqual(original)
+  expect(result(['show']).value).toEqual({ path: 'SKILL.md', encoding: 'utf8', data: original.toString() })
   const outside = join(root, 'outside-secret')
   write(outside, 'not a bundled file')
   for (const path of [outside, '../package.json', './SKILL.md', 'references/../SKILL.md', 'references\\nested\\guide.md', 'references', 'missing.md', '']) {
@@ -97,39 +89,27 @@ test('shows, installs and synchronizes complete multi-file bundles without execu
   }
   result(['show', 'SKILL.md', '--files'], 2)
   result(['show', '--agent', 'universal'], 2)
-  if (process.platform === 'win32') {
-    const linked = join(root, 'linked-dir')
-    write(join(linked, 'secret'), 'not a bundled file')
-    symlinkSync(linked, join(skill, 'link'), 'junction')
-  } else symlinkSync(outside, join(skill, 'link'))
-  expect(run(['skills', 'show', 'link'], 4).stdout.length).toBe(0)
-  result(['install', '--agent', 'universal'], 4)
-  expect(existsSync(universal)).toBe(false)
-  rmSync(join(skill, 'link'))
-  const entry = readFileSync(join(skill, 'SKILL.md'))
-  rmSync(join(skill, 'SKILL.md'))
+  rmSync(entry)
   result(['show', '--files'], 4)
-  write(join(skill, 'SKILL.md'), entry)
+  result(['install', '--dir', dirname(skill)], 4)
+  write(entry, original)
   result(['install', '--dir', dirname(skill)], 4)
   expect(result(['install', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'up-to-date', action: 'installed', installedVersion: actualVersion })
-  expect(contents(universal)).toEqual(contents(skill))
+  expect(readFileSync(join(universal, 'SKILL.md'))).toEqual(original)
 
-  // Simulate a different installed CTL package (including a downgrade).
+  // Simulate a different installed CTL package with changed bundled content.
   const manifest = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'))
   const otherVersion = '0.0.9'
   write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: otherVersion }))
-  write(guide, '# Updated guide\n')
-  chmodSync(script, 0o644)
-  rmSync(join(skill, 'references/retired.md'))
-  write(join(skill, 'references/new.md'), 'new')
+  const updatedEntry = Buffer.concat([original, Buffer.from('\nUpdated guide\n')])
+  write(entry, updatedEntry)
   expect(result([]).value.items[0].state).toBe('outdated')
   expect(result(['install', '--agent', 'universal'], 1).value.items[0].state).toBe('outdated')
   const updated = result(['update']).value.items
   expect(updated[0]).toMatchObject({ state: 'up-to-date', action: 'updated', previousVersion: actualVersion, installedVersion: otherVersion })
   expect(updated[1]).toMatchObject({ state: 'not-installed', action: 'skipped' })
-  expect(contents(universal)).toEqual(contents(skill))
+  expect(readFileSync(join(universal, 'SKILL.md'))).toEqual(updatedEntry)
   expect(existsSync(claude)).toBe(false)
-  expect(existsSync(join(root, 'executed'))).toBe(false)
   const before = readFileSync(join(universal, marker))
   const ino = statSync(universal).ino
   write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: '9.0.0' }))
@@ -195,35 +175,35 @@ test('deduplicates explicitly configured roots that resolve to the same real dir
   expect(result(['update']).value.items[0].action).toBe('unchanged')
 })
 
-test('refuses to overwrite or uninstall locally modified skill contents and preserves neighboring skills', () => {
+test('refuses to overwrite or uninstall locally modified or structurally unmanaged skill contents and preserves neighboring skills', () => {
   result(['install', '--agent', 'universal'])
   const neighbor = join(dirname(universal), 'other/SKILL.md')
   write(neighbor, 'neighbor')
   const path = join(universal, 'SKILL.md')
   const original = readFileSync(path)
   const record = readFileSync(join(universal, marker))
-  const rejectModified = (operations = ['update']) => {
+  const reject = (state, operations = ['update']) => {
     const before = contents(universal)
-    expect(result([]).value.items[0].state).toBe('modified')
+    expect(result([]).value.items[0].state).toBe(state)
     for (const operation of operations) {
-      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({ state: 'modified', action: 'failed' })
+      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({ state, action: 'failed' })
       expect(contents(universal)).toEqual(before)
       expect(readFileSync(join(universal, marker))).toEqual(record)
     }
   }
   write(path, 'user edited content')
-  rejectModified(['install', 'update', 'uninstall'])
+  reject('modified', ['install', 'update', 'uninstall'])
   write(path, original)
   write(join(universal, 'local-notes.md'), 'user notes')
-  rejectModified()
+  reject('unmanaged', ['install', 'update', 'uninstall'])
   rmSync(join(universal, 'local-notes.md'))
   if (process.platform !== 'win32') {
     chmodSync(path, 0o755)
-    rejectModified()
+    expect(result([]).value.items[0].state).toBe('up-to-date')
     chmodSync(path, 0o644)
   }
   rmSync(path)
-  rejectModified()
+  reject('unmanaged', ['install', 'update', 'uninstall'])
   write(path, original)
   expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({ action: 'uninstalled', state: 'not-installed' })
   expect(result(['uninstall', '--agent', 'universal']).value.items[0].action).toBe('unchanged')

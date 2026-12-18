@@ -7,8 +7,9 @@ description: Discover, inspect, message, observe and reconcile existing DeepSeek
 
 This skill ships with the CLI. Use `dsh-pi-ctl skills update` after upgrading
 CTL to sync managed copies, or read the current bundled instructions directly
-with `dsh-pi-ctl skills show`. List supporting resources with `skills show --files`
-and read them with `skills show <relative-file>` as needed. Local skill
+with `dsh-pi-ctl skills show`. List bundled files with `skills show --files`
+and read listed relative files with `skills show <relative-file>` (currently
+only `SKILL.md`). Local skill
 management (`skills`) is independent of the Host's Session skill catalog
 (`skill list ID`).
 

@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
-import { chmod, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +10,9 @@ import { terminalText, type Result } from './output.js'
 const name = 'dsh-pi-ctl'
 const source = '@xmoon76/dsh-pi-ctl'
 const marker = '.dsh-pi-ctl-install.json'
+const skillFile = 'SKILL.md'
 const bundleRoot = fileURLToPath(new URL('../skills/dsh-pi-ctl/', import.meta.url))
+const bundlePath = join(bundleRoot, skillFile)
 const agents = ['universal', 'claude-code'] as const
 type Agent = typeof agents[number]
 type Operation = 'status' | 'install' | 'update' | 'uninstall'
@@ -20,67 +21,31 @@ type Action = 'installed' | 'updated' | 'uninstalled' | 'unchanged' | 'skipped' 
 export type SkillOptions = { agent?: string[]; scope?: string; dir?: string }
 type Target = { agent: Agent | 'custom'; scope: 'user' | 'project' | 'custom'; path: string }
 type Item = Target & { state: State; installedVersion?: string; action?: Action; code?: string; message?: string }
-type FileEntry = { bytes: Buffer; executable: boolean }
-type Tree = Map<string, FileEntry>
-type RecordFile = { schema: 1; source: typeof source; version: string; digest: string }
+type RecordFile = { schema: 1; source: typeof source; version: string; sha256: string }
 
-function unsupported(path: string): CliError {
-  return new CliError('CTL_SKILL_UNSUPPORTED_TREE', `Not a regular skill file or directory: ${path}`, 1)
-}
+const sha = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
 
-// Shared actual tree for enumeration, content comparison and copying. Do not
-// follow symlinks, including the root of the skill itself.
-function readTree(root: string, installed = false): Tree {
-  const files: Tree = new Map()
-  function walk(dir: string, prefix: string): void {
-    if (!lstatSync(dir).isDirectory()) throw unsupported(dir)
-    for (const entry of readdirSync(dir)) {
-      if (installed && prefix === '' && entry === marker) continue
-      const path = join(dir, entry)
-      if (!installed && (entry === marker || entry.includes('\\'))) throw unsupported(path)
-      const rel = prefix + entry
-      const stat = lstatSync(path)
-      if (stat.isDirectory()) walk(path, rel + '/')
-      else if (stat.isFile()) files.set(rel, { bytes: readFileSync(path), executable: Boolean(stat.mode & 0o111) })
-      else throw unsupported(path)
-    }
-  }
-  walk(root, '')
-  return new Map([...files.keys()].sort().map(path => [path, files.get(path)!]))
-}
-
-function bundle(): Tree {
+function bundle(): { bytes: Buffer; text: string } {
   try {
-    const files = readTree(resolve(bundleRoot))
-    if (!files.has('SKILL.md')) throw new Error('Missing SKILL.md')
-    return files
+    const bytes = readFileSync(bundlePath)
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    return { bytes, text }
   } catch (error) {
     throw new CliError('CTL_SKILL_BUNDLE', `Invalid bundled skill: ${messageOf(error)}`)
   }
 }
 
-const sha = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
-function digest(files: Tree): string {
-  return sha(JSON.stringify([...files].map(([path, file]) => [path, file.executable, sha(file.bytes)])))
-}
-
-export function showSkill(path: string | undefined, list: boolean, json: boolean, tty: boolean): Result | Buffer {
+export function showSkill(path: string | undefined, list: boolean, json: boolean): Result | string {
   if (list && path !== undefined) throw inputError('Choose a file or --files, not both.')
-  const files = bundle()
-  if (list) return { kind: 'ok', value: { name, files: [...files.keys()] } }
-  const requested = path ?? 'SKILL.md'
+  const { text } = bundle()
+  if (list) return { kind: 'ok', value: { name, files: [skillFile] } }
+  const requested = path ?? skillFile
   if (requested.includes('\\') || requested.includes('\0') || requested.split('/').some(part => part === '' || part === '.' || part === '..')) {
     throw inputError('Expected a relative file path from skills show --files.')
   }
-  const file = files.get(requested)
-  if (!file) throw inputError(`No bundled skill file: ${requested}. Use skills show --files.`)
-  let text: string | undefined
-  if (!file.bytes.includes(0)) {
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file.bytes) } catch { /* binary resource */ }
-  }
-  if (json) return { kind: 'ok', value: { path: requested, encoding: text === undefined ? 'base64' : 'utf8', data: text ?? file.bytes.toString('base64') } }
-  if (tty && text === undefined) throw inputError('Binary skill file: redirect stdout to a file or use --json skills show.')
-  return file.bytes
+  if (requested !== skillFile) throw inputError(`No bundled skill file: ${requested}. Use skills show --files.`)
+  if (json) return { kind: 'ok', value: { path: requested, encoding: 'utf8', data: text } }
+  return text
 }
 
 function projectRoot(): string {
@@ -136,13 +101,13 @@ async function targets(options: SkillOptions, operation: Operation, allowInterac
 function readRecord(path: string): RecordFile | undefined {
   const stat = lstatSync(path, { throwIfNoEntry: false })
   if (!stat?.isFile()) return undefined
-  const bytes = readFileSync(path)
   let value: unknown
-  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) } catch { return undefined }
+  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path))) } catch { return undefined }
   if (typeof value !== 'object' || value === null) return undefined
-  const r = value as Partial<RecordFile>
-  if (r.schema !== 1 || r.source !== source || typeof r.version !== 'string' || !r.version || typeof r.digest !== 'string' || !/^[a-f0-9]{64}$/.test(r.digest)) return undefined
-  return r as RecordFile
+  const record = value as Partial<RecordFile>
+  if (record.schema !== 1 || record.source !== source || typeof record.version !== 'string' || !record.version
+    || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) return undefined
+  return record as RecordFile
 }
 
 function errorItem(target: Target, error: unknown): Item {
@@ -156,74 +121,45 @@ function inspect(target: Target, current: string): Item {
     if (!stat.isDirectory()) return { ...target, state: 'unmanaged' }
     const record = readRecord(join(target.path, marker))
     if (!record) return { ...target, state: 'unmanaged' }
-    const actual = digest(readTree(target.path, true))
-    const state = actual !== record.digest ? 'modified' : actual === current ? 'up-to-date' : 'outdated'
+    const entries = readdirSync(target.path)
+    if (entries.some(entry => entry !== skillFile && entry !== marker)) return { ...target, state: 'unmanaged' }
+    const skill = join(target.path, skillFile)
+    if (!lstatSync(skill, { throwIfNoEntry: false })?.isFile()) return { ...target, state: 'unmanaged' }
+    const actual = sha(readFileSync(skill))
+    const state = actual !== record.sha256 ? 'modified' : actual === current ? 'up-to-date' : 'outdated'
     return { ...target, state, installedVersion: record.version }
   } catch (error) {
-    if (codeOf(error) === 'CTL_SKILL_UNSUPPORTED_TREE') return { ...target, state: 'unmanaged' }
     return errorItem(target, error)
   }
 }
 
-function ensureAbsent(path: string): void {
-  if (lstatSync(path, { throwIfNoEntry: false })) throw new CliError('CTL_SKILL_CONFLICT', `Target already exists: ${path}`, 1)
-}
-
-async function stageFiles(dir: string, files: Tree, record: RecordFile): Promise<void> {
-  mkdirSync(dir)
-  for (const [path, file] of files) {
-    const dest = join(dir, path)
-    mkdirSync(dirname(dest), { recursive: true })
-    await writeFile(dest, file.bytes)
-    if (file.executable) await chmod(dest, 0o755)
-  }
-  await writeFile(join(dir, marker), JSON.stringify(record) + '\n')
-}
-
-// Only the current invocation owns this staging/backup directory. A failed
-// publication must never erase the previous installation or an outside writer.
-async function change(target: Target, operation: Exclude<Operation, 'status'>, files: Tree, record: RecordFile, signal: AbortSignal): Promise<{ action: Action; error?: unknown }> {
-  const root = dirname(target.path)
-  let scratch: string | undefined
-  let backup: string | undefined
-  let action: Action = 'failed'
-  let failure: unknown
+function atomicWrite(path: string, data: string | Buffer): void {
+  const temp = join(dirname(path), '.' + process.pid + '-' + randomUUID() + '.tmp')
   try {
-    if (signal.aborted) throw inputError('Interrupted before skill change.')
-    if (operation === 'install') mkdirSync(root, { recursive: true })
-    scratch = mkdtempSync(join(root, '.dsh-pi-ctl-'))
-    const staged = join(scratch, 'new')
-    if (operation !== 'uninstall') await stageFiles(staged, files, record)
-    if (signal.aborted) throw inputError('Interrupted before skill publication.')
-    if (operation !== 'install') {
-      const old = join(scratch, 'old')
-      renameSync(target.path, old)
-      backup = old
-    }
-    if (operation !== 'uninstall') {
-      ensureAbsent(target.path)
-      renameSync(staged, target.path)
-    }
-    action = operation === 'install' ? 'installed' : operation === 'update' ? 'updated' : 'uninstalled'
-    backup = undefined // Publication committed; the old directory is now disposable.
-  } catch (error) {
-    failure = error
-    if (backup !== undefined) {
-      try {
-        ensureAbsent(target.path)
-        renameSync(backup, target.path)
-        backup = undefined
-      } catch (restoreError) {
-        failure = new CliError('CTL_SKILL_RECOVERY', `${messageOf(error)}; restore failed: ${messageOf(restoreError)}. Previous skill retained at ${backup}`)
-      }
-    }
+    writeFileSync(temp, data)
+    renameSync(temp, path)
   } finally {
-    if (scratch !== undefined && backup === undefined) {
-      try { rmSync(scratch, { recursive: true }) }
-      catch (error) { failure = new CliError('CTL_SKILL_CLEANUP', `${failure === undefined ? '' : messageOf(failure) + '; '}Cleanup failed at ${scratch}: ${messageOf(error)}`) }
-    }
+    rmSync(temp, { force: true })
   }
-  return { action, ...(failure === undefined ? {} : { error: failure }) }
+}
+
+function change(target: Target, operation: Exclude<Operation, 'status'>, bytes: Buffer, record: RecordFile, signal: AbortSignal): Action {
+  if (signal.aborted) throw inputError('Interrupted before skill change.')
+  const skill = join(target.path, skillFile)
+  const recordPath = join(target.path, marker)
+  if (operation === 'uninstall') {
+    unlinkSync(skill)
+    unlinkSync(recordPath)
+    rmdirSync(target.path)
+    return 'uninstalled'
+  }
+  if (operation === 'install') {
+    mkdirSync(dirname(target.path), { recursive: true })
+    mkdirSync(target.path)
+  }
+  atomicWrite(skill, bytes)
+  atomicWrite(recordPath, JSON.stringify(record) + '\n')
+  return operation === 'install' ? 'installed' : 'updated'
 }
 
 function failed(item: Item, code: string, message: string): Item {
@@ -236,9 +172,9 @@ function inside(root: string, path: string): boolean {
 }
 
 export async function manageSkills(operation: Operation, options: SkillOptions, version: string, allowInteractive: boolean, signal: AbortSignal): Promise<Result> {
-  const files = bundle()
-  const current = digest(files)
-  const record: RecordFile = { schema: 1, source, version, digest: current }
+  const { bytes } = bundle()
+  const current = sha(bytes)
+  const record: RecordFile = { schema: 1, source, version, sha256: current }
   const selected = await targets(options, operation, allowInteractive, signal)
   const actualBundle = realpathSync(bundleRoot)
   const items: Item[] = []
@@ -275,14 +211,19 @@ export async function manageSkills(operation: Operation, options: SkillOptions, 
       report(failed(item, 'CTL_SKILL_OUTDATED', 'Skill is installed with older or different contents. Run skills update.'), 1)
       continue
     }
-    const changed = await change(target, operation, files, record, signal)
-    const after = inspect(target, current)
-    const result = { ...after, action: changed.action, ...(item.installedVersion === undefined ? {} : { previousVersion: item.installedVersion }) }
-    if (changed.error !== undefined) {
-      report({ ...result, code: codeOf(changed.error) ?? 'CTL_SKILL_IO', message: messageOf(changed.error) }, codeOf(changed.error) === 'CTL_SKILL_CONFLICT' ? 1 : 4)
-    } else if (after.state !== (operation === 'uninstall' ? 'not-installed' : 'up-to-date')) {
-      report({ ...result, code: after.code ?? 'CTL_SKILL_READBACK', message: after.message ?? 'Skill publication completed but its current state could not be confirmed.' }, 4)
-    } else report(result)
+    try {
+      const action = change(target, operation, bytes, record, signal)
+      if (operation === 'uninstall') {
+        report({ ...item, state: 'not-installed', action, ...(item.installedVersion === undefined ? {} : { previousVersion: item.installedVersion }) })
+      } else {
+        report({
+          ...target, state: 'up-to-date', installedVersion: version, action,
+          ...(item.installedVersion === undefined ? {} : { previousVersion: item.installedVersion }),
+        })
+      }
+    } catch (error) {
+      report({ ...item, action: 'failed', code: codeOf(error) ?? 'CTL_SKILL_IO', message: messageOf(error) }, codeOf(error) === 'CTL_SKILL_CONFLICT' ? 1 : 4)
+    }
   }
   return { kind: exit === 4 ? 'unavailable' : exit === 1 ? 'rejected' : 'ok', value: { name, version, items } }
 }

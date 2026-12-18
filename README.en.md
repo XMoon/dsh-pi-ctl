@@ -127,11 +127,11 @@ profile = "pi-tui-dev"
 `--dsh-home` > `DSH_HOME` > `dsh_home` > official DSH default.
 `--config <path>` selects a TOML file (ordinary reads require it to exist). Explicit relative paths are
 relative to the invocation cwd. Without `dsh_anchor`, resolve the actual
-selected `dsh` on PATH: qualified package-bin symlinks, mise shims and
-recognized package-manager wrappers. Unknown wrappers require an explicit
+selected `dsh` on PATH: qualified package-bin symlinks, mise shims, common
+POSIX shell shims and recognized package-manager wrappers. Unknown wrappers require an explicit
 installed anchor; other installations are not searched. The SDK belongs to
 the selected Profile under that DSH home, not the CLI's dependencies.
-On Windows, recognized npm/Aube `dsh.cmd` wrappers and mise `dsh.exe` shims
+On Windows, recognized npm/pnpm/Aube/cmd-shim `dsh.cmd` wrappers and mise `dsh.exe` shims
 are supported; arbitrary batch wrappers are not executed. Unix delegation
 replaces the current process; Windows waits for the official child and returns
 its exit code. Windows console Ctrl+C is delivered by the OS; forced process
@@ -372,10 +372,11 @@ dsh-pi-ctl skills show
 dsh-pi-ctl skills show --files
 ```
 
-`skills show <relative-file>` reads any listed resource as raw bytes (default
-`SKILL.md`); explicit `--json` returns UTF-8 or base64 data. Install and update
-copy the complete skill from the current CLI package, offline and without
-DSH. They do not promise live reload by a running agent.
+`skills show <relative-file>` reads a listed bundled resource (currently only
+`SKILL.md`) as UTF-8 text; explicit `--json` returns `{ path, encoding: 'utf8',
+data }`. Install and update manage this single-file skill and its lightweight
+installation marker from the current CLI package, offline and without DSH.
+They do not promise live reload by a running agent.
 User scope defaults to `~/.agents/skills` (Universal) or `~/.claude/skills`
 (Claude Code). Repeat `--agent` to select both, use `--scope project` for the
 corresponding Git project directory, or specify `--dir <skills-root>` (repeat
