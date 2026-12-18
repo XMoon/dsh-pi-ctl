@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { consumer } from './support/consumer.mjs'
 import { formatResult } from '../dist/output.js'
+import { smartInstall } from '../dist/install.js'
 
 const name = '@xmoon76/dsh-pi-tui'
 const old = '0.2.1-rc.5', current = '0.2.2-rc.5'
@@ -44,17 +45,16 @@ beforeEach(() => {
   }))
   // Substitute only external HTTP responses, not the resolver or command.
   writeFileSync(preload, `
-import {readFileSync} from 'node:fs'
+import {appendFileSync, readFileSync} from 'node:fs'
 const data = JSON.parse(readFileSync(${JSON.stringify(metadata)}, 'utf8'))
 globalThis.fetch = async url => {
+  if (process.env.FIXTURE_FETCH_LOG) appendFileSync(process.env.FIXTURE_FETCH_LOG, JSON.stringify(String(url)) + '\\n')
   if (process.env.FIXTURE_NETWORK === 'failed') throw new Error('network unavailable')
-  if (url.includes('registry.npmjs.org')) {
-    if (url.includes('dsh-pi-tui')) return Response.json(data.pack)
-    return Response.json({ name: '@deepseek-ai/dsh', version: '${current}' })
-  }
-  if (url.includes('/v0.5.9/')) return Response.json(data.matrix)
-  if (url.includes('/next-v0.6.0-rc.1/')) return Response.json(data.nextMatrix)
-  if (url.includes('/v0.5.5/')) return new Response('', {status: 404})
+  const path = new URL(url).pathname
+  if (path.endsWith('/' + encodeURIComponent('@xmoon76/dsh-pi-tui'))) return Response.json(data.pack)
+  if (path.endsWith('/v0.5.9/src/dsh-compat-matrix.json')) return Response.json(data.matrix)
+  if (path.endsWith('/next-v0.6.0-rc.1/src/dsh-compat-matrix.json')) return Response.json(data.nextMatrix)
+  if (path.endsWith('/v0.5.5/src/dsh-compat-matrix.json')) return new Response('', {status: 404})
   throw Error('Unexpected URL ' + url)
 }
 `)
@@ -128,10 +128,13 @@ test('a downgrade reports actual installed and target versions and risk, and req
 
 test('older DSH gets the published historical pairing and upgrade advice, but not an implicit install', () => {
   runtime(old)
-  const result = run(['--json', 'install', '--check'])
+  const log = join(scene.root, 'fetch.log')
+  const result = run(['--json', 'install', '--check'], { FIXTURE_FETCH_LOG: log })
   expect(result.status).toBe(0)
   expect(body(result).value).toMatchObject({ target: '0.5.5', historical: true, upgradeDshRecommended: true, recommendedDsh: current })
   expect(body(result).value.guidance.join('\n')).toContain('DSH ' + current)
+  const urls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse)
+  expect(urls.some(url => url.includes('@deepseek-ai/dsh'))).toBe(false)
   const rejected = run(['--profile', 'new', 'install'])
   expect(rejected.status).toBe(1)
   expect(body(rejected).code).toBe('CTL_HISTORICAL_REQUIRES_VERSION')
@@ -192,4 +195,106 @@ test('a matrix match cannot override a mismatched DSH peer or Node engine', () =
   expect(result.status).toBe(1)
   expect(body(result).value.problems).toEqual(expect.arrayContaining([expect.stringContaining('Node'), expect.stringContaining('Required DSH peer')]))
   expect(installerCalls()).toEqual([])
+})
+
+test('prerelease DSH peer ranges are evaluated with prereleases', () => {
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.pack.versions['0.5.9'].peerDependencies = { '@deepseek-ai/dsh-agent': '>=0.2.2-rc.3' }
+  data.matrix.matrix.at(-1).versions.push('0.3.0-rc.3')
+  writeFileSync(metadata, JSON.stringify(data))
+  const peer = join(dirname(dirname(scene.anchor)), 'dsh-agent')
+  mkdirSync(peer, { recursive: true })
+  writeFileSync(join(peer, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-agent', version: '0.3.0-rc.3' }))
+  runtime('0.3.0-rc.3')
+  const result = run(['--json', 'upgrade', '--check'])
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(body(result).value).toMatchObject({ target: '0.5.9', compatible: true, problems: [] })
+})
+
+test('registry and matrix overrides prefer CLI over environment, allow CDN tarballs and forward the normalized registry', () => {
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.pack.versions['0.5.9'].dist.tarball = 'https://cdn.example/dsh-pi-tui-0.5.9.tgz'
+  writeFileSync(metadata, JSON.stringify(data))
+  const log = join(scene.root, 'fetch.log')
+  const cli = run(['--json', 'upgrade', '--check', '--registry', 'https://mirror.example/npm', '--compat-matrix-root', 'https://matrix.example'],
+    { FIXTURE_FETCH_LOG: log, DSH_PI_CTL_REGISTRY: 'https://env.example/', DSH_PI_CTL_COMPAT_MATRIX_ROOT: 'https://env-matrix.example/' })
+  expect(cli.status, cli.stdout + cli.stderr).toBe(0)
+  expect(body(cli).value).toMatchObject({ target: '0.5.9', compatible: true })
+  expect(readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse)).toEqual([
+    'https://mirror.example/npm/%40xmoon76%2Fdsh-pi-tui',
+    'https://matrix.example/v0.5.9/src/dsh-compat-matrix.json',
+  ])
+  writeFileSync(log, '')
+  const env = run(['--json', 'upgrade', '--check'],
+    { FIXTURE_FETCH_LOG: log, DSH_PI_CTL_REGISTRY: 'https://env.example/', DSH_PI_CTL_COMPAT_MATRIX_ROOT: 'https://env-matrix.example' })
+  expect(env.status, env.stdout + env.stderr).toBe(0)
+  expect(readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse)).toEqual([
+    'https://env.example/%40xmoon76%2Fdsh-pi-tui',
+    'https://env-matrix.example/v0.5.9/src/dsh-compat-matrix.json',
+  ])
+  const installed = run(['--profile', 'new', 'install', '--registry', 'https://mirror.example/npm', '--compat-matrix-root', 'https://matrix.example'],
+    { FIXTURE_FETCH_LOG: log })
+  expect(installed.status, installed.stdout + installed.stderr).toBe(0)
+  expect(installerCalls().at(-1)).toEqual([
+    'plugin', '--profile', 'new', '--', 'add', name + '@0.5.9', '--save-exact',
+    '--registry=https://mirror.example/npm/', '--config.@xmoon76:registry=https://mirror.example/npm/',
+  ])
+})
+
+test('invalid source overrides fail before any network request', () => {
+  const log = join(scene.root, 'fetch.log')
+  for (const [args, extra] of [
+    [['install', '--check', '--registry', 'file:///tmp'], {}],
+    [['install', '--check', '--compat-matrix-root', 'ftp://matrix.example/'], {}],
+    [['doctor', '--online', '--registry', ' '], {}],
+    [['upgrade', '--check', '--registry', 'https://user:pass@mirror.example/'], {}],
+    [['upgrade', '--check', '--compat-matrix-root', 'https://matrix.example/?x=1'], {}],
+    [['install', '--check'], { DSH_PI_CTL_REGISTRY: '' }],
+    [['install', '--check'], { DSH_PI_CTL_REGISTRY: 'file:///tmp' }],
+    [['doctor', '--registry', 'https://mirror.example/'], {}],
+  ]) {
+    writeFileSync(log, '')
+    const result = run(['--json', ...args], { FIXTURE_FETCH_LOG: log, ...extra })
+    expect(result.status, `${args.join(' ')}: ${result.stdout}${result.stderr}`).toBe(2)
+    expect(readFileSync(log, 'utf8')).toBe('')
+  }
+})
+
+test('install records only the selected Profile and does not persist an implicit default dsh_home', async () => {
+  const savedEnv = {
+    DSH_HOME: process.env.DSH_HOME,
+    DSH_PI_CTL_PROFILE: process.env.DSH_PI_CTL_PROFILE,
+    DSH_PI_CTL_REGISTRY: process.env.DSH_PI_CTL_REGISTRY,
+    DSH_PI_CTL_COMPAT_MATRIX_ROOT: process.env.DSH_PI_CTL_COMPAT_MATRIX_ROOT,
+  }
+  for (const key of Object.keys(savedEnv)) delete process.env[key]
+  const sdkManifest = join(scene.profileDir, 'node_modules', '@xmoon76', 'dsh-pi-tui', 'package.json')
+  writeFileSync(sdkManifest, JSON.stringify({ ...JSON.parse(readFileSync(sdkManifest, 'utf8')), version: '0.5.9' }))
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = async url => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/' + encodeURIComponent('@xmoon76/dsh-pi-tui'))) return Response.json(data.pack)
+    if (path.endsWith('/v0.5.9/src/dsh-compat-matrix.json')) return Response.json(data.matrix)
+    throw Error('Unexpected URL ' + url)
+  }
+  try {
+    const configPath = join(scene.root, 'default-home.toml')
+    writeFileSync(configPath, `dsh_anchor=${JSON.stringify(scene.anchor)}\n`)
+    const config = {
+      configPath, dshAnchor: scene.anchor, stored: { dsh_anchor: scene.anchor },
+      sources: { profile: 'default', dsh_home: 'default', dsh_anchor: 'file' },
+    }
+    const result = await smartInstall(config, { check: false, upgrade: false, human: true, extra: [] }, new AbortController().signal)
+    expect(result).toMatchObject({ kind: 'ok', value: { profile: scene.profile, changed: false } })
+    const saved = readFileSync(configPath, 'utf8')
+    expect(saved).toContain(`profile = "${scene.profile}"`)
+    expect(saved).not.toContain('dsh_home')
+  } finally {
+    globalThis.fetch = savedFetch
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })

@@ -3,9 +3,8 @@ import semver from 'semver'
 import { SDK, manifest } from './discovery.js'
 import { CliError, inputError } from './errors.js'
 
-export const registry = 'https://registry.npmjs.org/'
-const dshPackage = '@deepseek-ai/dsh'
-const matrixRoot = 'https://raw.githubusercontent.com/XMoon/dsh-pi-tui/'
+export const defaultRegistry = 'https://registry.npmjs.org/'
+const defaultMatrixRoot = 'https://raw.githubusercontent.com/XMoon/dsh-pi-tui/'
 type Release = {
   name: string
   version: string
@@ -18,6 +17,32 @@ type Packument = { 'dist-tags': Record<string, string>; versions: Record<string,
 type Row = { dshFrom: string; tui?: string; versions: string[] }
 type Matrix = { current: { since: string; upgradeDsh: string }; matrix: Row[] }
 type Runtime = { dshAnchor: string; dshVersion: string; nodeVersion: string }
+export interface SourceOptions {
+  registry?: string
+  compatMatrixRoot?: string
+}
+export type Sources = { registry: string; matrixRoot: string }
+
+function normalizeBaseUrl(raw: string, label: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) throw inputError(`${label} must not be empty.`)
+  let url: URL
+  try { url = new URL(trimmed) } catch { throw inputError(`${label} must be a valid URL.`) }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password
+    || url.search || url.hash || /[?#]/.test(trimmed)) {
+    throw inputError(`${label} must be an HTTP(S) base URL without credentials, query or fragment.`)
+  }
+  return url.href.endsWith('/') ? url.href : url.href + '/'
+}
+
+export function compatibilitySources(options: SourceOptions = {}, env: NodeJS.ProcessEnv = process.env): Sources {
+  const registry = options.registry ?? env.DSH_PI_CTL_REGISTRY
+  const matrixRoot = options.compatMatrixRoot ?? env.DSH_PI_CTL_COMPAT_MATRIX_ROOT
+  return {
+    registry: registry === undefined ? defaultRegistry : normalizeBaseUrl(registry, 'Registry URL'),
+    matrixRoot: matrixRoot === undefined ? defaultMatrixRoot : normalizeBaseUrl(matrixRoot, 'Compatibility matrix root'),
+  }
+}
 
 async function fetchJson<T>(url: string, signal: AbortSignal, allowMissing = false): Promise<T | undefined> {
   const response = await fetch(url, {
@@ -29,16 +54,23 @@ async function fetchJson<T>(url: string, signal: AbortSignal, allowMissing = fal
   return await response.json() as T
 }
 
-function published(pack: Packument, version: string): Release {
+function published(pack: Packument, version: string, registryUrl: string): Release {
   const release = pack.versions?.[version]
-  if (!semver.valid(version) || release?.version !== version || release.name !== SDK ||
-      typeof release.dist?.tarball !== 'string' || !release.dist.tarball.startsWith(registry)) {
+  if (release === undefined) throw new CliError('CTL_RELEASE_METADATA', `No verified npm release of ${SDK}@${version}`)
+  let tarball: URL
+  try { tarball = new URL(release.dist?.tarball ?? '') } catch {
+    throw new CliError('CTL_RELEASE_METADATA', `No verified npm release of ${SDK}@${version}`)
+  }
+  const allowHttp = new URL(registryUrl).protocol === 'http:'
+  if (!semver.valid(version) || release.version !== version || release.name !== SDK
+    || typeof release.dist?.tarball !== 'string' || tarball.hostname === ''
+    || (tarball.protocol !== 'https:' && !(allowHttp && tarball.protocol === 'http:'))) {
     throw new CliError('CTL_RELEASE_METADATA', `No verified npm release of ${SDK}@${version}`)
   }
   return release
 }
 
-async function releaseMatrix(version: string, signal: AbortSignal, allowMissing = false) {
+async function releaseMatrix(version: string, signal: AbortSignal, matrixRoot: string, allowMissing = false) {
   const tag = (semver.prerelease(version) ? 'next-v' : 'v') + version
   const matrix = await fetchJson<Matrix>(matrixRoot + tag + '/src/dsh-compat-matrix.json', signal, allowMissing)
   if (matrix === undefined) return undefined
@@ -81,7 +113,7 @@ function manifestProblems(release: Release, runtime: Runtime): string[] {
       if (!release.peerDependenciesMeta?.[name]?.optional) problems.push(`Required DSH peer unavailable: ${name}`)
       continue
     }
-    if (peer.name !== name || typeof peer.version !== 'string' || !semver.satisfies(peer.version, range) ||
+    if (peer.name !== name || typeof peer.version !== 'string' || !semver.satisfies(peer.version, range, { includePrerelease: true }) ||
         (name.startsWith('@deepseek-ai/dsh-') && peer.version !== runtime.dshVersion)) {
       problems.push(`Installed peer ${name}@${peer.version ?? 'unknown'} does not match runtime/range ${range}`)
     }
@@ -89,20 +121,22 @@ function manifestProblems(release: Release, runtime: Runtime): string[] {
   return problems
 }
 
-export async function compatibility(runtime: Runtime, requested: string | undefined, signal: AbortSignal) {
+export async function compatibility(
+  runtime: Runtime, requested: string | undefined, signal: AbortSignal, sources: Sources = compatibilitySources(),
+) {
   if (!semver.valid(runtime.dshVersion) || !semver.valid(runtime.nodeVersion)) {
     throw new CliError('CTL_RELEASE_METADATA', 'Installed runtime version is not a valid semver')
   }
-  const pack = (await fetchJson<Packument>(registry + encodeURIComponent(SDK), signal))!
+  const pack = (await fetchJson<Packument>(sources.registry + encodeURIComponent(SDK), signal))!
   const latest = pack['dist-tags']?.latest
   if (!latest) throw new CliError('CTL_RELEASE_METADATA', 'npm latest tag is unavailable')
-  published(pack, latest)
+  published(pack, latest, sources.registry)
   if (semver.prerelease(latest)) throw new CliError('CTL_RELEASE_METADATA', 'The npm latest tag is not a stable release; stable compatibility cannot be established')
-  const stable = (await releaseMatrix(latest, signal))!
+  const stable = (await releaseMatrix(latest, signal, sources.matrixRoot))!
   const selected = requested === undefined ? latest : semver.valid(requested) ? requested : pack['dist-tags']?.[requested]
   if (!selected) throw inputError(`Unknown release version or npm dist-tag: ${JSON.stringify(requested)}`)
-  published(pack, selected)
-  const authoritative = selected === latest ? stable : await releaseMatrix(selected, signal, true)
+  published(pack, selected, sources.registry)
+  const authoritative = selected === latest ? stable : await releaseMatrix(selected, signal, sources.matrixRoot, true)
   const matrix = authoritative ?? stable
   const row = rowFor(matrix, runtime.dshVersion)
   const historicalRow = rowFor(stable, runtime.dshVersion)
@@ -113,19 +147,12 @@ export async function compatibility(runtime: Runtime, requested: string | undefi
     candidates = Object.keys(pack.versions).filter(v => semver.valid(v) && matchesLine(v, row.tui) && semver.lte(v, latest))
       .sort(semver.rcompare)
   }
-  const checked = candidates.map(version => ({ version, problems: manifestProblems(published(pack, version), runtime) }))
+  const checked = candidates.map(version => ({ version, problems: manifestProblems(published(pack, version, sources.registry), runtime) }))
   const match = checked.find(candidate => candidate.problems.length === 0) ?? checked[0]
   const target = match?.version
   const problems = match?.problems ??
     [`No published compatible ${requested === undefined ? 'PiTUI release' : 'requested release'} for DSH ${runtime.dshVersion}`]
-  // Verify the recommendation as a release fact, not a command to execute.
   const recommended = stable.current.upgradeDsh
-  if (semver.lt(runtime.dshVersion, recommended)) {
-    const release = await fetchJson<{ name: string; version: string }>(registry + encodeURIComponent(dshPackage) + '/' + recommended, signal, true)
-    if (release?.name !== dshPackage || release.version !== recommended) {
-      throw new CliError('CTL_RELEASE_METADATA', `Recommended DSH ${recommended} is not verified as published`)
-    }
-  }
   return {
     dshVersion: runtime.dshVersion, nodeVersion: runtime.nodeVersion,
     latest, target: target ?? null, matrixVersion: matrix.current.since,

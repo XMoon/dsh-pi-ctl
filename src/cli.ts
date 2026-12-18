@@ -136,6 +136,7 @@ program
   .option('--config <path>', 'TOML configuration file')
   .option('--json', 'Emit machine-readable JSON')
   .exitOverride()
+  .configureOutput({ outputError: () => {} })
 
 program.commandsGroup('Launch:')
 program.command('tui [args...]').description('Launch PiTUI and forward official arguments')
@@ -249,7 +250,9 @@ settings.command('select').description('Choose and save a default PiTUI Profile'
 for (const entry of ['install', 'upgrade'] as const) {
   program.command(entry + ' [version] [args...]').description(entry === 'install' ? 'Install a compatible PiTUI release' : 'Upgrade PiTUI to a compatible release')
     .option('--check', 'Only check compatibility; do not install')
-    .action(async (requested: string | undefined, extra: string[], opts: { check?: boolean }) => {
+    .option('--registry <url>', 'Override the npm registry base URL')
+    .option('--compat-matrix-root <url>', 'Override the compatibility matrix base URL')
+    .action(async (requested: string | undefined, extra: string[], opts: { check?: boolean; registry?: string; compatMatrixRoot?: string }) => {
       // Commander places the first token after -- in the optional version
       // positional when no version was supplied.
       if (requested?.startsWith('--') && process.argv.includes('--')) {
@@ -260,15 +263,24 @@ for (const entry of ['install', 'upgrade'] as const) {
       if (options.json && !opts.check) throw inputError('Use --json with --check; the official installer owns its output.')
       output(await smartInstall(loadConfig(options, process.env, !opts.check), {
         requested, extra, check: Boolean(opts.check), upgrade: entry === 'upgrade', human: interactive(Boolean(options.json)),
+        registry: opts.registry, compatMatrixRoot: opts.compatMatrixRoot,
       }, controller.signal))
     })
 }
 program.command('doctor').description('Check configuration, installed SDK and running Host')
   .option('--online', 'Check published PiTUI compatibility without modifying the Profile')
-  .action(async (opts: { online?: boolean }) => {
+  .option('--registry <url>', 'Override the npm registry base URL for --online')
+  .option('--compat-matrix-root <url>', 'Override the compatibility matrix base URL for --online')
+  .action(async (opts: { online?: boolean; registry?: string; compatMatrixRoot?: string }) => {
+    if (!opts.online && (opts.registry !== undefined || opts.compatMatrixRoot !== undefined)) {
+      throw inputError('--registry and --compat-matrix-root require --online.')
+    }
     if (opts.online) {
       const options = program.opts<GlobalOptions>()
-      output(await smartInstall(loadConfig(options), { check: true, upgrade: true, human: interactive(Boolean(options.json)), extra: [] }, controller.signal))
+      output(await smartInstall(loadConfig(options), {
+        check: true, upgrade: true, human: interactive(Boolean(options.json)), extra: [],
+        registry: opts.registry, compatMatrixRoot: opts.compatMatrixRoot,
+      }, controller.signal))
     } else await localDoctor()
   })
 program.commandsGroup('Session & automation:')
@@ -826,7 +838,9 @@ session.command('read <id>').description('Read a passive history page')
     validateParent(id, opts.parent)
     const { parent, minMessages, minTurns, ...page } = opts
     if ((minMessages === undefined) !== (minTurns === undefined)) throw inputError('--min-messages and --min-turns must be provided together')
-    if (minMessages !== undefined && minMessages > (page.maxMessages ?? 50)) throw inputError('--min-messages exceeds the page message bound')
+    if (minMessages !== undefined && page.maxMessages !== undefined && minMessages > page.maxMessages) {
+      throw inputError('--min-messages exceeds the page message bound')
+    }
     const options: NativeHistoryOptions = { ...page, ...(minMessages === undefined || minTurns === undefined ? {} : { turnWindow: { minMessages, minTurns } }) }
     await runCommand(client => addressedRead(client, id, parent, async () => {
       requireMethod(client, 'readSession')
@@ -949,7 +963,6 @@ session.command('interact <id> [text]').description('Hold one live Session; NDJS
       else if (scope !== undefined && result.kind === 'unknown') output(result)
       else {
         output(owner.result ?? result)
-        if (owner.result !== undefined && owner.result.kind !== 'ok') resultExit = 4
       }
     } catch (error) {
       if (owner.result !== undefined) {
@@ -1089,6 +1102,8 @@ try {
     if (resultExit !== 0 && (program.opts<GlobalOptions>().json || !process.stdout.isTTY || rawDelegation)) {
       output(errorResult(error))
       resultExit = 2
+    } else if (resultExit !== 0) {
+      process.stderr.write(error.message + '\n')
     }
   } else {
     const result = errorResult(error)

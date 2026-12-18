@@ -8,7 +8,7 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
 
 ## 前置条件
 
-- Node.js 24.9 或以上的 24.x，Linux、macOS 或 Windows x64，已安装 DSH。Windows Native 命令限同用户、本地固定 NTFS Profile。
+- Node.js `^24.22.3` 或 `>=26.13.1`，Linux、macOS 或 Windows x64，已安装 DSH。Windows Native 命令限同用户、本地固定 NTFS Profile。
 - 启动需要已安装并启用 [PiTUI](https://github.com/XMoon/dsh-pi-tui) 的 Profile，
   TUI 遵循 PiTUI 的 backend 配置。首次安装可使用下方 `install` 命令。
 - Native 业务命令另需所选 Profile 实际安装的稳定版 PiTUI（>=0.6.0）及其 Native API 1，
@@ -45,6 +45,12 @@ dsh-pi-ctl --json doctor --online
 
 只有显式在线命令联网。非交互模式须明确或预先配置 Profile，历史版本须显式
 选择。`--json` 支持只读检查，不包装官方安装器输出。
+`install`、`upgrade` 与 `doctor --online` 支持 `--registry <url>` 和
+`--compat-matrix-root <url>` 覆盖 npm registry 与兼容矩阵基地址，也可用环境变量
+`DSH_PI_CTL_REGISTRY` 与 `DSH_PI_CTL_COMPAT_MATRIX_ROOT`（CLI 参数优先）。
+基地址仅支持 HTTP(S)，不得含凭据、查询或片段；`doctor` 的这两个选项须与
+`--online` 联用。镜像源发布包的 `dist.tarball` 可指向独立 HTTPS CDN（HTTP
+registry 下也允许 HTTP tarball）。
 智能安装在 `--` 后接受 `--save-exact`、`--no-progress` 和
 `--reporter=<mode>`，其他 pnpm 参数使用 `plugin` 原样委派。
 TUI 发布兼容性不等于 Native SDK/Host 兼容性。
@@ -88,7 +94,8 @@ DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于�
 `acp stdio` 必须明确或预先配置 Profile，不提示、不输出 CTL 自身内容。
 
 首次在交互终端使用时，CLI 从有效 DSH_HOME 发现已安装并启用的 PiTUI Profile；
-一个候选自动选择，多个由用户选择。默认配置保存所选 Home 和 Profile（临时 Home 覆盖不自动写回）。
+一个候选自动选择，多个由用户选择。默认配置保存所选 Profile，不会把解析出的隐式默认
+DSH Home 写入配置（临时 Home 覆盖也不自动写回）。
 非交互或 `--json` 模式必须明确提供或预先配置 Profile。默认读取
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`，未设置 XDG 路径则读取
 `~/.config/dsh-pi-ctl/config.toml`；不会搜索当前项目中的配置文件。

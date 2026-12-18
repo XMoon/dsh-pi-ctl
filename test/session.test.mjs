@@ -327,6 +327,16 @@ test('uncertain send outcomes preserve the minted id and never retry', () => {
   expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close', 'attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close'])
 })
 
+test('read delegates message-window bounds beyond the SDK default to the SDK while rejecting an explicit contradiction', () => {
+  const large = run(['read', 'one', '--min-messages', '51', '--min-turns', '1'])
+  expect(large.status, large.stdout + large.stderr).toBe(0)
+  expect(scene.calls().find(row => row.method === 'readSession').args[1]).toMatchObject({ turnWindow: { minMessages: 51, minTurns: 1 } })
+  const count = scene.calls().length
+  const contradiction = run(['read', 'one', '--max-messages', '5', '--min-messages', '6', '--min-turns', '1'])
+  expect(contradiction.status).toBe(2)
+  expect(scene.calls()).toHaveLength(count)
+})
+
 test('invalid command inputs never attach; a rejected open never dispatches a prompt', () => {
   for (const args of [
     ['send', 'one'],

@@ -4,7 +4,7 @@ import { type Config, saveConfig } from './config.js'
 import { launcherNodeVersion, profileEnvironment, profileInstallation, SDK } from './discovery.js'
 import { officialInvocation } from './delegation.js'
 import { chooseLine, selectProfile } from './profiles.js'
-import { compatibility, registry } from './compatibility.js'
+import { compatibility, compatibilitySources } from './compatibility.js'
 import { CliError, inputError } from './errors.js'
 import { formatResult, terminalText, type Result } from './output.js'
 
@@ -43,13 +43,17 @@ async function runInstaller(invocation: ReturnType<typeof officialInvocation>, s
 }
 
 export async function smartInstall(
-  config: Config, options: { requested?: string; check: boolean; upgrade: boolean; human: boolean; extra: string[] }, signal: AbortSignal,
+  config: Config, options: {
+    requested?: string; check: boolean; upgrade: boolean; human: boolean; extra: string[]
+    registry?: string; compatMatrixRoot?: string
+  }, signal: AbortSignal,
 ): Promise<Result> {
   allowedInstallArgs(options.extra)
   const selected = await selectProfile(config, options.human, signal, false, false, !options.upgrade && !options.check)
   const runtime = await profileEnvironment(selected)
   const current = installed(runtime, selected.profile)
-  const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal)
+  const sources = compatibilitySources({ registry: options.registry, compatMatrixRoot: options.compatMatrixRoot })
+  const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal, sources)
   const downgrade = plan.target !== null && current.version !== null && semver.gt(current.version, plan.target)
   const guidance = [
     ...(downgrade ? [`Downgrade from PiTUI ${current.version} to ${plan.target}: older builds may not support existing Profile data or Host protocol. Back up before proceeding.`] : []),
@@ -70,7 +74,7 @@ export async function smartInstall(
   if (!options.human && plan.historical) return { kind: 'rejected', code: 'CTL_HISTORICAL_REQUIRES_VERSION', message: 'Specify the historical version explicitly or upgrade DSH first.', value }
   if (current.version === plan.target && current.enabled) {
     if (config.profile === undefined && !['cli', 'environment'].includes(config.sources.dsh_home)) {
-      saveConfig(config, { ...config.stored, profile: selected.profile, dsh_home: runtime.dshHome })
+      saveConfig(config, { ...config.stored, profile: selected.profile })
     }
     return { kind: 'ok', value: { ...value, changed: false } }
   }
@@ -84,7 +88,7 @@ export async function smartInstall(
   }
   const invocation = officialInvocation({ ...selected, dshHome: runtime.dshHome }, [
     'plugin', '--profile', selected.profile, '--', 'add', SDK + '@' + plan.target,
-    '--save-exact', '--registry=' + registry, '--config.@xmoon76:registry=' + registry, ...options.extra,
+    '--save-exact', '--registry=' + sources.registry, '--config.@xmoon76:registry=' + sources.registry, ...options.extra,
   ], runtime)
   await runInstaller(invocation, signal)
   let verified
@@ -96,7 +100,7 @@ export async function smartInstall(
     return { kind: 'accepted-unverified', code: 'CTL_INSTALL_READBACK', message: 'Installer returned success, but installed version or enabled bundle differs.', value: { ...value, observed: verified } }
   }
   if (config.profile === undefined && !['cli', 'environment'].includes(config.sources.dsh_home)) {
-    try { saveConfig(config, { ...config.stored, profile: selected.profile, dsh_home: runtime.dshHome }) }
+    try { saveConfig(config, { ...config.stored, profile: selected.profile }) }
     catch (error) {
       return { kind: 'published-with-error', code: 'CTL_INSTALL_CONFIG_WRITE', message: String(error), value: { ...value, observed: verified, changed: true } }
     }

@@ -9,7 +9,7 @@ Host startup, or private Session storage access.
 
 ## Prerequisites
 
-- Node 24.9 or later within Node 24, Linux, macOS or Windows x64, and an installed DSH.
+- Node.js `^24.22.3` or `>=26.13.1`, Linux, macOS or Windows x64, and an installed DSH.
   Windows Native commands require a same-user local fixed-NTFS Profile.
 - Launch requires a Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui)
   installed and enabled. Use `install` below for first-time setup; launch
@@ -55,6 +55,13 @@ dsh-pi-ctl --json doctor --online
 Online checks are explicit. In non-interactive use, specify or configure
 the Profile and explicitly select any historical version. `--json` is
 supported for read-only checks, not the upstream installer output.
+`install`, `upgrade` and `doctor --online` accept `--registry <url>` and
+`--compat-matrix-root <url>` to override the npm registry and compatibility
+matrix base URLs, or `DSH_PI_CTL_REGISTRY` and `DSH_PI_CTL_COMPAT_MATRIX_ROOT`
+(CLI options take precedence). Base URLs must be HTTP(S) without credentials,
+query or fragment; the `doctor` options require `--online`. A mirror's
+`dist.tarball` may use an independent HTTPS CDN (HTTP is also allowed only
+when the registry itself is HTTP).
 Smart install accepts `--save-exact`, `--no-progress` and
 `--reporter=<mode>` after `--`; use `plugin` for arbitrary pnpm options.
 TUI release compatibility does not imply Native SDK/Host compatibility.
@@ -103,7 +110,8 @@ an explicit or configured Profile and never prompts or writes CTL output.
 On first interactive use, discover installed and enabled PiTUI Profiles in
 the effective DSH home. A sole candidate is selected automatically; multiple
 candidates require a choice. The default configuration saves the selected
-home and Profile unless the home is temporarily overridden. Non-interactive and `--json` invocations require an explicit
+Profile without persisting a resolved implicit default DSH home; temporary
+home overrides are not written back. Non-interactive and `--json` invocations require an explicit
 or preconfigured Profile. The default configuration is
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`, or
 `~/.config/dsh-pi-ctl/config.toml` when XDG is unset. No project-local

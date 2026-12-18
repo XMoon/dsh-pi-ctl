@@ -53,3 +53,14 @@ test('root help groups human launch and management before automation without DSH
   expect(result.stdout).toContain('upgrade --check')
   expect(scene.calls()).toEqual([])
 })
+
+test('Commander errors emit exactly one error result in JSON and non-TTY modes', () => {
+  for (const prefix of [['--json'], []]) {
+    const result = scene.run(['--config', scene.config, ...prefix, 'session', 'send'])
+    expect(result.status, result.stdout + result.stderr).toBe(2)
+    expect(result.stderr).toBe('')
+    expect(result.stdout.trim().split('\n')).toHaveLength(1)
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'commander.missingArgument' })
+  }
+  expect(scene.calls()).toEqual([])
+})

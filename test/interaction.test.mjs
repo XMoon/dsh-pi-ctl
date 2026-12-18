@@ -347,3 +347,11 @@ test('scoped callback and initial prompt use the same acquisition; loss is termi
     expect(result.stderr).not.toContain('secret-sentinel')
   })
 })
+
+test('a removed Session terminates interact with the rejected exit contract', async () => {
+  await withInteraction(['--questions'], { FIXTURE_INTERACT_STREAM: 'removed' }, async c => {
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(1)
+    expect(result.frames.at(-1)).toMatchObject({ type: 'error', result: { kind: 'rejected', code: 'CTL_SESSION_REMOVED' } })
+  })
+})

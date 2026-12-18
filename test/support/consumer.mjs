@@ -29,7 +29,7 @@ export function consumer() {
   writeFileSync(join(dshDir, 'bin.js'), '#!/usr/bin/env node\n', { mode: 0o755 })
   pkg(runtime, '@deepseek-ai/dsh-home-paths', { exports: './index.mjs' }, `
     import { resolve } from 'node:path'
-    export const resolveDshHome = configured => resolve(configured ?? process.env.DSH_HOME)
+    export const resolveDshHome = configured => resolve(configured ?? process.env.DSH_HOME ?? ${JSON.stringify(dshHome)})
   `)
   pkg(runtime, '@deepseek-ai/dsh-app-boot', { exports: './index.mjs' }, `
     import { join } from 'node:path'
@@ -414,6 +414,7 @@ export function consumer() {
               if (process.env.FIXTURE_INTERACT) {
                 interactionListener = listener
                 if (process.env.FIXTURE_INTERACT_STREAM === 'stale') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' })
+                else if (process.env.FIXTURE_INTERACT_STREAM === 'removed') listener({ kind: 'ok', value: { sessionId: id, snapshot: { sessionId: id, running: false, removed: true, openState: 'closed' }, window: { change: { kind: 'baseline' }, revision: 1, entries: [], hasMore: false } } })
                 else listener({ kind: 'ok', value: { sessionId: id, snapshot: { sessionId: id, running: false, removed: false, openState: 'open' }, window: { change: { kind: 'baseline' }, revision: 1, entries: [], hasMore: false } } })
                 return () => { interactionListener = undefined; record('unsubscribe') }
               }
