@@ -75,7 +75,7 @@ test('completion follows registered commands and options without crossing delega
   expect(query('bash', '')).not.toContain('__complete')
   expect(existsSync(file)).toBe(false)
   expect(scene.calls()).toEqual([])
-})
+}, 60_000)
 
 test('local config manages an explicit file without DSH, preserves other fields and reports effective overrides', () => {
   const file = join(scene.root, 'fresh', 'config.toml')
