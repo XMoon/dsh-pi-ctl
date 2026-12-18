@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest'
 import { existsSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, delimiter } from 'node:path'
 import { consumer } from './support/consumer.mjs'
+import { officialInvocation } from '../dist/delegation.js'
 
 let scene
 beforeEach(() => {
@@ -206,4 +207,30 @@ test.skipIf(process.platform === 'win32')('POSIX shims must point at a real DSH 
     expect(result.stderr).toContain('dsh_anchor')
     expect(existsSync(marker)).toBe(false)
   }
+})
+
+test('Windows delegation runs the verified package entry, never the PATH dsh executable', () => {
+  const runtimeDir = join(scene.root, 'windows-runtime')
+  const wrapperDir = join(runtimeDir, 'node_modules', '.bin')
+  mkdirSync(wrapperDir, { recursive: true })
+  const wrapper = join(wrapperDir, 'dsh.cmd')
+  const sibling = join(wrapperDir, 'node.exe')
+  const launcher = join(runtimeDir, 'dsh.exe')
+  const entry = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'bin.js')
+  mkdirSync(dirname(entry), { recursive: true })
+  writeFileSync(wrapper, '@echo off\r\n')
+  writeFileSync(sibling, '')
+  writeFileSync(launcher, 'unverified executable')
+  writeFileSync(entry, '')
+  const invocation = officialInvocation({
+    configPath: scene.config, profile: scene.profile, dshHome: scene.dshHome,
+    stored: {}, sources: { profile: 'file', dsh_home: 'file', dsh_anchor: 'default' },
+  }, ['daemon', 'status'], {
+    dshAnchor: scene.anchor, dshVersion: '0.2.2-rc.5', launcher, entry,
+    windows: { wrapper, mise: 'mise.exe', aube: false },
+  })
+  expect(invocation.file).toBe(sibling)
+  expect(invocation.file).not.toBe(launcher)
+  expect(invocation.args).toEqual([entry, 'daemon', 'status'])
+  expect(invocation.env.DSH_HOME).toBe(scene.dshHome)
 })

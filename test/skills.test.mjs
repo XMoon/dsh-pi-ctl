@@ -3,6 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
 const bundled = resolve('skills/dsh-pi-ctl')
 const marker = '.dsh-pi-ctl-install.json'
@@ -112,10 +113,46 @@ test('shows, installs and synchronizes the bundled skill and skips unchanged upd
   expect(existsSync(claude)).toBe(false)
   const before = readFileSync(join(universal, marker))
   const ino = statSync(universal).ino
+  const fileIno = statSync(join(universal, 'SKILL.md')).ino
   write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: '9.0.0' }))
   expect(result(['update']).value.items[0]).toMatchObject({ action: 'unchanged', state: 'up-to-date', installedVersion: otherVersion })
   expect(readFileSync(join(universal, marker))).toEqual(before)
   expect(statSync(universal).ino).toBe(ino)
+  expect(statSync(join(universal, 'SKILL.md')).ino).toBe(fileIno)
+})
+
+test('accepts legacy v0.1.1 single-file markers and migrates them on update or uninstall', () => {
+  const { pkg, skill } = copiedPackage()
+  const entry = join(skill, 'SKILL.md')
+  const original = readFileSync(entry)
+  const legacy = JSON.stringify({
+    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: '0.1.1',
+    digest: createHash('sha256').update(JSON.stringify([['SKILL.md', false, createHash('sha256').update(original).digest('hex')]])).digest('hex'),
+  }) + '\n'
+  result(['install', '--agent', 'universal'])
+  writeFileSync(join(universal, marker), legacy)
+  expect(result([]).value.items[0]).toMatchObject({ state: 'up-to-date', installedVersion: '0.1.1' })
+  expect(result(['update']).value.items[0]).toMatchObject({ state: 'up-to-date', action: 'unchanged', installedVersion: '0.1.1' })
+  expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'not-installed', action: 'uninstalled' })
+
+  result(['install', '--agent', 'universal'])
+  writeFileSync(join(universal, marker), legacy)
+  const updatedEntry = Buffer.concat([original, Buffer.from('\nUpdated after legacy\n')])
+  write(entry, updatedEntry)
+  const manifest = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'))
+  write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: '0.2.0' }))
+  expect(result([]).value.items[0].state).toBe('outdated')
+  expect(result(['update']).value.items[0]).toMatchObject({
+    state: 'up-to-date', action: 'updated', previousVersion: '0.1.1', installedVersion: '0.2.0',
+  })
+  expect(readFileSync(join(universal, 'SKILL.md'))).toEqual(updatedEntry)
+  const migrated = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
+  expect(migrated).toMatchObject({
+    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: '0.2.0',
+    sha256: createHash('sha256').update(updatedEntry).digest('hex'),
+  })
+  expect(migrated).not.toHaveProperty('digest')
+  expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'not-installed', action: 'uninstalled' })
 })
 
 test('requires explicit mutation targets outside a TTY and isolates user, project and custom scopes', () => {

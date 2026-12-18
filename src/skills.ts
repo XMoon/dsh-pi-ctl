@@ -22,6 +22,7 @@ export type SkillOptions = { agent?: string[]; scope?: string; dir?: string }
 type Target = { agent: Agent | 'custom'; scope: 'user' | 'project' | 'custom'; path: string }
 type Item = Target & { state: State; installedVersion?: string; action?: Action; code?: string; message?: string }
 type RecordFile = { schema: 1; source: typeof source; version: string; sha256: string }
+type MarkerRecord = { version: string; sha256: string } | { version: string; digest: string }
 
 const sha = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
 
@@ -98,16 +99,18 @@ async function targets(options: SkillOptions, operation: Operation, allowInterac
   throw new CliError('CTL_SELECTION_CANCELLED', 'No skill target selected.', 2)
 }
 
-function readRecord(path: string): RecordFile | undefined {
+function readRecord(path: string): MarkerRecord | undefined {
   const stat = lstatSync(path, { throwIfNoEntry: false })
   if (!stat?.isFile()) return undefined
   let value: unknown
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path))) } catch { return undefined }
   if (typeof value !== 'object' || value === null) return undefined
   const record = value as Partial<RecordFile>
-  if (record.schema !== 1 || record.source !== source || typeof record.version !== 'string' || !record.version
-    || typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) return undefined
-  return record as RecordFile
+  if (record.schema !== 1 || record.source !== source || typeof record.version !== 'string' || !record.version) return undefined
+  const sha256 = typeof record.sha256 === 'string' && /^[a-f0-9]{64}$/.test(record.sha256)
+  const digest = typeof (record as { digest?: unknown }).digest === 'string' && /^[a-f0-9]{64}$/.test((record as { digest: string }).digest)
+  if (sha256 === digest) return undefined
+  return sha256 ? { version: record.version, sha256: record.sha256! } : { version: record.version, digest: (record as { digest: string }).digest }
 }
 
 function errorItem(target: Target, error: unknown): Item {
@@ -124,9 +127,13 @@ function inspect(target: Target, current: string): Item {
     const entries = readdirSync(target.path)
     if (entries.some(entry => entry !== skillFile && entry !== marker)) return { ...target, state: 'unmanaged' }
     const skill = join(target.path, skillFile)
-    if (!lstatSync(skill, { throwIfNoEntry: false })?.isFile()) return { ...target, state: 'unmanaged' }
-    const actual = sha(readFileSync(skill))
-    const state = actual !== record.sha256 ? 'modified' : actual === current ? 'up-to-date' : 'outdated'
+    const skillStat = lstatSync(skill, { throwIfNoEntry: false })
+    if (!skillStat?.isFile()) return { ...target, state: 'unmanaged' }
+    const bytes = readFileSync(skill)
+    const actual = sha(bytes)
+    const recordedDigest = 'sha256' in record ? record.sha256 : record.digest
+    const currentDigest = 'sha256' in record ? actual : sha(JSON.stringify([[skillFile, Boolean(skillStat.mode & 0o111), actual]]))
+    const state = currentDigest !== recordedDigest ? 'modified' : actual === current ? 'up-to-date' : 'outdated'
     return { ...target, state, installedVersion: record.version }
   } catch (error) {
     return errorItem(target, error)

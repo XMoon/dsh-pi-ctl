@@ -129,7 +129,7 @@ async function localDoctor(): Promise<void> {
 
 program
   .name('dsh-pi-ctl')
-  .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.\n\nFor AI agents:\n  Install or update the bundled skill before using this CLI.\n  dsh-pi-ctl skills install --agent universal\n  dsh-pi-ctl skills update\n  Read without installing: dsh-pi-ctl skills show\n  Browse supporting files: dsh-pi-ctl skills show --files')
+  .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.\n\nFor AI agents:\n  Install or update the bundled skill before using this CLI.\n  dsh-pi-ctl skills install --agent universal\n  dsh-pi-ctl skills update\n  Read without installing: dsh-pi-ctl skills show\n  List bundled skill files: dsh-pi-ctl skills show --files')
   .version(version)
   .option('--profile <name>', 'DSH Profile to use')
   .option('--dsh-home <path>', 'DSH home override')
@@ -174,7 +174,7 @@ const skills = program.command('skills').description('Manage the local bundled A
   .option('--dir <skills-root>', 'Custom skills root instead of --agent/--scope')
 skills.action(async (options: SkillOptions) => output(await manageSkills('status', options, version, false, controller.signal)))
 skills.command('show [relative-file]')
-  .description('Read bundled SKILL.md or a supporting file as raw bytes (even in pipes); use global --json for an encoded result')
+  .description('Read bundled SKILL.md as UTF-8 text (even in pipes); use global --json for a JSON result')
   .option('--files', 'List all bundled relative file paths instead of reading a file')
   .action((path: string | undefined, options: { files?: boolean }) => {
     const json = Boolean(program.opts<GlobalOptions>().json)

@@ -132,7 +132,8 @@ POSIX shell shims and recognized package-manager wrappers. Unknown wrappers requ
 installed anchor; other installations are not searched. The SDK belongs to
 the selected Profile under that DSH home, not the CLI's dependencies.
 On Windows, recognized npm/pnpm/Aube/cmd-shim `dsh.cmd` wrappers and mise `dsh.exe` shims
-are supported; arbitrary batch wrappers are not executed. Unix delegation
+are supported; delegation runs the verified package entry with the selected Node
+instead of executing a PATH `.exe` or batch wrapper. Unix delegation
 replaces the current process; Windows waits for the official child and returns
 its exit code. Windows console Ctrl+C is delivered by the OS; forced process
 termination is not graceful interruption.

@@ -46,7 +46,9 @@ export function delegationRoute(program: Command, argv: string[]): Delegation | 
 
 export function officialInvocation(config: SelectedConfig, args: string[], runtime = locateRuntime(config)) {
   const env: NodeJS.ProcessEnv = { ...process.env, ...(config.dshHome === undefined ? {} : { DSH_HOME: config.dshHome }) }
-  if (runtime.windows && !runtime.windows.mise) {
+  // Windows always runs the verified package entry with its selected Node;
+  // never execute a PATH launcher or batch wrapper directly.
+  if (runtime.windows) {
     const node = windowsNode(runtime.windows)
     if (runtime.windows.aube) {
       const modules = dirname(dirname(runtime.windows.wrapper))
