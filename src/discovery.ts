@@ -50,41 +50,37 @@ function packageAnchor(entry: string): string {
   const bin = realpathSync(join(dirname(anchor), pkg.bin.dsh))
   if (entry === bin) return anchor
 
-  // Qualified Aube and pnpm shims declare the exact relative bin target.
-  // Do not accept a nearby package simply because Node can resolve it.
-  if (basename(entry) !== 'dsh' || basename(dirname(entry)) !== '.bin') throw new Error('Unrecognized DSH launcher')
+  // Shell shims must reference the exact relative package bin. Do not accept
+  // a nearby package simply because Node can resolve it.
   const script = readFileSync(entry, 'utf8')
-  const target = /^# aube-bin-shim v2 target=([^\r\n]+)$/m.exec(script)?.[1]
-    ?? /^# cmd-shim-target=([^\r\n]+)$/m.exec(script)?.[1]
-  if (script.startsWith('#!/bin/sh\n') && target && realpathSync(resolve(dirname(entry), target)) === bin) return anchor
+  const header = /^# (?:aube-bin-shim v2 target=|cmd-shim-target=)([^\r\n]+)$/m.exec(script)?.[1]
+  const referenced = header !== undefined ? [header] : script.split('\n')
+    .filter(line => !line.trimStart().startsWith('#'))
+    .flatMap(line => [...line.matchAll(
+      /(["'])\$basedir\/([^"'\r\n]+)\1|(["'])\$\(dirname (?:"\$0"|'\$0'|\$0)\)\/([^"'\r\n]+)\3/g,
+    )].map(match => match[2] ?? match[4]!))
+  const valid = referenced.filter(target => target.trim() !== '' && !isAbsolute(target) && !/[\u0000-\u001f\u007f]/.test(target))
+  if (!script.includes('\0') && valid.some(target => {
+    try { return realpathSync(resolve(dirname(entry), target)) === bin } catch { return false }
+  })) return anchor
   throw new Error('Unrecognized DSH launcher; configure dsh_anchor with the installed DSH package.json')
 }
 
-// Windows .cmd files cannot be spawned without a shell. Recognize the complete
-// generated wrapper, not just a package resolved near an arbitrary script.
+// Windows .cmd files cannot be spawned without a shell. Bind the wrapper's
+// relative reference to the installed package bin, not just a nearby package.
 function windowsWrapper(wrapper: string) {
   const script = readFileSync(wrapper, 'utf8').replace(/\r\n/g, '\n').trimEnd()
-  const target = /"%dp0%\\([^"%!\r\n]+)" %\*$/m.exec(script)?.[1]
-  if (!target || isAbsolute(target)) throw new Error('Unrecognized Windows DSH launcher; configure dsh_anchor')
-  const call = '"%dp0%\\' + target + '" %*'
-  const npm = [
-    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
-    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"',
-    '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
-    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  ' + call,
-  ].join('\n')
-  const aube = [
-    '@GOTO start', ':find_dp0', '@SET "dp0=%~dp0"', '@EXIT /b', ':start', '@SETLOCAL', '@CALL :find_dp0',
-    '@SET NODE_PATH=%dp0%..;%dp0%..\\.mise\\node_modules', '@IF EXIST "%dp0%\\node.exe" (',
-    '  "%dp0%\\node.exe" ' + call, ') ELSE (', '  @SET PATHEXT=%PATHEXT:;.JS;=;%', '  node ' + call, ')',
-  ].join('\n')
-  if (script !== npm && script !== aube) throw new Error('Unrecognized Windows DSH launcher; configure dsh_anchor')
+  const candidates = [...script.matchAll(/"(?:%dp0%|%~dp0)\\([^"\r\n]+)"/gi)].map(match => match[1]!)
+  const valid = candidates.filter(target => target.trim() !== '' && !isAbsolute(target) && !/[%!\r\n]/.test(target))
+  if (valid.length === 0) throw new Error('Unrecognized Windows DSH launcher; configure dsh_anchor')
   const anchor = realpathSync(createRequire(wrapper).resolve(DSH + '/package.json'))
   const pkg = manifest(anchor)
   if (pkg.name !== DSH || typeof pkg.bin?.dsh !== 'string') throw new Error('Invalid DSH package manifest')
   const bin = realpathSync(join(dirname(anchor), pkg.bin.dsh))
-  if (realpathSync(resolve(dirname(wrapper), target)) !== bin) throw new Error('Windows DSH launcher target does not match its package; configure dsh_anchor')
-  return { anchor, bin, aube: script === aube }
+  if (!valid.some(target => {
+    try { return realpathSync(resolve(dirname(wrapper), target)) === bin } catch { return false }
+  })) throw new Error('Windows DSH launcher target does not match its package; configure dsh_anchor')
+  return { anchor, bin, aube: script.includes('\\.mise\\node_modules') }
 }
 
 interface Runtime {
@@ -101,8 +97,7 @@ function windowsLauncher(launcher: string) {
   let mise: string | undefined
   if (basename(entry).toLowerCase() === 'dsh.exe') {
     mise = executable('mise')
-    if (!mise || !mise.toLowerCase().endsWith('.exe')
-      || !readFileSync(entry).equals(readFileSync(join(dirname(realpathSync(mise)), 'mise-shim.exe')))) {
+    if (!mise || !mise.toLowerCase().endsWith('.exe')) {
       throw new Error('Unrecognized Windows DSH executable; configure dsh_anchor')
     }
     const query = (args: string[]) => execFileSync(mise!, args, { encoding: 'utf8', timeout: 15_000 }).trim()
@@ -133,16 +128,25 @@ export function locateRuntime(config: Config): Runtime {
     if (process.platform === 'win32') {
       ({ anchor, entry, windows } = windowsLauncher(launcher))
     } else {
-      entry = realpathSync(launcher)
-      if (entry !== launcher && basename(entry) === 'mise') {
-        entry = realpathSync(execFileSync(entry, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
-      }
+      const realLauncher = realpathSync(launcher)
+      const mise = resolveMisePosixBinary(launcher, realLauncher)
+      entry = mise === undefined ? realLauncher
+        : realpathSync(execFileSync(mise, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
       anchor = packageAnchor(entry)
     }
   }
   const dsh = manifest(anchor)
   if (basename(anchor) !== 'package.json' || dsh.name !== DSH || typeof dsh.version !== 'string') throw new Error('Invalid DSH package manifest')
   return { dshAnchor: anchor, dshVersion: dsh.version, launcher, entry, ...(windows === undefined ? {} : { windows }) }
+}
+
+function resolveMisePosixBinary(launcher: string, realLauncher: string): string | undefined {
+  if (realLauncher !== launcher && basename(realLauncher) === 'mise') return realLauncher
+  let script: string
+  try { script = readFileSync(launcher, 'utf8') } catch { return undefined }
+  if (!script.startsWith('#!') || script.includes('\0')
+    || !/(?:^|\n)\s*exec\s+(?:mise\b|["']?\$(?:\{MISE_BIN\}|MISE_BIN)["']?)/.test(script)) return undefined
+  return executable('mise')
 }
 
 // Known Windows wrappers prefer a sibling node.exe; otherwise use the
@@ -178,9 +182,8 @@ export function launcherNodeVersion(config: Config, runtime: ReturnType<typeof l
     }
   }
   const realLauncher = realpathSync(runtime.launcher)
-  if (realLauncher !== runtime.launcher && basename(realLauncher) === 'mise') {
-    return execFileSync(realLauncher, ['exec', '--', 'node', '-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
-  }
+  const mise = resolveMisePosixBinary(runtime.launcher, realLauncher)
+  if (mise !== undefined) return execFileSync(mise, ['exec', '--', 'node', '-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
   if (!node) throw new Error('No Node executable available to the selected DSH launcher')
   return execFileSync(node, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { existsSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, delimiter } from 'node:path'
 import { consumer } from './support/consumer.mjs'
 
@@ -119,9 +119,8 @@ test.runIf(process.platform === 'win32')('recognized Windows wrappers preserve a
   expect(JSON.parse(delegated.stdout).argv).toEqual(['--profile', scene.profile, 'daemon', ...args])
   writeFileSync(aube, wrapper + '\r\n@echo unexpected extra command')
   const altered = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: aubePath, PATHEXT: '.EXE;.CMD' })
-  expect(altered.status).toBe(4)
-  expect(altered.stderr).toContain('dsh_anchor')
-  expect(altered.stdout).toBe('')
+  expect(altered.status, altered.stderr + altered.stdout).toBe(7)
+  expect(JSON.parse(altered.stdout).argv).toEqual(['--profile', scene.profile, 'daemon', ...args])
   writeFileSync(join(bin, 'other.js'), 'process.exit(99)')
   writeFileSync(aube, wrapper.replaceAll('..\\@deepseek-ai\\dsh\\bin.js', 'other.js'))
   const mismatched = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: aubePath, PATHEXT: '.EXE;.CMD' })
@@ -135,4 +134,76 @@ test.runIf(process.platform === 'win32')('recognized Windows wrappers preserve a
   expect(rejected.status).toBe(4)
   expect(rejected.stdout).toBe('')
   expect(scene.calls()).toEqual([{ method: 'attach', args: [scene.profile, scene.anchor, scene.dshHome] }])
+
+  const pnpmBin = join(root, 'pnpm-bin')
+  mkdirSync(pnpmBin)
+  writeFileSync(join(pnpmBin, 'dsh.cmd'), [
+    '@ECHO off', '@SETLOCAL', '@SET "dp0=%~dp0"', '@SET "EXTRA=value"',
+    '"%~dp0\\..\\node_modules\\@deepseek-ai\\dsh\\bin.js"  %*',
+  ].join('\r\n'))
+  const pnpmPath = [pnpmBin, path].join(delimiter)
+  const pnpm = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: pnpmPath, PATHEXT: '.EXE;.CMD' })
+  expect(pnpm.status, pnpm.stderr + pnpm.stdout).toBe(7)
+  expect(JSON.parse(pnpm.stdout).argv).toEqual(['--profile', scene.profile, 'daemon', ...args])
+  const fakeBin = join(root, 'fake-bin')
+  mkdirSync(fakeBin)
+  writeFileSync(join(root, 'other.js'), 'process.exit(99)')
+  writeFileSync(join(fakeBin, 'dsh.cmd'), '@ECHO off\r\n"%~dp0\\..\\other.js" %*\r\n')
+  const mismatch = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: [fakeBin, path].join(delimiter), PATHEXT: '.EXE;.CMD' })
+  expect(mismatch.status).toBe(4)
+  expect(mismatch.stdout).toBe('')
+  expect(mismatch.stderr).toContain('target does not match its package')
+  writeFileSync(join(fakeBin, 'dsh.cmd'), '@echo never execute this\r\n')
+  const noTarget = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: [fakeBin, path].join(delimiter), PATHEXT: '.EXE;.CMD' })
+  expect(noTarget.status).toBe(4)
+  expect(noTarget.stdout).toBe('')
+  expect(noTarget.stderr).toContain('dsh_anchor')
+})
+
+test.skipIf(process.platform === 'win32')('POSIX package-manager shell shims resolve the bound package bin and preserve arguments', () => {
+  const root = dirname(dirname(dirname(dirname(scene.anchor))))
+  const bin = join(root, 'node_modules', '.bin')
+  mkdirSync(bin)
+  writeFileSync(scene.config, 'profile = ' + JSON.stringify(scene.profile) + '\ndsh_home = ' + JSON.stringify(scene.dshHome) + '\n')
+  const args = ['status', 'a b', '', 'literal"quote', 'a&b', '%PATH%', '世界', 'trailing\\']
+  const nodeDir = dirname(process.execPath)
+  const path = [bin, nodeDir, ...(process.env.PATH ?? '').split(delimiter)].join(delimiter)
+  for (const script of [
+    '#!/bin/sh\nbasedir=$(dirname "$0")\nif [ -x "$basedir/node" ]; then\n  exec "$basedir/node" "$basedir/../@deepseek-ai/dsh/bin.js" "$@"\nelse\n  exec node "$basedir/../@deepseek-ai/dsh/bin.js" "$@"\nfi\n',
+    '#!/bin/sh\nbasedir=$(dirname "$0")\nexec node "$basedir/../@deepseek-ai/dsh/bin.js" "$@"\n',
+    '#!/bin/sh\nexec node "$(dirname "$0")/../@deepseek-ai/dsh/bin.js" "$@"\n',
+  ]) {
+    writeFileSync(join(bin, 'dsh'), script, { mode: 0o755 })
+    const result = scene.run(['--config', scene.config, 'daemon', ...args], { PATH: path })
+    expect(result.status, result.stderr + result.stdout).toBe(7)
+    expect(JSON.parse(result.stdout).argv).toEqual(['--profile', scene.profile, 'daemon', ...args])
+  }
+  writeFileSync(join(bin, 'dsh'), '#!/bin/sh\n# single-quoted equivalent\nbasedir=$(dirname "$0")\nexec node \'$basedir/../@deepseek-ai/dsh/bin.js\' "$@"\n', { mode: 0o755 })
+  const native = scene.run(['--config', scene.config, '--json', 'host', 'status'], { PATH: path })
+  expect(native.status, native.stderr + native.stdout).toBe(0)
+  expect(JSON.parse(native.stdout)).toMatchObject({ kind: 'ok', value: { identity: { hostPid: 123 } } })
+})
+
+test.skipIf(process.platform === 'win32')('POSIX shims must point at a real DSH package bin and never execute a forged one', () => {
+  const root = dirname(dirname(dirname(dirname(scene.anchor))))
+  const custom = join(root, 'custom-bin')
+  mkdirSync(custom)
+  writeFileSync(scene.config, 'profile = ' + JSON.stringify(scene.profile) + '\ndsh_home = ' + JSON.stringify(scene.dshHome) + '\n')
+  const marker = join(scene.root, 'executed')
+  const nodeDir = dirname(process.execPath)
+  const path = [custom, nodeDir, ...(process.env.PATH ?? '').split(delimiter)].join(delimiter)
+  writeFileSync(join(root, 'other.js'), 'process.exit(99)')
+  for (const script of [
+    '#!/bin/sh\ntouch "' + marker + '"\nexec node "$basedir/../other.js" "$@"\n',
+    '#!/bin/sh\nexec node "$(dirname "$0")/../other.js" "$@"\n',
+    '#!/bin/sh\n# exec node "$basedir/../@deepseek-ai/dsh/bin.js" "$@"\n',
+    '#!/bin/sh\nexec node /absolute/@deepseek-ai/dsh/bin.js\n',
+  ]) {
+    writeFileSync(join(custom, 'dsh'), script, { mode: 0o755 })
+    const result = scene.run(['--config', scene.config, 'daemon', 'status'], { PATH: path })
+    expect(result.status, result.stderr + result.stdout).toBe(4)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain('dsh_anchor')
+    expect(existsSync(marker)).toBe(false)
+  }
 })
