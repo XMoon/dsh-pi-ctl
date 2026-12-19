@@ -1,5 +1,4 @@
 import type { NativeSession, NativeSessionView } from '@xmoon76/dsh-pi-tui/native-client'
-import { requireMethod } from './client.js'
 import { errorResult, type Result } from './output.js'
 
 function frameOf(view: NativeSessionView): object {
@@ -15,7 +14,6 @@ function frameOf(view: NativeSessionView): object {
 }
 
 export async function followSession(session: NativeSession, signal: AbortSignal, emit: (frame: object) => void, onTerminal?: (result: Result) => void): Promise<Result> {
-  requireMethod(session, 'subscribe')
   const interrupted = (): Result => ({ kind: 'ok', value: { reason: 'interrupted' } })
   if (signal.aborted) return interrupted()
   const terminal = Promise.withResolvers<Result>()

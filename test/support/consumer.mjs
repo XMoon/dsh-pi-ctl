@@ -29,7 +29,7 @@ export function consumer() {
   writeFileSync(join(dshDir, 'bin.js'), '#!/usr/bin/env node\n', { mode: 0o755 })
   pkg(runtime, '@deepseek-ai/dsh-home-paths', { exports: './index.mjs' }, `
     import { resolve } from 'node:path'
-    export const resolveDshHome = configured => resolve(configured ?? process.env.DSH_HOME)
+    export const resolveDshHome = configured => resolve(configured ?? process.env.DSH_HOME ?? ${JSON.stringify(dshHome)})
   `)
   pkg(runtime, '@deepseek-ai/dsh-app-boot', { exports: './index.mjs' }, `
     import { join } from 'node:path'
@@ -271,6 +271,16 @@ export function consumer() {
         },
         async openSession(id, scope) {
           record('openSession', scope === undefined ? [id] : [id, scope])
+          if (Array.isArray(scope?.mcpServers) && !scope.mcpServers.every(server => server && typeof server === 'object' && !Array.isArray(server)
+            && typeof server.name === 'string' && server.name.trim() !== ''
+            && (server.type === 'http'
+              ? typeof server.url === 'string' && server.url.trim() !== '' && Array.isArray(server.headers)
+                && server.headers.every(entry => entry && typeof entry === 'object' && typeof entry.name === 'string' && typeof entry.value === 'string')
+              : server.type === undefined && typeof server.command === 'string' && server.command.trim() !== ''
+                && Array.isArray(server.args) && server.args.every(arg => typeof arg === 'string')
+                && Array.isArray(server.env) && server.env.every(entry => entry && typeof entry === 'object' && typeof entry.name === 'string' && typeof entry.value === 'string')))) {
+            throw Object.assign(new Error('secret-sentinel'), { code: 'NATIVE_CLIENT_INVALID_INPUT' })
+          }
           if (process.env.FIXTURE_SCOPE === 'invalid') throw Object.assign(new Error('secret-sentinel'), { code: 'NATIVE_CLIENT_INVALID_INPUT' })
           if (process.env.FIXTURE_SCOPE === 'unknown-on-close') {
             await new Promise(resolve => { releaseOpen = resolve })
@@ -330,6 +340,9 @@ export function consumer() {
             async skills() { return success('skills', [], [{ name: 'helpful', description: 'Helpful', modelInvocable: true }]) },
             async command({ line, attachments, signal }) {
               record('command', [line, parts(attachments ?? []), signal instanceof AbortSignal])
+              if (attachments?.some(part => part.type === 'image' && !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(part.mediaType))) {
+                throw Object.assign(new Error('Unsupported image mediaType'), { code: 'NATIVE_CLIENT_INVALID_INPUT' })
+              }
               if (process.env.FIXTURE_COMMAND === 'missing') return { kind: 'not-matched' }
               if (process.env.FIXTURE_COMMAND === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
               if (process.env.FIXTURE_COMMAND === 'error') return { kind: 'completed', commandId: 'official-command', result: { kind: 'error', text: 'Handler failed' } }
@@ -390,6 +403,9 @@ export function consumer() {
               return { kind: 'accepted', value: undefined }
             },
             async prompt({ content, mode, signal, onRequestId }) {
+              if (content.some(part => part.type === 'image' && !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(part.mediaType))) {
+                throw Object.assign(new Error('Unsupported image mediaType'), { code: 'NATIVE_CLIENT_INVALID_INPUT' })
+              }
               onRequestId('official-request')
               record('prompt', [...childArgs(id), parts(content), mode, signal instanceof AbortSignal])
               advance('prompt')
@@ -414,6 +430,7 @@ export function consumer() {
               if (process.env.FIXTURE_INTERACT) {
                 interactionListener = listener
                 if (process.env.FIXTURE_INTERACT_STREAM === 'stale') listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Generation expired' })
+                else if (process.env.FIXTURE_INTERACT_STREAM === 'removed') listener({ kind: 'ok', value: { sessionId: id, snapshot: { sessionId: id, running: false, removed: true, openState: 'closed' }, window: { change: { kind: 'baseline' }, revision: 1, entries: [], hasMore: false } } })
                 else listener({ kind: 'ok', value: { sessionId: id, snapshot: { sessionId: id, running: false, removed: false, openState: 'open' }, window: { change: { kind: 'baseline' }, revision: 1, entries: [], hasMore: false } } })
                 return () => { interactionListener = undefined; record('unsubscribe') }
               }

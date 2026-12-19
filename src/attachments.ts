@@ -29,11 +29,9 @@ export async function readAttachments(values: readonly string[], signal: AbortSi
     const { type, path, name, mediaType } = item
     if ((type !== 'file' && type !== 'image') || typeof path !== 'string' || !path.trim()
       || (name !== undefined && (typeof name !== 'string' || !name.trim()))
-      || Object.keys(item).some(key => !['type', 'path', 'name', ...(type === 'image' ? ['mediaType'] : [])].includes(key))) {
+      || (type === 'image' && (typeof mediaType !== 'string' || !mediaType.trim()))) {
       throw inputError('Attachment requires type, local path, and optional name; images also require mediaType')
     }
-    if (type === 'image' && mediaType !== 'image/png' && mediaType !== 'image/jpeg'
-      && mediaType !== 'image/webp' && mediaType !== 'image/gif') throw inputError('Unsupported image mediaType')
     let bytes: Uint8Array
     try {
       if (!(await stat(path)).isFile()) throw Error('not a regular file')

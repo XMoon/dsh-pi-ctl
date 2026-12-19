@@ -13,21 +13,6 @@ async function literal(path: string, label: string, signal: AbortSignal): Promis
   }
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-function entries(value: unknown): boolean {
-  return Array.isArray(value) && value.every(entry => record(entry)
-    && typeof entry.name === 'string' && typeof entry.value === 'string')
-}
-function servers(value: unknown): value is NativeScopedMcpServer[] {
-  return Array.isArray(value) && value.length > 0 && value.every(server =>
-    record(server) && typeof server.name === 'string' && (server.type === 'http'
-      ? typeof server.url === 'string' && entries(server.headers)
-      : server.type === undefined && typeof server.command === 'string'
-        && Array.isArray(server.args) && server.args.every(arg => typeof arg === 'string') && entries(server.env)))
-}
-
 export async function readContributionOptions(files: ContributionFiles, signal: AbortSignal): Promise<NativeOpenSessionOptions | undefined> {
   const { systemPromptFile, mcpServersFile } = files
   if (systemPromptFile === undefined && mcpServersFile === undefined) return
@@ -39,8 +24,8 @@ export async function readContributionOptions(files: ContributionFiles, signal: 
     let parsed: unknown
     try { parsed = JSON.parse(text) } catch { throw inputError('MCP servers file must contain valid JSON.') }
     // The SDK owns full declaration validation; do not normalize or rewrite input.
-    if (!servers(parsed)) throw inputError('MCP servers file must contain a nonempty array of stdio or HTTP server declarations.')
-    mcpServers = parsed
+    if (!Array.isArray(parsed) || parsed.length === 0) throw inputError('MCP servers file must contain a nonempty JSON array.')
+    mcpServers = parsed as NativeScopedMcpServer[]
   }
   return { ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }), ...(mcpServers === undefined ? {} : { mcpServers }) }
 }

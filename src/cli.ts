@@ -11,7 +11,7 @@ import { delegationRoute, delegationArguments, delegate } from './delegation.js'
 import { completionCandidates, completionScripts, completionShells, type CompletionShell } from './completion.js'
 import { smartInstall } from './install.js'
 import { discover, locateRuntime, profileEnvironment, profileInstallation, type Discovery } from './discovery.js'
-import { withClient, withSession, requireMethod } from './client.js'
+import { withClient, withSession } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
 import { CliError, inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
@@ -129,13 +129,14 @@ async function localDoctor(): Promise<void> {
 
 program
   .name('dsh-pi-ctl')
-  .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.\n\nFor AI agents:\n  Install or update the bundled skill before using this CLI.\n  dsh-pi-ctl skills install --agent universal\n  dsh-pi-ctl skills update\n  Read without installing: dsh-pi-ctl skills show\n  Browse supporting files: dsh-pi-ctl skills show --files')
+  .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.\n\nFor AI agents:\n  Install or update the bundled skill before using this CLI.\n  dsh-pi-ctl skills install --agent universal\n  dsh-pi-ctl skills update\n  Read without installing: dsh-pi-ctl skills show\n  List bundled skill files: dsh-pi-ctl skills show --files')
   .version(version)
   .option('--profile <name>', 'DSH Profile to use')
   .option('--dsh-home <path>', 'DSH home override')
   .option('--config <path>', 'TOML configuration file')
   .option('--json', 'Emit machine-readable JSON')
   .exitOverride()
+  .configureOutput({ outputError: () => {} })
 
 program.commandsGroup('Launch:')
 program.command('tui [args...]').description('Launch PiTUI and forward official arguments')
@@ -173,15 +174,15 @@ const skills = program.command('skills').description('Manage the local bundled A
   .option('--dir <skills-root>', 'Custom skills root instead of --agent/--scope')
 skills.action(async (options: SkillOptions) => output(await manageSkills('status', options, version, false, controller.signal)))
 skills.command('show [relative-file]')
-  .description('Read bundled SKILL.md or a supporting file as raw bytes (even in pipes); use global --json for an encoded result')
+  .description('Read bundled SKILL.md as UTF-8 text (even in pipes); use global --json for a JSON result')
   .option('--files', 'List all bundled relative file paths instead of reading a file')
   .action((path: string | undefined, options: { files?: boolean }) => {
     const json = Boolean(program.opts<GlobalOptions>().json)
     try {
       const targets = skills.opts<SkillOptions>()
       if (targets.agent?.length || targets.scope !== undefined || targets.dir !== undefined) throw inputError('skills show does not accept installation targets.')
-      const result = showSkill(path, Boolean(options.files), json, Boolean(process.stdout.isTTY))
-      if (Buffer.isBuffer(result)) process.stdout.write(result)
+      const result = showSkill(path, Boolean(options.files), json)
+      if (typeof result === 'string') process.stdout.write(result)
       else output(result)
     } catch (error) {
       if (json || options.files) throw error
@@ -249,7 +250,9 @@ settings.command('select').description('Choose and save a default PiTUI Profile'
 for (const entry of ['install', 'upgrade'] as const) {
   program.command(entry + ' [version] [args...]').description(entry === 'install' ? 'Install a compatible PiTUI release' : 'Upgrade PiTUI to a compatible release')
     .option('--check', 'Only check compatibility; do not install')
-    .action(async (requested: string | undefined, extra: string[], opts: { check?: boolean }) => {
+    .option('--registry <url>', 'Override the npm registry base URL')
+    .option('--compat-matrix-root <url>', 'Override the compatibility matrix base URL')
+    .action(async (requested: string | undefined, extra: string[], opts: { check?: boolean; registry?: string; compatMatrixRoot?: string }) => {
       // Commander places the first token after -- in the optional version
       // positional when no version was supplied.
       if (requested?.startsWith('--') && process.argv.includes('--')) {
@@ -260,15 +263,24 @@ for (const entry of ['install', 'upgrade'] as const) {
       if (options.json && !opts.check) throw inputError('Use --json with --check; the official installer owns its output.')
       output(await smartInstall(loadConfig(options, process.env, !opts.check), {
         requested, extra, check: Boolean(opts.check), upgrade: entry === 'upgrade', human: interactive(Boolean(options.json)),
+        registry: opts.registry, compatMatrixRoot: opts.compatMatrixRoot,
       }, controller.signal))
     })
 }
 program.command('doctor').description('Check configuration, installed SDK and running Host')
   .option('--online', 'Check published PiTUI compatibility without modifying the Profile')
-  .action(async (opts: { online?: boolean }) => {
+  .option('--registry <url>', 'Override the npm registry base URL for --online')
+  .option('--compat-matrix-root <url>', 'Override the compatibility matrix base URL for --online')
+  .action(async (opts: { online?: boolean; registry?: string; compatMatrixRoot?: string }) => {
+    if (!opts.online && (opts.registry !== undefined || opts.compatMatrixRoot !== undefined)) {
+      throw inputError('--registry and --compat-matrix-root require --online.')
+    }
     if (opts.online) {
       const options = program.opts<GlobalOptions>()
-      output(await smartInstall(loadConfig(options), { check: true, upgrade: true, human: interactive(Boolean(options.json)), extra: [] }, controller.signal))
+      output(await smartInstall(loadConfig(options), {
+        check: true, upgrade: true, human: interactive(Boolean(options.json)), extra: [],
+        registry: opts.registry, compatMatrixRoot: opts.compatMatrixRoot,
+      }, controller.signal))
     } else await localDoctor()
   })
 program.commandsGroup('Session & automation:')
@@ -315,7 +327,6 @@ async function invoke(client: NativeClient, action: () => Promise<Result>): Prom
   return untilInterrupted(client, action)
 }
 async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>, lifetime = signal, scope?: NativeOpenSessionOptions): Promise<Result> {
-  requireMethod(client, 'openSession')
   if (lifetime.aborted) return notDispatched()
   const opened = await untilInterrupted(client, async () => {
     if (scope === undefined) return client.openSession(id)
@@ -334,7 +345,6 @@ async function owned(client: NativeClient, id: string, action: (session: NativeS
 // This is Client admission, not an atomic Host write fence.
 async function archiveAdmission(client: NativeClient, id: string, lifetime = signal): Promise<Result | undefined> {
   if (lifetime.aborted) return notDispatched()
-  requireMethod(client, 'listWorkspaces')
   const roster = await untilInterrupted(client, () => client.listWorkspaces(), lifetime)
   if (roster.kind !== 'ok') return roster
   if (roster.value.archivedSessionIds.includes(id)) {
@@ -366,7 +376,7 @@ const childModeUnsupported = (): Result => ({
 
 async function withChildAddress(
   client: NativeClient, id: string, parent: string,
-  action: (check: () => Result | undefined) => Promise<Result>,
+  action: (checkGeneration: () => Result | undefined) => Promise<Result>,
 ): Promise<Result> {
   const initial = client.status()
   if (initial.kind !== 'ok') return initial
@@ -387,9 +397,6 @@ async function withChildAddress(
     if (now.value.transport !== 'connected') return childUnavailable()
   }
   return owned(client, parent, async handle => {
-    const failure = checkGeneration()
-    if (failure) return failure
-    requireMethod(handle, 'observeSubagents')
     const sample = await observeSnapshots<NativeSubagentSnapshot>(listener => handle.observeSubagents(listener), signal)
     if (sample.kind === 'unavailable') return childUnavailable(sample.code + ': ' + sample.message)
     if (sample.kind !== 'ok') return sample
@@ -400,25 +407,15 @@ async function withChildAddress(
     if (!child || child.kind !== 'child') return childUnavailable()
     if (child.parentId !== parent || child.depth !== 1) return parentMismatch()
     if (child.mode !== 'continuable') return childModeUnsupported()
-    // The same root must retain the discovered address and the parent binding.
-    // Root reads alone do not necessarily fence a replacement generation.
-    requireMethod(handle, 'snapshot')
-    const check = (): Result | undefined => {
-      const failure = checkGeneration()
-      if (failure) return failure
-      const snapshot = handle.snapshot()
-      if (snapshot.kind !== 'ok') return snapshot
-      if (snapshot.value.removed || snapshot.value.openState !== 'open') return childUnavailable()
-    }
-    return check() ?? action(check)
+    return action(checkGeneration)
   })
 }
 
 async function addressedRead(client: NativeClient, id: string, parent: string | undefined, action: () => Promise<Result>): Promise<Result> {
   if (parent === undefined) return action()
-  return withChildAddress(client, id, parent, async check => {
+  return withChildAddress(client, id, parent, async checkGeneration => {
     const result = await action()
-    return result.kind === 'ok' ? check() ?? result : result
+    return result.kind === 'ok' ? checkGeneration() ?? result : result
   })
 }
 
@@ -427,17 +424,14 @@ async function addressedOwned(
   action: (session: NativeSession) => Promise<Result>,
 ): Promise<Result> {
   if (parent === undefined) return write ? ownedWrite(client, id, action) : owned(client, id, action)
-  return withChildAddress(client, id, parent, async check => {
+  return withChildAddress(client, id, parent, async checkGeneration => {
     if (write) {
       const failure = await archiveAdmission(client, id)
       if (failure) return failure
-      const stale = check()
-      if (stale) return stale
     }
     return owned(client, id, async child => {
-      const failure = check()
+      const failure = checkGeneration()
       if (failure) return failure
-      requireMethod(child, 'snapshot')
       const snapshot = child.snapshot()
       if (snapshot.kind !== 'ok') return snapshot
       const address = snapshot.value.subagent
@@ -455,20 +449,17 @@ session.command('policy <id>').description('Read the independent live-only Sessi
   .action(async (id: string) => {
     nonempty(id, 'Session id')
     await runCommand(async client => {
-      requireMethod(client, 'readSessionPolicy')
       return client.readSessionPolicy(id, { signal })
     })
   })
 type SessionFilters = { workspace?: string; running?: boolean; idle?: boolean; archived?: boolean; unarchived?: boolean }
 
 async function readRoster(client: NativeClient, filters: SessionFilters): Promise<NativeCancellableReadResult<readonly NativeSessionSummary[]>> {
-  requireMethod(client, 'listSessions')
   const roster = await client.listSessions({ signal })
   if (roster.kind !== 'ok') return roster
   let rows = roster.value
   if (filters.workspace !== undefined || filters.archived || filters.unarchived) {
     if (signal.aborted) return notDispatched()
-    requireMethod(client, 'listWorkspaces')
     const registry = await untilInterrupted(client, () => client.listWorkspaces())
     if (registry.kind !== 'ok') return registry
     if (filters.workspace !== undefined) {
@@ -509,7 +500,6 @@ session.command('attention [ids...]').description('Sample pending input categori
     await runCommand(async client => {
       const roster = await readRoster(client, { workspace: opts.workspace })
       if (roster.kind !== 'ok') return roster
-      requireMethod(client, 'readSessionState')
       const known = new Set(roster.value.map(row => row.sessionId))
       const targets = ids.length ? [...new Set(ids)] : [...known]
       const items: { sessionId: string; result: Result }[] = []
@@ -536,8 +526,6 @@ session.command('attention [ids...]').description('Sample pending input categori
     })
   })
 async function searchMetadata(client: NativeClient, query: string): Promise<Result> {
-  requireMethod(client, 'listSessions')
-  requireMethod(client, 'listWorkspaces')
   const sessions = await client.listSessions({ signal })
   if (sessions.kind !== 'ok') return sessions
   if (signal.aborted) return notDispatched()
@@ -579,7 +567,6 @@ queue.command('list <id>').description('Read passive queue state (null means no 
   .action(async (id: string) => {
     nonempty(id, 'Session id')
     await runCommand(async client => {
-      requireMethod(client, 'readSessionState')
       return client.readSessionState(id, { signal })
     })
   })
@@ -587,8 +574,6 @@ queue.command('edit <id> <item> <text>').description('Edit a queued text-only in
   .action(async (id: string, item: string, text: string) => {
     nonempty(id, 'Session id'); nonempty(item, 'queue item id'); nonempty(text, 'text')
     await runCommand(client => ownedWrite(client, id, async handle => {
-      requireMethod(handle, 'updateQueue')
-      requireMethod(client, 'readSessionState')
       const state = await client.readSessionState(id, { signal })
       if (state.kind !== 'ok') return state
       const original = state.value.queue?.find(entry => entry.id === item && entry.placement === 'queued')
@@ -606,7 +591,6 @@ for (const kind of ['remove', 'steer'] as const) {
     .action(async (id: string, item: string) => {
       nonempty(id, 'Session id'); nonempty(item, 'queue item id')
       await runCommand(client => ownedWrite(client, id, handle => {
-        requireMethod(handle, 'updateQueue')
         return invoke(client, () => handle.updateQueue(item, { kind }))
       }))
     })
@@ -616,7 +600,6 @@ job.command('list <id>').description('Read one official whole-set Job roster')
   .action(async (id: string) => {
     nonempty(id, 'Session id')
     await runCommand(client => {
-      requireMethod(client, 'observeJobs')
       return observeSnapshots(listener => client.observeJobs(id, listener), signal)
     })
   })
@@ -627,7 +610,6 @@ for (const name of ['follow', 'logs'] as const) {
       streaming = true
       nonempty(id, 'Session id'); nonempty(jobId, 'Job id')
       await runCommand(client => {
-        requireMethod(client, 'followJob')
         return observeJob(client, id, jobId, opts.from, name === 'logs', signal, emitFrame)
       })
     })
@@ -636,7 +618,6 @@ job.command('stop <id> <job-id>').description('Request human Job kill (admission
   .action(async (id: string, jobId: string) => {
     nonempty(id, 'Session id'); nonempty(jobId, 'Job id')
     await runCommand(client => {
-      requireMethod(client, 'stopJob')
       return invoke(client, () => client.stopJob(id, jobId))
     })
   })
@@ -647,7 +628,6 @@ for (const name of ['list', 'follow'] as const) {
       streaming = name === 'follow'
       nonempty(id, 'Session id')
       await runCommand(client => owned(client, id, handle => {
-        requireMethod(handle, 'observeSubagents')
         return observeSnapshots(listener => handle.observeSubagents(listener), signal, streaming ? emitFrame : undefined)
       }))
     })
@@ -660,7 +640,6 @@ const plan = program.command('plan').description('Inspect or select official Pla
 for (const [resource, method] of [[model, 'modelCatalog'], [preset, 'listPresets'], [permission, 'permissionCatalog']] as const) {
   resource.command('list').description('Read this independent official catalog')
     .action(async () => runCommand(client => {
-      requireMethod(client, method)
       return invoke(client, () => client[method]())
     }))
 }
@@ -674,7 +653,6 @@ for (const [resource, keys] of [
     .action(async (id: string) => {
       nonempty(id, 'Session id')
       await runCommand(async client => {
-        requireMethod(client, 'readConfiguration')
         const result = await client.readConfiguration(id, { signal })
         if (result.kind !== 'ok') return result
         const fields = keys.filter(key => result.value[key] !== undefined)
@@ -689,7 +667,6 @@ model.command('set <id> <provider> <model>').description('Select the Session mod
     nonempty(id, 'Session id'); nonempty(provider, 'provider'); nonempty(modelId, 'model')
     if (opts.reasoningEffort !== undefined) nonempty(opts.reasoningEffort, 'reasoning effort')
     await runCommand(client => ownedWrite(client, id, handle => {
-      requireMethod(handle, 'selectModel')
       return invoke(client, () => handle.selectModel({ provider, model: modelId, reasoningEffort: opts.reasoningEffort }))
     }))
   })
@@ -697,7 +674,6 @@ preset.command('set <id> <preset>').description('Select an official Agent preset
   .action(async (id: string, presetId: string) => {
     nonempty(id, 'Session id'); nonempty(presetId, 'preset id')
     await runCommand(client => ownedWrite(client, id, handle => {
-      requireMethod(handle, 'selectPreset')
       return invoke(client, () => handle.selectPreset(presetId))
     }))
   })
@@ -705,7 +681,6 @@ permission.command('set <id> <preset>').description('Select an official permissi
   .action(async (id: string, presetId: string) => {
     nonempty(id, 'Session id'); nonempty(presetId, 'permission preset id')
     await runCommand(client => ownedWrite(client, id, handle => {
-      requireMethod(handle, 'selectPermissionPreset')
       return invoke(client, () => handle.selectPermissionPreset(presetId))
     }))
   })
@@ -714,7 +689,6 @@ plan.command('set <id> <mode>').description('Request official Plan mode (on or o
     nonempty(id, 'Session id')
     if (mode !== 'on' && mode !== 'off') throw inputError('Plan mode must be on or off')
     await runCommand(client => ownedWrite(client, id, handle => {
-      requireMethod(handle, 'selectPlanMode')
       return invoke(client, () => handle.selectPlanMode(mode === 'on'))
     }))
   })
@@ -732,9 +706,7 @@ session.command('create').description('Create a Session in an explicit Host loca
     }
     const cwd = opts.cwd === undefined ? undefined : hostPath(opts.cwd)
     await runCommand(async client => {
-      requireMethod(client, 'createSession')
       if (cwd === undefined) return invoke(client, () => client.createSession(input))
-      requireMethod(client, 'createWorkspace')
       if (signal.aborted) return notDispatched()
       const resolved = await untilInterrupted(client, () => client.createWorkspace(cwd))
       if (resolved.kind !== 'committed') return { ...resolved, phase: 'workspace' }
@@ -752,7 +724,6 @@ session.command('rename <id> <title>').description('Rename a Session')
   .action(async (id: string, title: string) => {
     nonempty(id, 'Session id'); nonempty(title, 'title')
     await runCommand(client => ownedWrite(client, id, handle => {
-      requireMethod(handle, 'rename')
       return invoke(client, () => handle.rename(title))
     }))
   })
@@ -761,7 +732,6 @@ for (const [name, archived] of [['archive', true], ['unarchive', false]] as cons
     .action(async (id: string) => {
       nonempty(id, 'Session id')
       await runCommand(client => {
-        requireMethod(client, 'setSessionArchived')
         return invoke(client, () => client.setSessionArchived(id, archived))
       })
     })
@@ -771,21 +741,18 @@ session.command('cancel <id>').description('Request Agent cancellation (admissio
   .action(async (id: string, opts: { parent?: string }) => {
     validateParent(id, opts.parent)
     await runCommand(client => addressedOwned(client, id, opts.parent, false, handle => {
-      requireMethod(handle, 'cancel')
       return invoke(client, () => handle.cancel())
     }))
   })
 const workspace = program.command('workspace').description('Manage official Host Workspaces')
 workspace.command('list').description('Read Workspaces, membership and global archive/pin sets')
   .action(async () => runCommand(client => {
-    requireMethod(client, 'listWorkspaces')
     return invoke(client, () => client.listWorkspaces())
   }))
 workspace.command('create <path>').description('Create a Workspace at an absolute Host path')
   .action(async (path: string) => {
     hostPath(path)
     await runCommand(client => {
-      requireMethod(client, 'createWorkspace')
       return invoke(client, () => client.createWorkspace(path))
     })
   })
@@ -794,7 +761,6 @@ session.command('info <id>').description('Read passive Session metadata')
   .action(async (id: string, opts: { parent?: string }) => {
     validateParent(id, opts.parent)
     await runCommand(client => addressedRead(client, id, opts.parent, async () => {
-      requireMethod(client, 'readSessionInfo')
       return client.readSessionInfo(id, { signal })
     }))
   })
@@ -803,7 +769,6 @@ session.command('status <id>').description('Read passive Session state and queue
   .action(async (id: string, opts: { parent?: string }) => {
     validateParent(id, opts.parent)
     await runCommand(client => addressedRead(client, id, opts.parent, async () => {
-      requireMethod(client, 'readSessionState')
       return client.readSessionState(id, { signal })
     }))
   })
@@ -811,7 +776,6 @@ session.command('snapshot <id>').description('Open/retain one Session, read its 
   .action(async (id: string) => {
     nonempty(id, 'Session id')
     await runCommand(client => owned(client, id, async handle => {
-      requireMethod(handle, 'snapshot')
       return handle.snapshot()
     }))
   })
@@ -826,10 +790,11 @@ session.command('read <id>').description('Read a passive history page')
     validateParent(id, opts.parent)
     const { parent, minMessages, minTurns, ...page } = opts
     if ((minMessages === undefined) !== (minTurns === undefined)) throw inputError('--min-messages and --min-turns must be provided together')
-    if (minMessages !== undefined && minMessages > (page.maxMessages ?? 50)) throw inputError('--min-messages exceeds the page message bound')
+    if (minMessages !== undefined && page.maxMessages !== undefined && minMessages > page.maxMessages) {
+      throw inputError('--min-messages exceeds the page message bound')
+    }
     const options: NativeHistoryOptions = { ...page, ...(minMessages === undefined || minTurns === undefined ? {} : { turnWindow: { minMessages, minTurns } }) }
     await runCommand(client => addressedRead(client, id, parent, async () => {
-      requireMethod(client, 'readSession')
       return client.readSession(id, readOptions(options))
     }))
   })
@@ -840,7 +805,6 @@ session.command('wait <id>').description('Wait for Session idle, input required,
   .action(async (id: string, opts: { timeoutMs?: number; afterSeq?: number; maxMessages?: number }) => {
     nonempty(id, 'Session id')
     await runCommand(async client => {
-      requireMethod(client, 'waitSession')
       return client.waitSession(id, readOptions(opts))
     })
   })
@@ -851,7 +815,6 @@ session.command('resolve <id> <request-id>').description('Reconcile the original
     nonempty(id, 'Session id')
     nonempty(requestId, 'request id')
     await runCommand(async client => {
-      requireMethod(client, 'resolvePrompt')
       return client.resolvePrompt(id, requestId, readOptions(opts))
     })
   })
@@ -864,7 +827,6 @@ async function promptContent(text: string | undefined, attachments: string[]): P
 }
 async function sendPrompt(handle: NativeSession, content: NativePromptPart[], steer: boolean | undefined,
   lifetime: AbortSignal, onRequestId: (id: string) => void): Promise<NativePromptResult> {
-  requireMethod(handle, 'prompt')
   let requestId: string | undefined
   try {
     return await handle.prompt({
@@ -918,7 +880,6 @@ session.command('interact <id> [text]').description('Hold one live Session; NDJS
           if (refused) return refused
         }
         return owned(client, id, async handle => {
-          requireMethod(handle, 'subscribe')
           emitFrame({ type: 'ready', sessionId: id, identity: status.identity, generationId: status.generationId })
           const following = followSession(handle, owner.signal, emitFrame, owner.stop).catch(error => {
             const result = errorResult(error)
@@ -949,7 +910,6 @@ session.command('interact <id> [text]').description('Hold one live Session; NDJS
       else if (scope !== undefined && result.kind === 'unknown') output(result)
       else {
         output(owner.result ?? result)
-        if (owner.result !== undefined && owner.result.kind !== 'ok') resultExit = 4
       }
     } catch (error) {
       if (owner.result !== undefined) {
@@ -972,7 +932,6 @@ commands.command('list <id>').description('Read the owned Session command catalo
   .action(async (id: string) => {
     nonempty(id, 'Session id')
     await runCommand(client => owned(client, id, handle => {
-      requireMethod(handle, 'commands')
       return invoke(client, () => handle.commands())
     }))
   })
@@ -983,7 +942,6 @@ commands.command('run <id> <line>').description('Execute one complete literal Ho
     if (!line.startsWith('/')) throw inputError('Supply a complete slash command line')
     const attachments = await readAttachments(opts.attachment, signal)
     await runCommand(client => ownedWrite(client, id, handle => {
-      requireMethod(handle, 'command')
       return handle.command({ line, attachments, signal })
     }))
   })
@@ -992,7 +950,6 @@ program.command('skill').description('Inspect official human-invocable skills')
   .action(async (id: string) => {
     nonempty(id, 'Session id')
     await runCommand(client => owned(client, id, handle => {
-      requireMethod(handle, 'skills')
       return invoke(client, () => handle.skills())
     }))
   })
@@ -1006,7 +963,6 @@ program.command('file').description('Read Host workspace bytes')
     nonempty(id, 'Session id'); nonempty(path, 'Host path')
     if (opts.baseFile !== undefined) nonempty(opts.baseFile, 'Host base file')
     await runCommand(async client => {
-      requireMethod(client, 'readFile')
       const result = await client.readFile(id, { path, baseFile: opts.baseFile, range: opts.offset === undefined && opts.length === undefined ? undefined : { offset: opts.offset, length: opts.length }, signal })
       if (result.kind !== 'ok') return result
       return { kind: 'ok', value: { ...result.value, data: Buffer.from(result.value.data).toString('base64'), encoding: 'base64' } }
@@ -1018,7 +974,6 @@ program.command('attachment').description('Read a complete official stored image
     nonempty(id, 'Session id')
     const ref = imageRef(raw)
     await runCommand(async client => {
-      requireMethod(client, 'readAttachment')
       const result = await client.readAttachment(id, ref, { signal })
       if (result.kind !== 'ok') return result
       return { kind: 'ok', value: { ...result.value, data: Buffer.from(result.value.data).toString('base64'), encoding: 'base64' } }
@@ -1032,7 +987,6 @@ function settingsProjection(value: NativeSubagentModelSettings): Omit<NativeSuba
 const models = subagent.command('models').description('Inspect or update the two-field subagent model-selection setting')
 models.command('get').description('Read effective/inherited settings without the opaque writer capture')
   .action(async () => runCommand(async client => {
-    requireMethod(client, 'readSubagentModelSettings')
     const result = await client.readSubagentModelSettings({ signal })
     return result.kind === 'ok' ? { kind: 'ok', value: settingsProjection(result.value) } : result
   }))
@@ -1049,8 +1003,6 @@ models.command('set').description('Write both settings fields against one same-r
     const allowedModels: NativeSubagentAllowedModelRoute[] = routes
     if (enabled && allowedModels.length === 0) throw inputError('Enabled selection requires at least one allowed model')
     await runCommand(async client => {
-      requireMethod(client, 'readSubagentModelSettings')
-      requireMethod(client, 'setSubagentModelSettings')
       const read = await client.readSubagentModelSettings({ signal })
       if (read.kind !== 'ok') return read
       return invoke(client, async () => {
@@ -1089,6 +1041,8 @@ try {
     if (resultExit !== 0 && (program.opts<GlobalOptions>().json || !process.stdout.isTTY || rawDelegation)) {
       output(errorResult(error))
       resultExit = 2
+    } else if (resultExit !== 0) {
+      process.stderr.write(error.message + '\n')
     }
   } else {
     const result = errorResult(error)

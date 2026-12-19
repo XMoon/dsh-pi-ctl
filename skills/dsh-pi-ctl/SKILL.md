@@ -7,8 +7,9 @@ description: Discover, inspect, message, observe and reconcile existing DeepSeek
 
 This skill ships with the CLI. Use `dsh-pi-ctl skills update` after upgrading
 CTL to sync managed copies, or read the current bundled instructions directly
-with `dsh-pi-ctl skills show`. List supporting resources with `skills show --files`
-and read them with `skills show <relative-file>` as needed. Local skill
+with `dsh-pi-ctl skills show`. List bundled files with `skills show --files`
+and read listed relative files with `skills show <relative-file>` (currently
+only `SKILL.md`). Local skill
 management (`skills`) is independent of the Host's Session skill catalog
 (`skill list ID`).
 
@@ -28,6 +29,11 @@ Use `--json upgrade --check` or `--json doctor --online` for an explicitly
 requested online release check. A compatible PiTUI release is not proof of
 Native readiness. Installation/upgrade changes the selected Profile and
 requires separate user authorization; it never implicitly restarts the Host.
+`install`, `upgrade` and `doctor --online` accept `--registry <url>` and
+`--compat-matrix-root <url>` (or `DSH_PI_CTL_REGISTRY` /
+`DSH_PI_CTL_COMPAT_MATRIX_ROOT`; CLI wins) only to deliberately select
+HTTP(S) package/matrix sources authorized by the user; never include
+credentials or silently substitute an untrusted mirror.
 
 Use `--json` for one-shot commands, even in a PTY; non-TTY stdout defaults
 to JSON and TTY stdout to human-readable text. Retain the actual result kind and exit

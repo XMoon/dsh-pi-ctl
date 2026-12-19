@@ -9,7 +9,7 @@ Host startup, or private Session storage access.
 
 ## Prerequisites
 
-- Node 24.9 or later within Node 24, Linux, macOS or Windows x64, and an installed DSH.
+- Node.js `^24.22.3` or `>=26.13.1`, Linux, macOS or Windows x64, and an installed DSH.
   Windows Native commands require a same-user local fixed-NTFS Profile.
 - Launch requires a Profile with [PiTUI](https://github.com/XMoon/dsh-pi-tui)
   installed and enabled. Use `install` below for first-time setup; launch
@@ -55,6 +55,13 @@ dsh-pi-ctl --json doctor --online
 Online checks are explicit. In non-interactive use, specify or configure
 the Profile and explicitly select any historical version. `--json` is
 supported for read-only checks, not the upstream installer output.
+`install`, `upgrade` and `doctor --online` accept `--registry <url>` and
+`--compat-matrix-root <url>` to override the npm registry and compatibility
+matrix base URLs, or `DSH_PI_CTL_REGISTRY` and `DSH_PI_CTL_COMPAT_MATRIX_ROOT`
+(CLI options take precedence). Base URLs must be HTTP(S) without credentials,
+query or fragment; the `doctor` options require `--online`. A mirror's
+`dist.tarball` may use an independent HTTPS CDN (HTTP is also allowed only
+when the registry itself is HTTP).
 Smart install accepts `--save-exact`, `--no-progress` and
 `--reporter=<mode>` after `--`; use `plugin` for arbitrary pnpm options.
 TUI release compatibility does not imply Native SDK/Host compatibility.
@@ -103,7 +110,8 @@ an explicit or configured Profile and never prompts or writes CTL output.
 On first interactive use, discover installed and enabled PiTUI Profiles in
 the effective DSH home. A sole candidate is selected automatically; multiple
 candidates require a choice. The default configuration saves the selected
-home and Profile unless the home is temporarily overridden. Non-interactive and `--json` invocations require an explicit
+Profile without persisting a resolved implicit default DSH home; temporary
+home overrides are not written back. Non-interactive and `--json` invocations require an explicit
 or preconfigured Profile. The default configuration is
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`, or
 `~/.config/dsh-pi-ctl/config.toml` when XDG is unset. No project-local
@@ -119,12 +127,13 @@ profile = "pi-tui-dev"
 `--dsh-home` > `DSH_HOME` > `dsh_home` > official DSH default.
 `--config <path>` selects a TOML file (ordinary reads require it to exist). Explicit relative paths are
 relative to the invocation cwd. Without `dsh_anchor`, resolve the actual
-selected `dsh` on PATH: qualified package-bin symlinks, mise shims and
-recognized package-manager wrappers. Unknown wrappers require an explicit
+selected `dsh` on PATH: qualified package-bin symlinks, mise shims, common
+POSIX shell shims and recognized package-manager wrappers. Unknown wrappers require an explicit
 installed anchor; other installations are not searched. The SDK belongs to
 the selected Profile under that DSH home, not the CLI's dependencies.
-On Windows, recognized npm/Aube `dsh.cmd` wrappers and mise `dsh.exe` shims
-are supported; arbitrary batch wrappers are not executed. Unix delegation
+On Windows, recognized npm/pnpm/Aube/cmd-shim `dsh.cmd` wrappers and mise `dsh.exe` shims
+are supported; delegation runs the verified package entry with the selected Node
+instead of executing a PATH `.exe` or batch wrapper. Unix delegation
 replaces the current process; Windows waits for the official child and returns
 its exit code. Windows console Ctrl+C is delivered by the OS; forced process
 termination is not graceful interruption.
@@ -364,10 +373,11 @@ dsh-pi-ctl skills show
 dsh-pi-ctl skills show --files
 ```
 
-`skills show <relative-file>` reads any listed resource as raw bytes (default
-`SKILL.md`); explicit `--json` returns UTF-8 or base64 data. Install and update
-copy the complete skill from the current CLI package, offline and without
-DSH. They do not promise live reload by a running agent.
+`skills show <relative-file>` reads a listed bundled resource (currently only
+`SKILL.md`) as UTF-8 text; explicit `--json` returns `{ path, encoding: 'utf8',
+data }`. Install and update manage this single-file skill and its lightweight
+installation marker from the current CLI package, offline and without DSH.
+They do not promise live reload by a running agent.
 User scope defaults to `~/.agents/skills` (Universal) or `~/.claude/skills`
 (Claude Code). Repeat `--agent` to select both, use `--scope project` for the
 corresponding Git project directory, or specify `--dir <skills-root>` (repeat

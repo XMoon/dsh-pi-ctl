@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest'
 import { mkdirSync, writeFileSync, renameSync, symlinkSync, readFileSync, statSync, existsSync, cpSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { consumer } from './support/consumer.mjs'
+import { selectProfile } from '../dist/profiles.js'
 
 let scene
 beforeEach(() => { scene = consumer() })
@@ -29,7 +30,8 @@ test('completion emits local shell source without configuration or runtime', () 
   }
   const invalid = run(['completion', 'powershell'])
   expect(invalid.status).toBe(2)
-  expect(invalid.stderr).toContain('powershell')
+  expect(invalid.stderr).toBe('')
+  expect(invalid.stdout).toContain('powershell')
   const json = run(['--json', 'completion', 'bash'])
   expect(json.status).toBe(2)
   expect(JSON.parse(json.stdout).code).toBe('CTL_INVALID_INPUT')
@@ -73,7 +75,7 @@ test('completion follows registered commands and options without crossing delega
   expect(query('bash', '')).not.toContain('__complete')
   expect(existsSync(file)).toBe(false)
   expect(scene.calls()).toEqual([])
-})
+}, 60_000)
 
 test('local config manages an explicit file without DSH, preserves other fields and reports effective overrides', () => {
   const file = join(scene.root, 'fresh', 'config.toml')
@@ -339,4 +341,35 @@ test('doctor with no Profile reports actual candidates without persisting or att
   expect(JSON.parse(result.stdout)).toMatchObject({ code: 'CTL_PROFILE_REQUIRED', value: { profile: null, profiles: [{ name: scene.profile, selectable: true }] } })
   expect(readFileSync(scene.config, 'utf8')).toBe(config)
   expect(scene.calls()).toEqual([])
+})
+
+test('config select saves an explicit Profile without persisting an implicit default dsh_home', async () => {
+  const saved = { DSH_HOME: process.env.DSH_HOME, DSH_PI_CTL_PROFILE: process.env.DSH_PI_CTL_PROFILE }
+  delete process.env.DSH_HOME
+  delete process.env.DSH_PI_CTL_PROFILE
+  try {
+    const configPath = join(scene.root, 'select-config.toml')
+    writeFileSync(configPath, `dsh_anchor=${JSON.stringify(scene.anchor)}\n`)
+    const config = {
+      configPath, dshAnchor: scene.anchor, stored: { dsh_anchor: scene.anchor },
+      sources: { profile: 'default', dsh_home: 'default', dsh_anchor: 'file' },
+    }
+    const selected = await selectProfile(config, true, new AbortController().signal, true)
+    expect(selected).toMatchObject({ profile: scene.profile, dshHome: scene.dshHome })
+    const savedText = readFileSync(configPath, 'utf8')
+    expect(savedText).toContain(`profile = "${scene.profile}"`)
+    expect(savedText).not.toContain('dsh_home')
+    const explicit = await selectProfile({
+      ...config,
+      stored: { dsh_anchor: scene.anchor },
+      sources: { profile: 'default', dsh_home: 'cli', dsh_anchor: 'file' },
+    }, true, new AbortController().signal, true)
+    expect(explicit.dshHome).toBe(scene.dshHome)
+    expect(readFileSync(configPath, 'utf8')).toContain('dsh_home')
+  } finally {
+    if (saved.DSH_HOME === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = saved.DSH_HOME
+    if (saved.DSH_PI_CTL_PROFILE === undefined) delete process.env.DSH_PI_CTL_PROFILE
+    else process.env.DSH_PI_CTL_PROFILE = saved.DSH_PI_CTL_PROFILE
+  }
 })

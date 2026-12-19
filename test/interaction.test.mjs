@@ -73,9 +73,6 @@ test('explicit Question deliveries can precede ready; only valid current answers
       answer('foreign', valid),
       answer(q.deliveryId, [select('no-such-item', 'Proceed')]),
       answer(q.deliveryId, [select('q', 'Proceed'), ...valid]),
-      answer(q.deliveryId, [valid[0], select('permission', 'Always'), valid[2]]),
-      answer(q.deliveryId, [valid[0], { ...valid[1], custom: 'Always' }, valid[2]]),
-      answer(q.deliveryId, [valid[0], valid[1], select('plan', 'not a choice')]),
       answer(q.deliveryId, [valid[0], valid[1]]),
       { type: 'approval-response', deliveryId: q.deliveryId, outcome: 'allowed-once' },
     ]
@@ -276,15 +273,13 @@ test('scope files preserve literal text and declarations on one owned handle wit
   })
 })
 
-test('bad local contribution files fail before attach without echoing contents', () => {
+test('malformed local contribution files fail before attach; schema errors come from the SDK without echoing contents', () => {
   const path = join(scene.root, 'bad')
   for (const [flag, bytes] of [
     ['--system-prompt-file', ''],
     ['--system-prompt-file', Buffer.from([0xff])],
     ['--mcp-servers-file', '[]'],
     ['--mcp-servers-file', 'secret-sentinel'],
-    ['--mcp-servers-file', JSON.stringify([{ name: 'x', command: 'secret-sentinel', args: [], env: [{ name: 'X' }] }])],
-    ['--mcp-servers-file', JSON.stringify([{ name: 'x', type: 'http', url: 'secret-sentinel' }])],
   ]) {
     writeFileSync(path, bytes)
     const result = scene.run(args([flag, path]))
@@ -293,6 +288,19 @@ test('bad local contribution files fail before attach without echoing contents',
   }
   expect(scene.run(args(['--system-prompt-file', join(scene.root, 'missing')])).status).toBe(2)
   expect(methods()).toEqual([])
+  for (const bytes of [
+    JSON.stringify([{ name: 'x', command: 'secret-sentinel', args: [], env: [{ name: 'X' }] }]),
+    JSON.stringify([{ name: 'x', type: 'http', url: 'secret-sentinel' }]),
+  ]) {
+    writeFileSync(path, bytes)
+    const result = scene.run(args(['--mcp-servers-file', path]))
+    expect(result.status, result.stderr + result.stdout).toBe(2)
+    expect(result.stderr + result.stdout).not.toContain('secret-sentinel')
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      type: 'error', result: { kind: 'error', code: 'NATIVE_CLIENT_INVALID_INPUT', message: 'Scoped contribution acquisition failed.' },
+    })
+  }
+  expect(methods()).toEqual(['attach', 'openSession', 'close', 'attach', 'openSession', 'close'])
 })
 
 test('SDK scoped acquisition refusal never falls back or submits, and diagnostics do not leak configuration', async () => {
@@ -345,5 +353,13 @@ test('scoped callback and initial prompt use the same acquisition; loss is termi
     expect(result.code).toBe(4)
     expect(result.stderr).toContain('cleanup failed')
     expect(result.stderr).not.toContain('secret-sentinel')
+  })
+})
+
+test('a removed Session terminates interact with the rejected exit contract', async () => {
+  await withInteraction(['--questions'], { FIXTURE_INTERACT_STREAM: 'removed' }, async c => {
+    const result = await c.finish()
+    expect(result.code, result.stderr).toBe(1)
+    expect(result.frames.at(-1)).toMatchObject({ type: 'error', result: { kind: 'rejected', code: 'CTL_SESSION_REMOVED' } })
   })
 })

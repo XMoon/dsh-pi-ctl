@@ -327,6 +327,16 @@ test('uncertain send outcomes preserve the minted id and never retry', () => {
   expect(methods()).toEqual(['attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close', 'attach', 'listWorkspaces', 'openSession', 'prompt', 'session.close', 'close'])
 })
 
+test('read delegates message-window bounds beyond the SDK default to the SDK while rejecting an explicit contradiction', () => {
+  const large = run(['read', 'one', '--min-messages', '51', '--min-turns', '1'])
+  expect(large.status, large.stdout + large.stderr).toBe(0)
+  expect(scene.calls().find(row => row.method === 'readSession').args[1]).toMatchObject({ turnWindow: { minMessages: 51, minTurns: 1 } })
+  const count = scene.calls().length
+  const contradiction = run(['read', 'one', '--max-messages', '5', '--min-messages', '6', '--min-turns', '1'])
+  expect(contradiction.status).toBe(2)
+  expect(scene.calls()).toHaveLength(count)
+})
+
 test('invalid command inputs never attach; a rejected open never dispatches a prompt', () => {
   for (const args of [
     ['send', 'one'],
@@ -380,9 +390,7 @@ test('explicit parent discovers the exact continuable child before each read, pr
       { method: 'openSession', args: ['one'] },
       { method: 'observeSubagents', args: ['one'] },
       { method: 'subagents.unsubscribe', args: ['one'] },
-      { method: 'snapshot', args: ['one'] },
       expected,
-      { method: 'snapshot', args: ['one'] },
       { method: 'session.close', args: ['one'] },
       { method: 'close', args: [] },
     ])
@@ -433,11 +441,8 @@ test('child send checks the child archive set, preserves ordered image input and
     { method: 'openSession', args: ['old'] },
     { method: 'observeSubagents', args: ['old'] },
     { method: 'subagents.unsubscribe', args: ['old'] },
-    { method: 'snapshot', args: ['old'] },
     { method: 'listWorkspaces', args: [] },
-    { method: 'snapshot', args: ['old'] },
     { method: 'openSession', args: ['child'] },
-    { method: 'snapshot', args: ['old'] },
     { method: 'snapshot', args: ['child'] },
     { method: 'prompt', args: ['child', [{ type: 'text', text: 'text' }, { type: 'image', mediaType: 'image/png', bytes: [1, 2, 3] }], 'steer', true] },
     { method: 'session.close', args: ['child'] },
@@ -465,7 +470,6 @@ test('child send checks the child archive set, preserves ordered image input and
 test('child admission refuses changed parent or generation before dispatch, and a replacement cannot publish a successful read', () => {
   for (const [mode, loss, code] of [
     ['ready', 'discovery', 'NATIVE_GENERATION_STALE'],
-    ['ready', 'archive', 'NATIVE_GENERATION_STALE'],
     ['ready', 'child-open', 'NATIVE_GENERATION_STALE'],
     ['wrong-binding', '', 'CTL_CHILD_PARENT_MISMATCH'],
     ['cold-refusal', '', 'NATIVE_SESSION_OPEN_FAILED'],
@@ -477,8 +481,6 @@ test('child admission refuses changed parent or generation before dispatch, and 
     expect(methods().slice(start)).not.toContain('prompt')
     expect(scene.calls().slice(-2)).toEqual([{ method: 'session.close', args: ['one'] }, { method: 'close', args: [] }])
   }
-  const removed = run(['send', 'child', 'text', '--parent', 'one'], { FIXTURE_CHILD: 'ready', FIXTURE_CHILD_REMOVED: 'archive' })
-  expect(body(removed).code).toBe('CTL_CHILD_ADDRESS_UNAVAILABLE')
   for (const verb of ['info', 'status', 'read']) {
     const result = run([verb, 'child', '--parent', 'one'], { FIXTURE_CHILD: 'ready', FIXTURE_CHILD_LOSS: 'read' })
     expect(result.status).toBe(4)

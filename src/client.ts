@@ -2,10 +2,6 @@ import type { NativeClient, NativeClientStatus, NativeSession, NativeAttachOptio
 import type { Discovery } from './discovery.js'
 import { CliError } from './errors.js'
 
-export function requireMethod<T extends object, K extends keyof T>(owner: T, method: K): void {
-  if (typeof owner[method] !== 'function') throw new CliError('CTL_SDK_CAPABILITY', `Installed Native Client does not support ${String(method)}`)
-}
-
 export function currentStatus(client: NativeClient): NativeClientStatus {
   const status = client.status()
   if (status.kind !== 'ok') throw new CliError(status.code, status.message)

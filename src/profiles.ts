@@ -101,7 +101,9 @@ export async function selectProfile(config: Config, allowInteractive: boolean, s
   if (signal.aborted) throw new CliError('CTL_INTERRUPTED', 'Interrupted before saving Profile.', 2)
   if (!persist) return { ...config, profile: selection.name, dshHome: inventory.dshHome }
   if (explicit || !['cli', 'environment'].includes(config.sources.dsh_home)) {
-    const stored = { ...config.stored, profile: selection.name, dsh_home: inventory.dshHome }
+    const stored = explicit && ['cli', 'environment'].includes(config.sources.dsh_home)
+      ? { ...config.stored, profile: selection.name, dsh_home: inventory.dshHome }
+      : { ...config.stored, profile: selection.name }
     saveConfig(config, stored)
     process.stderr.write(`Saved default Profile ${terminalText(selection.name)}.\n`)
   } else {
