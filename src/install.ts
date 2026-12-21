@@ -45,17 +45,33 @@ async function runInstaller(invocation: ReturnType<typeof officialInvocation>, s
 export async function smartInstall(
   config: Config, options: {
     requested?: string; check: boolean; upgrade: boolean; human: boolean; extra: string[]
-    registry?: string; compatMatrixRoot?: string
+    registry?: string; compatMatrixRoot?: string; yes?: boolean; force?: boolean
   }, signal: AbortSignal,
 ): Promise<Result> {
   allowedInstallArgs(options.extra)
+  if (options.force && options.check) throw inputError('--force cannot be used with --check.')
   const selected = await selectProfile(config, options.human, signal, false, false, !options.upgrade && !options.check)
   const runtime = await profileEnvironment(selected)
   const current = installed(runtime, selected.profile)
   const sources = compatibilitySources({ registry: options.registry, compatMatrixRoot: options.compatMatrixRoot })
-  const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal, sources)
+  const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal, sources, Boolean(options.force))
   const downgrade = plan.target !== null && current.version !== null && semver.gt(current.version, plan.target)
+  const forcedIncompatible = Boolean(options.force && !plan.compatible && plan.target !== null)
+  const rollbackCommand = (forcedIncompatible || plan.untestedDsh) && plan.target !== null && current.version !== null && current.version !== plan.target
+    ? `dsh-pi-ctl upgrade ${current.version}`
+    : undefined
+  const rollbackNote = rollbackCommand === undefined ? [] : [
+    `To roll back later, run: ${rollbackCommand} (rollback is not guaranteed to be issue-free; upgrading may change data formats).`,
+  ]
   const guidance = [
+    ...(forcedIncompatible ? [
+      `WARNING: --force bypasses compatibility checks (${plan.problems.join('; ')}). Installing PiTUI ${plan.target} on DSH ${runtime.dshVersion} may break the Host or Profile data.`,
+      ...rollbackNote,
+    ] : []),
+    ...(plan.untestedDsh ? [
+      `DSH ${runtime.dshVersion} is within the compatibility window but not in the tested list; compatibility is not guaranteed.`,
+      ...rollbackNote,
+    ] : []),
     ...(downgrade ? [`Downgrade from PiTUI ${current.version} to ${plan.target}: older builds may not support existing Profile data or Host protocol. Back up before proceeding.`] : []),
     ...(plan.upgradeDshRecommended ? [`DSH ${plan.recommendedDsh} is recommended. Upgrade DSH with its original installation manager (mise, npm, pnpm or source); CTL does not upgrade DSH.`] : []),
     'Before changing DSH runtime or Host protocol, or first updating a Host that predates the root-owned runtime, finish active work, back up the Profile and data, explicitly stop the old Host, update, then start it with the supported pairing.',
@@ -65,22 +81,36 @@ export async function smartInstall(
     profile: selected.profile, dshHome: runtime.dshHome, installed: current.version,
     enabled: current.enabled, ...plan,
     downgrade,
+    ...(rollbackCommand === undefined ? {} : { rollbackCommand }),
     guidance,
   }
-  if (!plan.compatible || plan.target === null) return { kind: 'rejected', code: 'CTL_NO_COMPATIBLE_RELEASE', message: plan.problems.join('; '), value }
+  if (!options.force && (!plan.compatible || plan.target === null)) return { kind: 'rejected', code: 'CTL_NO_COMPATIBLE_RELEASE', message: plan.problems.join('; '), value }
+  if (plan.target === null) return { kind: 'rejected', code: 'CTL_NO_COMPATIBLE_RELEASE', message: plan.problems.join('; '), value }
   if (options.check) return { kind: 'ok', value }
   if (options.upgrade && current.version === null) throw inputError('PiTUI is not installed in this Profile. Use install.')
   if (value.downgrade && options.requested === undefined) return { kind: 'rejected', code: 'CTL_DOWNGRADE_REQUIRES_VERSION', message: 'Automatic downgrade refused; specify an exact version or channel.', value }
-  if (!options.human && plan.historical) return { kind: 'rejected', code: 'CTL_HISTORICAL_REQUIRES_VERSION', message: 'Specify the historical version explicitly or upgrade DSH first.', value }
+  if (!options.human && !options.force && plan.historical) return { kind: 'rejected', code: 'CTL_HISTORICAL_REQUIRES_VERSION', message: 'Specify the historical version explicitly or upgrade DSH first.', value }
   if (current.version === plan.target && current.enabled) {
     if (config.profile === undefined && !['cli', 'environment'].includes(config.sources.dsh_home)) {
       saveConfig(config, { ...config.stored, profile: selected.profile })
     }
     return { kind: 'ok', value: { ...value, changed: false } }
   }
-  if (options.human) {
+  if (plan.untestedDsh && !options.human && !options.yes && !options.force) {
+    return {
+      kind: 'rejected', code: 'CTL_UNTESTED_CONFIRMATION_REQUIRED',
+      message: `DSH ${runtime.dshVersion} is not in the tested list; re-run with --yes to confirm installation of PiTUI ${plan.target}.`,
+      value,
+    }
+  }
+  if (options.human && !options.yes) {
     process.stderr.write(formatResult({ kind: 'ok', value }, false))
-    if (!/^y(es)?$/i.test((await chooseLine(`Install PiTUI ${plan.target}? [y/N] `, signal)).trim())) {
+    const prompt = forcedIncompatible
+      ? `Force install PiTUI ${plan.target} despite incompatibility? [y/N] `
+      : plan.untestedDsh
+        ? `DSH ${runtime.dshVersion} is untested. Install PiTUI ${plan.target}? [y/N] `
+        : `Install PiTUI ${plan.target}? [y/N] `
+    if (!/^y(es)?$/i.test((await chooseLine(prompt, signal)).trim())) {
       throw new CliError('CTL_SELECTION_CANCELLED', 'Installation cancelled.', 2)
     }
   } else {

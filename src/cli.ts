@@ -250,20 +250,23 @@ settings.command('select').description('Choose and save a default PiTUI Profile'
 for (const entry of ['install', 'upgrade'] as const) {
   program.command(entry + ' [version] [args...]').description(entry === 'install' ? 'Install a compatible PiTUI release' : 'Upgrade PiTUI to a compatible release')
     .option('--check', 'Only check compatibility; do not install')
+    .option('--yes', 'Skip confirmation prompts (also confirms untested DSH releases)')
+    .option('--force', 'DANGEROUS: Force installation outside the compatibility window (may break Host or Profile data)')
     .option('--registry <url>', 'Override the npm registry base URL')
     .option('--compat-matrix-root <url>', 'Override the compatibility matrix base URL')
-    .action(async (requested: string | undefined, extra: string[], opts: { check?: boolean; registry?: string; compatMatrixRoot?: string }) => {
+    .action(async (requested: string | undefined, extra: string[], opts: { check?: boolean; yes?: boolean; force?: boolean; registry?: string; compatMatrixRoot?: string }) => {
       // Commander places the first token after -- in the optional version
       // positional when no version was supplied.
       if (requested?.startsWith('--') && process.argv.includes('--')) {
         extra = [requested, ...extra]
         requested = undefined
       }
+      if (opts.force && opts.check) throw inputError('--force cannot be used with --check.')
       const options = program.opts<GlobalOptions>()
       if (options.json && !opts.check) throw inputError('Use --json with --check; the official installer owns its output.')
       output(await smartInstall(loadConfig(options, process.env, !opts.check), {
         requested, extra, check: Boolean(opts.check), upgrade: entry === 'upgrade', human: interactive(Boolean(options.json)),
-        registry: opts.registry, compatMatrixRoot: opts.compatMatrixRoot,
+        registry: opts.registry, compatMatrixRoot: opts.compatMatrixRoot, yes: Boolean(opts.yes), force: Boolean(opts.force),
       }, controller.signal))
     })
 }

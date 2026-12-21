@@ -145,11 +145,16 @@ test('older DSH gets the published historical pairing and upgrade advice, but no
 })
 
 test('unsupported or unlisted DSH, wrong requested version, and failed metadata never dispatch installation', () => {
-  for (const dsh of ['0.2.2-rc.2', '0.2.2-rc.6']) {
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.matrix.current.dshBefore = '0.3.0-0'
+  writeFileSync(metadata, JSON.stringify(data))
+  for (const dsh of ['0.2.2-rc.2', '0.3.0-rc.1']) {
     runtime(dsh)
     const result = run(['--json', 'upgrade', '--check'])
     expect(result.status).toBe(1)
     expect(body(result).value).toMatchObject({ compatible: false, target: null })
+    expect(body(result).value.rollbackCommand).toBeUndefined()
+    expect(result.stdout + result.stderr).not.toContain('--force')
     if (dsh === '0.2.2-rc.2') expect(body(result).value.guidance.join('\n')).toMatch(/recommended.*original installation manager/)
   }
   runtime(current)
@@ -297,4 +302,101 @@ test('install records only the selected Profile and does not persist an implicit
       else process.env[key] = value
     }
   }
+})
+
+test('in-window untested DSH passes check with warning and rollback command, and requires --yes outside a TTY', () => {
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.matrix.current.dshBefore = '0.3.0-0'
+  writeFileSync(metadata, JSON.stringify(data))
+  runtime('0.2.2-rc.6')
+
+  const checked = run(['--json', 'upgrade', '--check'])
+  expect(checked.status, checked.stdout + checked.stderr).toBe(0)
+  expect(body(checked).value).toMatchObject({
+    target: '0.5.9', compatible: true, untestedDsh: true, rollbackCommand: 'dsh-pi-ctl upgrade 1.0.0',
+  })
+  expect(body(checked).value.guidance.join('\n')).toMatch(/not in the tested list/i)
+  expect(body(checked).value.guidance.join('\n')).toMatch(/dsh-pi-ctl upgrade 1\.0\.0.*data formats/i)
+
+  const refused = run(['--profile', 'new', 'install'])
+  expect(refused.status).toBe(1)
+  expect(body(refused).code).toBe('CTL_UNTESTED_CONFIRMATION_REQUIRED')
+  expect(installerCalls()).toEqual([])
+
+  const confirmed = run(['--profile', 'new', 'install', '--yes'])
+  expect(confirmed.status, confirmed.stdout + confirmed.stderr).toBe(0)
+  expect(confirmed.stderr).toMatch(/not in the tested list/i)
+  expect(body(confirmed).value).toMatchObject({ installed: '0.5.9', changed: true, untestedDsh: true })
+  expect(installerCalls()).toHaveLength(1)
+
+  const noop = run(['--profile', 'new', 'upgrade'])
+  expect(noop.status, noop.stdout + noop.stderr).toBe(0)
+  expect(body(noop).value).toMatchObject({ installed: '0.5.9', changed: false, untestedDsh: true })
+  expect(installerCalls()).toHaveLength(1)
+})
+
+test('in-window untested DSH works with authoritative next/explicit matrices and fails closed without dshBefore', () => {
+  // Missing dshBefore must fail closed even when DSH >= lastRow.dshFrom and engines.dsh matches.
+  runtime('0.2.2-rc.6')
+  const noBound = run(['--json', 'upgrade', '--check'])
+  expect(noBound.status).toBe(1)
+  expect(body(noBound).value).toMatchObject({ compatible: false, untestedDsh: false, target: null })
+  expect(installerCalls()).toEqual([])
+
+  // Authoritative matrix (e.g. next tag or explicit rollback version) uses its own window.
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.matrix.current.dshBefore = '0.3.0-0'
+  data.pack.versions['0.6.0-rc.1'] = {
+    ...release('0.6.0-rc.1'),
+    engines: { node: '>=24.9.0', dsh: '>=0.3.0-rc.2 <0.3.1-0' },
+  }
+  data.pack['dist-tags'].next = '0.6.0-rc.1'
+  data.nextMatrix = {
+    current: { since: '0.6.0-rc.1', dshBefore: '0.3.1-0', upgradeDsh: '0.3.0-rc.3' },
+    matrix: [{ dshFrom: '0.3.0-rc.2', tui: '0.6.0-rc.1', versions: ['0.3.0-rc.2', '0.3.0-rc.3'] }],
+  }
+  writeFileSync(metadata, JSON.stringify(data))
+  runtime('0.3.0-rc.4')
+
+  const checked = run(['--json', 'install', 'next', '--check'])
+  expect(checked.status, checked.stdout + checked.stderr).toBe(0)
+  expect(body(checked).value).toMatchObject({
+    target: '0.6.0-rc.1', compatible: true, untestedDsh: true,
+  })
+
+  const refused = run(['--profile', 'new', 'install', 'next'])
+  expect(refused.status).toBe(1)
+  expect(body(refused).code).toBe('CTL_UNTESTED_CONFIRMATION_REQUIRED')
+  expect(installerCalls()).toEqual([])
+
+  const confirmed = run(['--profile', 'new', 'install', 'next', '--yes'])
+  expect(confirmed.status, confirmed.stdout + confirmed.stderr).toBe(0)
+  expect(body(confirmed).value).toMatchObject({ installed: '0.6.0-rc.1', changed: true, untestedDsh: true })
+  expect(installerCalls()).toHaveLength(1)
+})
+
+test('--force allows out-of-window installation with danger warning and rollback command, only documented in help', () => {
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.matrix.current.dshBefore = '0.3.0-0'
+  writeFileSync(metadata, JSON.stringify(data))
+  runtime('0.3.0-rc.1')
+
+  const denied = run(['upgrade', '0.5.9'])
+  expect(denied.status).toBe(1)
+  expect(denied.stdout + denied.stderr).not.toContain('--force')
+  expect(run(['upgrade', '--check', '--force']).status).toBe(2)
+
+  for (const entry of ['install', 'upgrade']) {
+    const help = scene.run([entry, '--help'])
+    expect(help.status).toBe(0)
+    expect(help.stdout).toMatch(/--force.*DANGEROUS/i)
+    expect(help.stdout).toContain('--yes')
+  }
+
+  const forced = run(['upgrade', '0.5.9', '--force'])
+  expect(forced.status, forced.stdout + forced.stderr).toBe(0)
+  expect(forced.stderr).toMatch(/WARNING: --force bypasses compatibility checks/i)
+  expect(forced.stderr).toMatch(/dsh-pi-ctl upgrade 1\.0\.0.*data formats/i)
+  expect(body(forced).value).toMatchObject({ installed: '0.5.9', target: '0.5.9', changed: true, compatible: false })
+  expect(installerCalls()).toHaveLength(1)
 })

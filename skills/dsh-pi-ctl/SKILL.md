@@ -29,6 +29,9 @@ Use `--json upgrade --check` or `--json doctor --online` for an explicitly
 requested online release check. A compatible PiTUI release is not proof of
 Native readiness. Installation/upgrade changes the selected Profile and
 requires separate user authorization; it never implicitly restarts the Host.
+When the installed DSH is within the compatibility window but not yet in the
+tested list, non-interactive `install`/`upgrade` requires `--yes` after the
+user explicitly approves the untested-version warning and rollback risk.
 `install`, `upgrade` and `doctor --online` accept `--registry <url>` and
 `--compat-matrix-root <url>` (or `DSH_PI_CTL_REGISTRY` /
 `DSH_PI_CTL_COMPAT_MATRIX_ROOT`; CLI wins) only to deliberately select
