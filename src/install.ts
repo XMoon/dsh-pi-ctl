@@ -57,7 +57,7 @@ export async function smartInstall(
   const plan = await compatibility({ ...runtime, nodeVersion: launcherNodeVersion(selected, runtime) }, options.requested, signal, sources, Boolean(options.force))
   const downgrade = plan.target !== null && current.version !== null && semver.gt(current.version, plan.target)
   const forcedIncompatible = Boolean(options.force && !plan.compatible && plan.target !== null)
-  const rollbackCommand = current.version !== null && current.version !== plan.target
+  const rollbackCommand = (forcedIncompatible || plan.untestedDsh) && plan.target !== null && current.version !== null && current.version !== plan.target
     ? `dsh-pi-ctl upgrade ${current.version}`
     : undefined
   const rollbackNote = rollbackCommand === undefined ? [] : [
@@ -90,18 +90,18 @@ export async function smartInstall(
   if (options.upgrade && current.version === null) throw inputError('PiTUI is not installed in this Profile. Use install.')
   if (value.downgrade && options.requested === undefined) return { kind: 'rejected', code: 'CTL_DOWNGRADE_REQUIRES_VERSION', message: 'Automatic downgrade refused; specify an exact version or channel.', value }
   if (!options.human && !options.force && plan.historical) return { kind: 'rejected', code: 'CTL_HISTORICAL_REQUIRES_VERSION', message: 'Specify the historical version explicitly or upgrade DSH first.', value }
+  if (current.version === plan.target && current.enabled) {
+    if (config.profile === undefined && !['cli', 'environment'].includes(config.sources.dsh_home)) {
+      saveConfig(config, { ...config.stored, profile: selected.profile })
+    }
+    return { kind: 'ok', value: { ...value, changed: false } }
+  }
   if (plan.untestedDsh && !options.human && !options.yes && !options.force) {
     return {
       kind: 'rejected', code: 'CTL_UNTESTED_CONFIRMATION_REQUIRED',
       message: `DSH ${runtime.dshVersion} is not in the tested list; re-run with --yes to confirm installation of PiTUI ${plan.target}.`,
       value,
     }
-  }
-  if (current.version === plan.target && current.enabled) {
-    if (config.profile === undefined && !['cli', 'environment'].includes(config.sources.dsh_home)) {
-      saveConfig(config, { ...config.stored, profile: selected.profile })
-    }
-    return { kind: 'ok', value: { ...value, changed: false } }
   }
   if (options.human && !options.yes) {
     process.stderr.write(formatResult({ kind: 'ok', value }, false))

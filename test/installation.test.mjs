@@ -153,6 +153,7 @@ test('unsupported or unlisted DSH, wrong requested version, and failed metadata 
     const result = run(['--json', 'upgrade', '--check'])
     expect(result.status).toBe(1)
     expect(body(result).value).toMatchObject({ compatible: false, target: null })
+    expect(body(result).value.rollbackCommand).toBeUndefined()
     expect(result.stdout + result.stderr).not.toContain('--force')
     if (dsh === '0.2.2-rc.2') expect(body(result).value.guidance.join('\n')).toMatch(/recommended.*original installation manager/)
   }
@@ -326,6 +327,11 @@ test('in-window untested DSH passes check with warning and rollback command, and
   expect(confirmed.status, confirmed.stdout + confirmed.stderr).toBe(0)
   expect(confirmed.stderr).toMatch(/not in the tested list/i)
   expect(body(confirmed).value).toMatchObject({ installed: '0.5.9', changed: true, untestedDsh: true })
+  expect(installerCalls()).toHaveLength(1)
+
+  const noop = run(['--profile', 'new', 'upgrade'])
+  expect(noop.status, noop.stdout + noop.stderr).toBe(0)
+  expect(body(noop).value).toMatchObject({ installed: '0.5.9', changed: false, untestedDsh: true })
   expect(installerCalls()).toHaveLength(1)
 })
 
