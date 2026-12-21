@@ -329,6 +329,46 @@ test('in-window untested DSH passes check with warning and rollback command, and
   expect(installerCalls()).toHaveLength(1)
 })
 
+test('in-window untested DSH works with authoritative next/explicit matrices and fails closed without dshBefore', () => {
+  // Missing dshBefore must fail closed even when DSH >= lastRow.dshFrom and engines.dsh matches.
+  runtime('0.2.2-rc.6')
+  const noBound = run(['--json', 'upgrade', '--check'])
+  expect(noBound.status).toBe(1)
+  expect(body(noBound).value).toMatchObject({ compatible: false, untestedDsh: false, target: null })
+  expect(installerCalls()).toEqual([])
+
+  // Authoritative matrix (e.g. next tag or explicit rollback version) uses its own window.
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.matrix.current.dshBefore = '0.3.0-0'
+  data.pack.versions['0.6.0-rc.1'] = {
+    ...release('0.6.0-rc.1'),
+    engines: { node: '>=24.9.0', dsh: '>=0.3.0-rc.2 <0.3.1-0' },
+  }
+  data.pack['dist-tags'].next = '0.6.0-rc.1'
+  data.nextMatrix = {
+    current: { since: '0.6.0-rc.1', dshBefore: '0.3.1-0', upgradeDsh: '0.3.0-rc.3' },
+    matrix: [{ dshFrom: '0.3.0-rc.2', tui: '0.6.0-rc.1', versions: ['0.3.0-rc.2', '0.3.0-rc.3'] }],
+  }
+  writeFileSync(metadata, JSON.stringify(data))
+  runtime('0.3.0-rc.4')
+
+  const checked = run(['--json', 'install', 'next', '--check'])
+  expect(checked.status, checked.stdout + checked.stderr).toBe(0)
+  expect(body(checked).value).toMatchObject({
+    target: '0.6.0-rc.1', compatible: true, untestedDsh: true,
+  })
+
+  const refused = run(['--profile', 'new', 'install', 'next'])
+  expect(refused.status).toBe(1)
+  expect(body(refused).code).toBe('CTL_UNTESTED_CONFIRMATION_REQUIRED')
+  expect(installerCalls()).toEqual([])
+
+  const confirmed = run(['--profile', 'new', 'install', 'next', '--yes'])
+  expect(confirmed.status, confirmed.stdout + confirmed.stderr).toBe(0)
+  expect(body(confirmed).value).toMatchObject({ installed: '0.6.0-rc.1', changed: true, untestedDsh: true })
+  expect(installerCalls()).toHaveLength(1)
+})
+
 test('--force allows out-of-window installation with danger warning and rollback command, only documented in help', () => {
   const data = JSON.parse(readFileSync(metadata, 'utf8'))
   data.matrix.current.dshBefore = '0.3.0-0'

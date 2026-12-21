@@ -141,10 +141,11 @@ export async function compatibility(
   const matrix = authoritative ?? stable
   const row = rowFor(matrix, runtime.dshVersion)
   const historicalRow = rowFor(stable, runtime.dshVersion)
-  const lastRow = stable.matrix.at(-1)
-  const inCurrentWindow = row === undefined && matrix === stable && lastRow?.tui !== undefined
+  const lastRow = matrix.matrix.at(-1)
+  const inCurrentWindow = row === undefined && lastRow?.tui !== undefined
     && semver.gte(runtime.dshVersion, lastRow.dshFrom)
-    && (stable.current.dshBefore === undefined || semver.lt(runtime.dshVersion, stable.current.dshBefore))
+    && matrix.current.dshBefore !== undefined
+    && semver.lt(runtime.dshVersion, matrix.current.dshBefore)
   let candidates: string[] = []
   if (requested !== undefined) {
     if (matchesLine(selected, row?.tui) && (authoritative !== undefined || matchesLine(selected, historicalRow?.tui))) candidates = [selected]
