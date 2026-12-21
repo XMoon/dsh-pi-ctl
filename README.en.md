@@ -34,7 +34,12 @@ With DSH installed, `install` discovers or selects a Profile and checks
 published PiTUI releases against the DSH compatibility matrix, actual
 runtime and npm metadata. `upgrade --check` previews the recommendation;
 `upgrade` installs the compatible version. An exact version or npm tag
-such as `next` is optional. Older DSH releases may require upgrading DSH
+such as `next` is optional. When the installed DSH is within the compatibility
+window but not yet in the tested list, CTL warns that compatibility is not
+guaranteed, prints a rollback command for the current version (rolling back is
+not guaranteed issue-free because upgrades may change data formats), and asks
+for confirmation (`--yes` skips confirmation prompts while keeping warnings).
+Older DSH releases may require upgrading DSH
 with its original installation manager, or explicitly selecting a historical
 compatible PiTUI version. Before changing DSH runtime or Host protocol, or
 first updating a Host that predates the root-owned runtime, finish active work,
@@ -54,7 +59,8 @@ dsh-pi-ctl --json doctor --online
 
 Online checks are explicit. In non-interactive use, specify or configure
 the Profile and explicitly select any historical version. `--json` is
-supported for read-only checks, not the upstream installer output.
+supported for read-only checks, not the upstream installer output; non-interactive
+installs on an in-window untested DSH require `--yes`.
 `install`, `upgrade` and `doctor --online` accept `--registry <url>` and
 `--compat-matrix-root <url>` to override the npm registry and compatibility
 matrix base URLs, or `DSH_PI_CTL_REGISTRY` and `DSH_PI_CTL_COMPAT_MATRIX_ROOT`

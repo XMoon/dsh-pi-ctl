@@ -28,6 +28,9 @@ dsh-pi-ctl install
 已安装 DSH 时，`install` 发现或选择 Profile，根据正式发布兼容矩阵、实际
 Runtime 和 npm 元数据选择 PiTUI 版本；`upgrade --check` 查看推荐版本，
 `upgrade` 执行兼容升级。可显式指定精确版本或 npm Tag（如 `next`）。
+当当前 DSH 位于兼容窗口内但尚未列入已测试版本列表时，会提示该版本未经测试且不保证兼容，
+并在交互终端要求二次确认（可使用 `--yes` 跳过确认提示，风险提示与回退当前版本的命令仍会输出；
+回退不保证无副作用，升级可能改变数据格式）。
 旧 DSH 优先建议通过原安装管理器升级，也可明确选择历史兼容版。
 跨 DSH Runtime 或 Host 协议升级，或首次更新早于 root-owned runtime 的旧 Host 时，
 先结束运行中的工作、备份 Profile 和数据、显式停止旧 Host，再更新并以受支持的配对启动。
@@ -44,7 +47,8 @@ dsh-pi-ctl --json doctor --online
 ```
 
 只有显式在线命令联网。非交互模式须明确或预先配置 Profile，历史版本须显式
-选择。`--json` 支持只读检查，不包装官方安装器输出。
+选择；窗口内未测试 DSH 在非交互模式下须显式传入 `--yes` 确认。
+`--json` 支持只读检查，不包装官方安装器输出。
 `install`、`upgrade` 与 `doctor --online` 支持 `--registry <url>` 和
 `--compat-matrix-root <url>` 覆盖 npm registry 与兼容矩阵基地址，也可用环境变量
 `DSH_PI_CTL_REGISTRY` 与 `DSH_PI_CTL_COMPAT_MATRIX_ROOT`（CLI 参数优先）。

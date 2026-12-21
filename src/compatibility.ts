@@ -15,7 +15,7 @@ type Release = {
 }
 type Packument = { 'dist-tags': Record<string, string>; versions: Record<string, Release> }
 type Row = { dshFrom: string; tui?: string; versions: string[] }
-type Matrix = { current: { since: string; upgradeDsh: string }; matrix: Row[] }
+type Matrix = { current: { since: string; dshBefore?: string; upgradeDsh: string }; matrix: Row[] }
 type Runtime = { dshAnchor: string; dshVersion: string; nodeVersion: string }
 export interface SourceOptions {
   registry?: string
@@ -75,6 +75,7 @@ async function releaseMatrix(version: string, signal: AbortSignal, matrixRoot: s
   const matrix = await fetchJson<Matrix>(matrixRoot + tag + '/src/dsh-compat-matrix.json', signal, allowMissing)
   if (matrix === undefined) return undefined
   if (matrix.current?.since !== version || !semver.valid(matrix.current.upgradeDsh) ||
+      (matrix.current.dshBefore !== undefined && !semver.valid(matrix.current.dshBefore)) ||
       !Array.isArray(matrix.matrix) || matrix.matrix.length === 0 ||
       matrix.matrix.some((row, i, rows) => !semver.valid(row.dshFrom) ||
         (i > 0 && !semver.gt(row.dshFrom, rows[i - 1]!.dshFrom)) ||
@@ -122,7 +123,7 @@ function manifestProblems(release: Release, runtime: Runtime): string[] {
 }
 
 export async function compatibility(
-  runtime: Runtime, requested: string | undefined, signal: AbortSignal, sources: Sources = compatibilitySources(),
+  runtime: Runtime, requested: string | undefined, signal: AbortSignal, sources: Sources = compatibilitySources(), force = false,
 ) {
   if (!semver.valid(runtime.dshVersion) || !semver.valid(runtime.nodeVersion)) {
     throw new CliError('CTL_RELEASE_METADATA', 'Installed runtime version is not a valid semver')
@@ -140,25 +141,39 @@ export async function compatibility(
   const matrix = authoritative ?? stable
   const row = rowFor(matrix, runtime.dshVersion)
   const historicalRow = rowFor(stable, runtime.dshVersion)
+  const lastRow = stable.matrix.at(-1)
+  const inCurrentWindow = row === undefined && matrix === stable && lastRow?.tui !== undefined
+    && semver.gte(runtime.dshVersion, lastRow.dshFrom)
+    && (stable.current.dshBefore === undefined || semver.lt(runtime.dshVersion, stable.current.dshBefore))
   let candidates: string[] = []
   if (requested !== undefined) {
     if (matchesLine(selected, row?.tui) && (authoritative !== undefined || matchesLine(selected, historicalRow?.tui))) candidates = [selected]
+    else if (inCurrentWindow && matchesLine(selected, lastRow.tui)) candidates = [selected]
   } else if (row?.tui) {
     candidates = Object.keys(pack.versions).filter(v => semver.valid(v) && matchesLine(v, row.tui) && semver.lte(v, latest))
+      .sort(semver.rcompare)
+  } else if (inCurrentWindow) {
+    candidates = Object.keys(pack.versions).filter(v => semver.valid(v) && matchesLine(v, lastRow.tui) && semver.lte(v, latest))
       .sort(semver.rcompare)
   }
   const checked = candidates.map(version => ({ version, problems: manifestProblems(published(pack, version, sources.registry), runtime) }))
   const match = checked.find(candidate => candidate.problems.length === 0) ?? checked[0]
-  const target = match?.version
-  const problems = match?.problems ??
-    [`No published compatible ${requested === undefined ? 'PiTUI release' : 'requested release'} for DSH ${runtime.dshVersion}`]
+  const untestedDsh = inCurrentWindow && match !== undefined && match.problems.length === 0
+  const target = match?.version ?? (force ? selected : undefined)
+  const noMatchReason = `No published compatible ${requested === undefined ? 'PiTUI release' : 'requested release'} for DSH ${runtime.dshVersion}`
+  const problems = match?.problems ?? (
+    force
+      ? [noMatchReason, ...manifestProblems(published(pack, selected, sources.registry), runtime)]
+      : [noMatchReason]
+  )
   const recommended = stable.current.upgradeDsh
   return {
     dshVersion: runtime.dshVersion, nodeVersion: runtime.nodeVersion,
     latest, target: target ?? null, matrixVersion: matrix.current.since,
     recommendedDsh: recommended, upgradeDshRecommended: semver.lt(runtime.dshVersion, recommended),
     historical: target !== undefined && target !== latest && requested === undefined,
-    compatible: problems.length === 0, problems,
+    untestedDsh,
+    compatible: problems.length === 0 && target !== undefined, problems,
     nativeCompatibility: 'not-verified' as const,
   }
 }
