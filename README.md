@@ -12,11 +12,13 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
 - 启动需要已安装并启用 [PiTUI](https://github.com/XMoon/dsh-pi-tui) 的 Profile，
   TUI 遵循 PiTUI 的 backend 配置。首次安装可使用下方 `install` 命令。
 - Native 业务命令另需所选 Profile 实际安装的稳定版 PiTUI（>=0.6.0）及其 Native API 1，
-  以及同用户运行的 Daemon。由该 [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/native-client.md)
+  以及同用户运行的 Daemon。由该 [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/native-client.md)
   判定 DSH Runtime 与 Host wire 兼容性；不兼容时保留实际错误及非零退出。
   旧版仍可使用官方启动、管理及安装检查入口，不受 Native 准入限制。
+  0.1.3 的 `session fork`、`file list`、`interaction`、Schedule/MCP 等能力以及长等待行为需要 PiTUI 0.7.1；
+  旧 SDK 缺少对应方法时返回 `CTL_SDK_CAPABILITY`（退出 4）。
 
-0.1.0 首发推荐配对：PiTUI 0.6.0 + DSH `0.2.2-rc.5`。
+0.1.3 推荐配对：PiTUI 0.7.1 + DSH `0.3.0-rc.5`。
 
 ## 安装
 
@@ -35,7 +37,7 @@ Runtime 和 npm 元数据选择 PiTUI 版本；`upgrade --check` 查看推荐版
 跨 DSH Runtime 或 Host 协议升级，或首次更新早于 root-owned runtime 的旧 Host 时，
 先结束运行中的工作、备份 Profile 和数据、显式停止旧 Host，再更新并以受支持的配对启动。
 同 Runtime、同协议的 root-owned Host 可在安装新包时继续运行；采用新 build 需要显式执行
-`daemon restart`。参见 [PiTUI Daemon 指南](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/daemon.md)。
+`daemon restart`。参见 [PiTUI Daemon 指南](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/daemon.md)。
 CTL 不升级 DSH，安装时不自动启动、停止或重启 Host。
 
 ```sh
@@ -243,8 +245,8 @@ Session、无 Host 批量 RPC、不取消 Agent/Job。`--timeout-ms` 是每个�
 
 Native SDK 基础门槛仍为 `>=0.6.0`，但旧 SDK 的本地 transport 可能把单次官方 wait 截断在约
 300 秒的客户端 HTTP header 超时处。CLI 不拆分 wait、不重连重试，也不改变官方 stopping cut；
-需要更长的单次等待时，请使用包含 Local long-wait transport 修复的实际发布 SDK，而不是凭版本号
-猜测；`--no-output` 只优化 stdout，不改变该限制。
+需要更长的单次等待时，请使用 PiTUI 0.7.1 或包含 Local long-wait transport 修复的实际发布 SDK，
+而不是凭版本号猜测；`--no-output` 只优化 stdout，不改变该限制。
 
 未指定 `--parent` 时，被动命令不会打开或激活会话。snapshot/send/follow 只持有本次调用自己的 Session 引用；
 snapshot 保留官方当前 projection 或 unavailable 原因，不等待或猜测缺失值。
