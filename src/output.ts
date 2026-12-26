@@ -13,7 +13,7 @@ export type Result = {
 export function isWriteReceipt(result: Result | undefined): boolean {
   return result !== undefined && (result.workspace !== undefined || [
     'accepted', 'committed', 'confirmed', 'completed', 'published-with-error',
-    'accepted-unverified', 'unknown',
+    'accepted-unverified', 'acknowledged-unconfirmed', 'unknown',
   ].includes(result.kind))
 }
 
@@ -27,10 +27,10 @@ export function exitFor(result: Result): number {
       if (typeof result.value === 'object' && result.value !== null && 'transport' in result.value && result.value.transport !== 'connected') return 4
       return 0
     }
-    case 'accepted': case 'committed': case 'confirmed': return 0
+    case 'accepted': case 'committed': case 'confirmed': case 'acknowledged-unconfirmed': return 0
     case 'completed': return result.result?.kind === 'success' ? 0 : 1
     case 'unknown': case 'accepted-unverified': case 'published-with-error': return 3
-    case 'rejected': case 'not-dispatched': return 1
+    case 'rejected': case 'not-dispatched': case 'not-observed': case 'revoked': return 1
     case 'unavailable': case 'unsupported': case 'stale': case 'closed': return 4
     default: return 1
   }
@@ -93,7 +93,9 @@ function humanLines(value: unknown, indent = ''): string[] {
 export function formatResult(result: Result, json: boolean): string {
   if (json) return JSON.stringify(result) + '\n'
   const { kind, ...fields } = result
-  const lines = [`Result: ${terminalText(kind)}${kind === 'accepted' ? ' (acceptance only)' : ''}`]
+  const note = kind === 'accepted' ? ' (acceptance only)'
+    : kind === 'acknowledged-unconfirmed' ? ' (Host acknowledged; not a winner guarantee)' : ''
+  const lines = [`Result: ${terminalText(kind)}${note}`]
   if (Object.keys(fields).length) lines.push(...humanLines(fields))
   return lines.join('\n') + '\n'
 }

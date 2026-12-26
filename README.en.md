@@ -196,6 +196,9 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | `session resolve <id> <request-id>` | Reconcile original acceptance evidence; `--max-messages`, `--page-limit` |
 | `session follow <id>` | Live NDJSON until interrupted or terminal failure; not a cold passive read |
 | `session interact <id> [text]` | Explicit live Question/Approval consumer; NDJSON stdin/stdout; optional initial prompt |
+| `interaction list <session-id> [--wait-ms <n>]` | Observed-only live-query snapshot; copyable `ref`, not a complete enumeration |
+| `interaction answer <ref-json> <answers-json> [--wait-ms <n>]` | Answer one Question by opaque `ref`; waits 5000 ms for observation by default |
+| `interaction approve <ref-json> <decision> [--wait-ms <n>]` | Respond to one Approval by opaque `ref`; decision is only `allowed-once` / `rejected` |
 
 ```sh
 dsh-pi-ctl --json session send "$SID" "Continue"
@@ -275,6 +278,37 @@ automatic answers; only SDK-delivered live requests are supported, not all
 historical pending requests. Close, EOF, SIGINT and SIGTERM release local
 ownership without cancelling Host work. A broken output stream preserves
 any known write receipt on stderr; unknown remains exit 3.
+
+### Cross-process live-query interaction
+
+The top-level `interaction` command group uses the SDK's live-query receiver
+without changing `session interact` or its default callbacks mode:
+
+```sh
+dsh-pi-ctl --json interaction list "$SID" --wait-ms 5000
+dsh-pi-ctl --json interaction answer "$REF_JSON" "$ANSWERS_JSON" --wait-ms 5000
+dsh-pi-ctl --json interaction approve "$REF_JSON" allowed-once --wait-ms 5000
+```
+
+`interaction list` returns only the SDK's `completeness: "observed-only"` snapshot.
+Each copyable `ref` carries `scopeId`, `instanceId`, `sessionId`, `kind`, `eventId`
+and optional `callId`; it never contains `clientId`, a Cookie or other private
+fields. This is not complete enumeration: an empty array does not prove that no
+interaction is pending. `answer` takes
+`{"answers":[{"id":"<questionId>","selected":["<offered label>"],"custom":"..."}]}`
+(`custom` optional); `ref` and answers are strictly validated before attach and
+forwarded unchanged, without inventing `callId`. `approve` accepts only
+`allowed-once` or `rejected` (never `always`). `answer`/`approve` first wait up to
+`--wait-ms` (default 5000) for the SDK to observe pending interactions, then call
+the authoritative SDK respond method; the `ref`'s `scopeId`/`instanceId` are the
+expected attach target identity.
+
+`acknowledged-unconfirmed` (exit 0) means the Host acknowledged `$events/result`,
+**not** a winner guarantee; verify settlement with `session status`, `session read`
+or `session follow`. `not-observed` and `revoked` exit 1; `unknown` exits 3 and must
+never be retried. A missing SDK method returns `CTL_SDK_CAPABILITY` (exit 4).
+These commands do not close full X1 passive enumeration or a strong winner receipt,
+and do not support X1-C cross-process continued Question responses.
 
 ## Session and Workspace management
 

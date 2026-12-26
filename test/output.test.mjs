@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { formatResult } from '../dist/output.js'
+import { exitFor, formatResult, isWriteReceipt } from '../dist/output.js'
 import { consumer } from './support/consumer.mjs'
 
 let scene
@@ -63,4 +63,18 @@ test('Commander errors emit exactly one error result in JSON and non-TTY modes',
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'commander.missingArgument' })
   }
   expect(scene.calls()).toEqual([])
+})
+
+test('live interaction settlements keep their receipt, exit and non-winner meaning', () => {
+  const acknowledged = { kind: 'acknowledged-unconfirmed', eventId: 'event-id' }
+  const human = formatResult(acknowledged, false)
+  expect(human).toContain('Result: acknowledged-unconfirmed (Host acknowledged; not a winner guarantee)')
+  expect(human).toContain('event-id')
+  expect(exitFor(acknowledged)).toBe(0)
+  expect(exitFor({ kind: 'not-observed', code: 'NATIVE_INTERACTION_NOT_OBSERVED', message: 'Not observed' })).toBe(1)
+  expect(exitFor({ kind: 'revoked', code: 'NATIVE_INTERACTION_REVOKED', message: 'Revoked' })).toBe(1)
+  expect(exitFor({ kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' })).toBe(3)
+  expect(isWriteReceipt(acknowledged)).toBe(true)
+  expect(isWriteReceipt({ kind: 'not-observed' })).toBe(false)
+  expect(isWriteReceipt({ kind: 'revoked' })).toBe(false)
 })

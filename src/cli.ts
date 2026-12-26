@@ -4,18 +4,19 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativeAttachOptions, NativePromptResult, NativeOpenSessionOptions } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
 import { completionCandidates, completionScripts, completionShells, type CompletionShell } from './completion.js'
 import { smartInstall } from './install.js'
 import { discover, locateRuntime, profileEnvironment, profileInstallation, type Discovery } from './discovery.js'
-import { withClient, withSession } from './client.js'
+import { withClient, withSession, type AttachOptions } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
 import { CliError, inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
 import { interaction } from './interaction.js'
+import { approvalDecision, interactionRef, questionAnswer } from './live-interaction.js'
 import { readContributionOptions, type ContributionFiles } from './contributions.js'
 import { observeJob, observeSnapshots } from './observations.js'
 import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
@@ -69,16 +70,16 @@ function output(result: Result): void {
 
 type Action = (client: NativeClient, status: NativeClientStatus, discovery: Discovery) => Promise<Result>
 async function executeCommand(action: Action, canSelect: boolean, lifetime: AbortSignal,
-  callbacks?: Pick<NativeAttachOptions, 'onQuestion' | 'onApproval'>): Promise<Result> {
+  attachOptions?: AttachOptions): Promise<Result> {
   const options = program.opts<GlobalOptions>()
   const config = await selectProfile(loadConfig(options), canSelect && !streaming && interactive(Boolean(options.json)), lifetime)
   lifetime.throwIfAborted()
   const found = await discover(config)
   lifetime.throwIfAborted()
-  return withClient(found, lifetime, (client, status) => action(client, status, found), cleanupFailure, callbacks)
+  return withClient(found, lifetime, (client, status) => action(client, status, found), cleanupFailure, attachOptions)
 }
-async function runCommand(action: Action, canSelect = true): Promise<void> {
-  output(await executeCommand(action, canSelect, controller.signal))
+async function runCommand(action: Action, canSelect = true, attachOptions?: AttachOptions): Promise<void> {
+  output(await executeCommand(action, canSelect, controller.signal, attachOptions))
 }
 
 const scheduleMethods = [
@@ -685,6 +686,9 @@ async function searchMetadata(client: NativeClient, query: string): Promise<Resu
 function unsupportedCapability(method: string): Result {
   return { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: `Installed Native Client does not support ${method}` }
 }
+function unsupportedLiveInteraction(): Result {
+  return { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: 'Installed Native Client does not support live-query interactions' }
+}
 async function searchContent(client: NativeClient, query: string): Promise<Result> {
   if (typeof client.searchSessions !== 'function') return unsupportedCapability('searchSessions')
   return client.searchSessions(query, { signal })
@@ -1090,6 +1094,45 @@ session.command('follow <id>').description('Observe live Session changes as NDJS
     streaming = true
     nonempty(id, 'Session id')
     await runCommand(async client => owned(client, id, handle => followSession(handle, signal, emitFrame)))
+  })
+
+const liveInteraction = program.command('interaction').description('Query or answer observed-only live interactions across processes')
+const waitMsOption = '--wait-ms <n>'
+liveInteraction.command('list <session-id>')
+  .description('Read an observed-only snapshot of pending live interactions for one Session')
+  .option(waitMsOption, 'Wait up to this many milliseconds for an observed interaction', integer(0))
+  .action(async (id: string, opts: { waitMs?: number }) => {
+    nonempty(id, 'Session id')
+    await runCommand(client => owned(client, id, async handle => {
+      if (typeof handle.readPendingInteractions !== 'function') return unsupportedLiveInteraction()
+      return handle.readPendingInteractions({ ...(opts.waitMs === undefined ? {} : { waitMs: opts.waitMs }), signal })
+    }), true, { interactionMode: 'live-query' })
+  })
+liveInteraction.command('answer <ref-json> <answers-json>')
+  .description('Answer one observed live Question by its opaque reference')
+  .option(waitMsOption, 'Observe pending interactions before answering for up to this many milliseconds', integer(0), 5000)
+  .action(async (rawRef: string, rawAnswer: string, opts: { waitMs: number }) => {
+    const ref = interactionRef(rawRef, 'question')
+    const answer = questionAnswer(rawAnswer)
+    await runCommand(client => owned(client, ref.sessionId, async handle => {
+      if (typeof handle.readPendingInteractions !== 'function' || typeof handle.answerQuestion !== 'function') return unsupportedLiveInteraction()
+      const observed = await handle.readPendingInteractions({ waitMs: opts.waitMs, signal })
+      if (observed.kind !== 'ok') return observed
+      return handle.answerQuestion(ref, answer, { signal })
+    }), true, { interactionMode: 'live-query', expectedScopeId: ref.scopeId, expectedInstanceId: ref.instanceId })
+  })
+liveInteraction.command('approve <ref-json> <decision>')
+  .description('Respond to one observed live Approval by its opaque reference')
+  .option(waitMsOption, 'Observe pending interactions before responding for up to this many milliseconds', integer(0), 5000)
+  .action(async (rawRef: string, rawDecision: string, opts: { waitMs: number }) => {
+    const ref = interactionRef(rawRef, 'approval')
+    const decision = approvalDecision(rawDecision)
+    await runCommand(client => owned(client, ref.sessionId, async handle => {
+      if (typeof handle.readPendingInteractions !== 'function' || typeof handle.respondApproval !== 'function') return unsupportedLiveInteraction()
+      const observed = await handle.readPendingInteractions({ waitMs: opts.waitMs, signal })
+      if (observed.kind !== 'ok') return observed
+      return handle.respondApproval(ref, decision, { signal })
+    }), true, { interactionMode: 'live-query', expectedScopeId: ref.scopeId, expectedInstanceId: ref.instanceId })
   })
 
 const commands = program.command('command').description('Discover or execute an explicit Host command')

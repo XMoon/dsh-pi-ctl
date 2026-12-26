@@ -170,6 +170,9 @@ dsh-pi-ctl session list
 | `session resolve <id> <request-id>` | 对账原请求的接受证据；`--max-messages`、`--page-limit` |
 | `session follow <id>` | 实时 NDJSON 观察，直到中断或真实终态错误；不是冷会话被动读取 |
 | `session interact <id> [text]` | 显式实时 Question/Approval 消费者；NDJSON 输入输出，可选初始消息 |
+| `interaction list <session-id> [--wait-ms <n>]` | live-query 的 observed-only 待交互快照；可复制 `ref`，不是完整枚举 |
+| `interaction answer <ref-json> <answers-json> [--wait-ms <n>]` | 按不透明 `ref` 回答一个 Question；默认先等待 5000ms 观察 |
+| `interaction approve <ref-json> <decision> [--wait-ms <n>]` | 按不透明 `ref` 处理一个 Approval；decision 仅 `allowed-once` / `rejected` |
 
 ```sh
 dsh-pi-ctl --json session send "$SID" "继续处理"
@@ -232,6 +235,32 @@ Question 可包含 `custom`，须遵循真实选项及 intent。审批仅允许�
 后续官方事件使用原 follow 帧。不会在 idle 时退出，不自动回答，不保证接管所有历史
 待处理问题。close、EOF、SIGINT/SIGTERM 释放本地引用，不取消 Host 工作。
 输出管道失败时已知写入回执保留于 stderr，unknown 优先退出码 3。
+
+### 跨进程 live-query interaction
+
+顶层 `interaction` 命令组使用 SDK 的 live-query 接收器，不改变 `session interact` 的默认
+callbacks 模式：
+
+```sh
+dsh-pi-ctl --json interaction list "$SID" --wait-ms 5000
+dsh-pi-ctl --json interaction answer "$REF_JSON" "$ANSWERS_JSON" --wait-ms 5000
+dsh-pi-ctl --json interaction approve "$REF_JSON" allowed-once --wait-ms 5000
+```
+
+`interaction list` 只返回 SDK 的 `completeness: "observed-only"` 快照；`interactions` 中的
+可复制 `ref` 携带 `scopeId`、`instanceId`、`sessionId`、`kind`、`eventId` 及可选 `callId`，
+绝不包含 `clientId`、Cookie 或其他私有字段。它不是完整枚举，空数组也不代表没有待处理交互。
+`answer` 接受 `{"answers":[{"id":"<questionId>","selected":["<实际选项>"],"custom":"..."}]}`
+（`custom` 可选）；`ref` 与 answers 在 attach 前严格校验并按原样传递，不发明 `callId`。
+`approve` 只接受 `allowed-once` 或 `rejected`（绝不接受 `always`）。`answer`/`approve` 先用
+`--wait-ms`（默认 5000）等待 SDK 观察 pending interactions，再调用 SDK 的权威 respond 方法；
+`ref` 的 `scopeId`/`instanceId` 作为 attach 的预期目标身份。
+
+`acknowledged-unconfirmed`（退出 0）表示 Host 已确认 `$events/result`，**不是**本 client
+获胜的保证；请用 `session status`、`session read` 或 `session follow` 核对实际结算。
+`not-observed` 与 `revoked` 退出 1，`unknown` 退出 3 且绝不重试；SDK 缺少对应方法时返回
+`CTL_SDK_CAPABILITY`（退出 4）。本命令不提供完整的 X1 被动枚举或强赢家回执，也不支持
+X1-C 跨进程 continued Question 答复。
 
 ## Session 与 Workspace 管理
 
