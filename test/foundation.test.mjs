@@ -58,6 +58,8 @@ test('completion follows registered commands and options without crossing delega
     ['sen', ['--profile', '=', 'chosen', 'session'], 'send'],
     ['sen', ['--config', 'a b', 'session'], 'send'],
     ['se', ['subagent', 'models'], 'set'],
+    ['del', ['session'], 'deliverables'],
+    ['--page', ['session', 'deliverables', 'id'], '--page-limit'],
     ['--ag', ['skills', 'install'], '--agent'],
     ['sh', ['skills', '--agent', 'session'], 'show'],
     ['--att', ['session', 'send', 'id'], '--attachment'],

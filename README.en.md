@@ -188,6 +188,7 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | `session snapshot <id>` | Open/retain one Session, read its complete current snapshot, then release; projections may be unavailable |
 | `session attention [ids...]` | Passive pending-input samples; requires explicit IDs, `--workspace ID`, or `--all` |
 | `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns` |
+| `session deliverables <id>` | Fixed-cut canonical `deliverables/presented` declarations; `--before-seq`, `--through-seq`, `--max-messages`, `--page-limit` (default 10) |
 | `session wait <id>` | Idle / input-required / timeout; `--timeout-ms`, `--after-seq`, `--max-messages` |
 | `session send <id> [text]` | One text/attachment submission; queue default, mutually exclusive `--queue` / `--steer`, mutually exclusive text argument or `--stdin`, optional attachments |
 | `session resolve <id> <request-id>` | Reconcile original acceptance evidence; `--max-messages`, `--page-limit` |
@@ -198,6 +199,7 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 dsh-pi-ctl --json session send "$SID" "Continue"
 printf '%s\n' 'Report the current progress first' | dsh-pi-ctl --json session send "$SID" --steer --stdin
 dsh-pi-ctl --json session read "$SID" --max-messages 20
+dsh-pi-ctl --json session deliverables "$SID" --page-limit 10
 dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
 dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
@@ -211,6 +213,17 @@ An empty pendingInput only describes that sample; failures are not empty results
 Partial failure exits 4 while retaining the successful samples. These reads are
 not atomic and do not identify pending requests or answer them.
 
+`session deliverables ID` collects only canonical `deliverables/presented`
+declarations within one fixed cut (explicit `--through-seq`, otherwise the first
+page's `cursor`). `items` preserves each `(seq, fileIndex)` with `turn`,
+`callId`, `path` and optional `description`, alongside `cursor`, `throughSeq`,
+`pagesRead`, `hasMore` and `complete`. It never parses assistant text or
+arbitrary paths; `hasMore: true` / `complete: false` means older history is
+unread, not a complete inventory. Declarations may be inherited from
+fork/seeded history and do not prove a file still exists or that this Session
+created it. Read bytes with `file read`; stored images use their separate
+reference via `attachment read`.
+
 Without `--parent`, passive commands do not open or activate Sessions. Snapshot/send/follow retain only
 this invocation's own Session reference. Closing or Ctrl-C does not cancel
 the Agent. Snapshot preserves the official current projection or unavailable reason
@@ -218,7 +231,7 @@ without waiting or inventing missing values. The CLI never answers approvals/que
 There is no `send --wait`: Session idle does not prove a specific prompt
 completed.
 
-`session info/status/read/send/cancel CHILD --parent PARENT` explicitly
+`session info/status/read/deliverables/send/cancel CHILD --parent PARENT` explicitly
 retains the supplied parent, discovers its current direct continuable child
 and addresses that child in the same Client generation. Discover actual IDs
 with `subagent list PARENT`. These reads are not purely passive with

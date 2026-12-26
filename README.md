@@ -161,6 +161,7 @@ dsh-pi-ctl session list
 | `session snapshot <id>` | 显式打开/持有一次 Session，读取完整当前快照并释放；projection 可能不可用 |
 | `session attention [ids...]` | 被动采样待输入分类；须提供明确 ID 列表、`--workspace ID` 或 `--all` |
 | `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns` |
+| `session deliverables <id>` | 固定 cut 读取 canonical `deliverables/presented` 声明；`--before-seq`、`--through-seq`、`--max-messages`、`--page-limit`（默认 10） |
 | `session wait <id>` | 等待 idle / input-required / timeout；`--timeout-ms`、`--after-seq`、`--max-messages` |
 | `session send <id> [text]` | 一次投递（文本/附件）；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 互斥，支持附件 |
 | `session resolve <id> <request-id>` | 对账原请求的接受证据；`--max-messages`、`--page-limit` |
@@ -171,6 +172,7 @@ dsh-pi-ctl session list
 dsh-pi-ctl --json session send "$SID" "继续处理"
 printf '%s\n' '请先汇报当前进度' | dsh-pi-ctl --json session send "$SID" --steer --stdin
 dsh-pi-ctl --json session read "$SID" --max-messages 20
+dsh-pi-ctl --json session deliverables "$SID" --page-limit 10
 dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
 dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
@@ -182,12 +184,20 @@ dsh-pi-ctl session follow "$SID"
 空 pendingInput 只表示该次采样未发现待输入，失败项不是空结果；部分失败退出 4，仍保留已读结果。
 这些读取不是原子事务，也不提供待处理请求 ID 或回答能力。
 
+`session deliverables ID` 只汇总一个固定截止点（显式 `--through-seq`，否则第一页
+`cursor`）内的 canonical `deliverables/presented` 事件声明。`items` 保留每个
+`(seq, fileIndex)` 的 `turn`、`callId`、`path` 及可选 `description`，并报告
+`cursor`、`throughSeq`、`pagesRead`、`hasMore`、`complete`。它不解析 assistant
+文本或任意路径；`hasMore: true` / `complete: false` 表示还有更早历史未读取，
+不是完整清单。声明可能继承自 fork/seeded 的更早历史，不证明文件仍存在或由本
+Session 新建。读取字节仍用 `file read`，图片引用仍用 `attachment read`。
+
 未指定 `--parent` 时，被动命令不会打开或激活会话。snapshot/send/follow 只持有本次调用自己的 Session 引用；
 snapshot 保留官方当前 projection 或 unavailable 原因，不等待或猜测缺失值。
 释放引用和 Ctrl-C 不会取消 Agent。CLI 不自动回答审批或问题，不自动重发写入，
 也没有 `send --wait`：Session idle 不等于某个请求执行完成。
 
-`session info/status/read/send/cancel CHILD --parent PARENT` 显式持有指定父 Session，
+`session info/status/read/deliverables/send/cancel CHILD --parent PARENT` 显式持有指定父 Session，
 发现其当前直接 continuable 子 Agent 并在同一 Client generation 中寻址。
 先用 `subagent list PARENT` 获取真实 ID。带 `--parent` 的读取不再是纯被动读取。
 缺失或诊断地址返回不可用；不支持 one-shot、external、间接后代及失效地址。

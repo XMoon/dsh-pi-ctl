@@ -52,6 +52,7 @@ dsh-pi-ctl --json session status "$SID"
 dsh-pi-ctl --json session snapshot "$SID"
 dsh-pi-ctl --json session attention "$SID"
 dsh-pi-ctl --json session read "$SID" --max-messages 50
+dsh-pi-ctl --json session deliverables "$SID" --page-limit 10
 dsh-pi-ctl --json session send "$SID" 'text'
 dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
 dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
@@ -104,6 +105,17 @@ dsh-pi-ctl --json session snapshot "$SID"
   projection does not enumerate all pending input (e.g. keyless Questions).
   Use attention for passive triage, follow for continuous observation, and
   interact only for actual live deliveries. Snapshot does not grant reply authority.
+- **Deliverables:** `session deliverables ID` pages canonical
+  `deliverables/presented` history events across one fixed cut
+  (`--through-seq`, otherwise the first page's cursor) with `--before-seq`,
+  `--max-messages` and `--page-limit` (default 10). Each item preserves
+  `seq`, `time`, `fileIndex`, `turn`, `callId`, `path` and optional
+  `description`. Ignore assistant text and arbitrary paths: only these
+  canonical events count. `hasMore: true` / `complete: false` means older
+  history is unread, not a complete inventory. A declaration may be inherited
+  from fork/seeded history and does not prove the file still exists or was
+  created by this Session. Read bytes with `file read`; stored images use
+  their separate reference via `attachment read`.
 
 ## Submission and observation
 
@@ -118,7 +130,7 @@ dsh-pi-ctl --json session snapshot "$SID"
 - Wait reports Session state: idle, input-required (6), timeout (5). It
   cannot establish the completion of a particular prompt. Read actual
   history and correlate authoritative request evidence.
-- Without `--parent`, passive list/info/status/read/search/wait/resolve/attention do not activate a
+- Without `--parent`, passive list/info/status/read/deliverables/search/wait/resolve/attention do not activate a
   Session. Follow opens a retained observation, emits NDJSON baseline/state/
   append/settle-assistant/error/end; treat baseline as a replacement cut and
   state as state, not new journal events. Stop follow with a graceful interrupt (console Ctrl+C on Windows), not Agent
@@ -287,13 +299,14 @@ dsh-pi-ctl --json subagent list "$PARENT"
 dsh-pi-ctl --json session info "$CHILD" --parent "$PARENT"
 dsh-pi-ctl --json session status "$CHILD" --parent "$PARENT"
 dsh-pi-ctl --json session read "$CHILD" --parent "$PARENT" --max-messages 50
+dsh-pi-ctl --json session deliverables "$CHILD" --parent "$PARENT" --page-limit 10
 # Only when the user authorizes the corresponding write:
 dsh-pi-ctl --json session send "$CHILD" --parent "$PARENT" 'Continue'
 dsh-pi-ctl --json session cancel "$CHILD" --parent "$PARENT"
 ```
 
 Each command retains the supplied parent and rediscovers the direct child in
-the same Client generation. Only info/status/read/send/cancel accept
+the same Client generation. Only info/status/read/deliverables/send/cancel accept
 `--parent`; do not use snapshot/wait/resolve/follow/interact or other
 commands as child-addressed operations. Missing/diagnostic, stale or
 unavailable addresses are not proof of nonexistence. One-shot, external and

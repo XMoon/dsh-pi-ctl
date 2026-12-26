@@ -481,7 +481,7 @@ test('child admission refuses changed parent or generation before dispatch, and 
     expect(methods().slice(start)).not.toContain('prompt')
     expect(scene.calls().slice(-2)).toEqual([{ method: 'session.close', args: ['one'] }, { method: 'close', args: [] }])
   }
-  for (const verb of ['info', 'status', 'read']) {
+  for (const verb of ['info', 'status', 'read', 'deliverables']) {
     const result = run([verb, 'child', '--parent', 'one'], { FIXTURE_CHILD: 'ready', FIXTURE_CHILD_LOSS: 'read' })
     expect(result.status).toBe(4)
     expect(body(result)).toMatchObject({ kind: 'stale', code: 'NATIVE_GENERATION_STALE' })
