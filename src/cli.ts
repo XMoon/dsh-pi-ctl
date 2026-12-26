@@ -21,6 +21,7 @@ import { observeJob, observeSnapshots } from './observations.js'
 import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
 import { manageSkills, showSkill, type SkillOptions } from './skills.js'
 import { readDeliverables } from './deliverables.js'
+import { scheduleExpectedUpdatedAt, scheduleHistoryLimit, schedulePatch, scheduleTarget, scheduleTiming } from './schedule.js'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string
 const program = new Command()
@@ -80,6 +81,11 @@ async function runCommand(action: Action, canSelect = true): Promise<void> {
   output(await executeCommand(action, canSelect, controller.signal))
 }
 
+const scheduleMethods = [
+  'readScheduleDeliveryLimits', 'scheduleCatalog', 'listSchedules', 'readSchedule',
+  'readScheduleHistory', 'createSchedule', 'editSchedule', 'runSchedule',
+] as const
+
 async function localDoctor(): Promise<void> {
   const config = loadConfig(program.opts<GlobalOptions>())
   const nativeCapabilities: {
@@ -89,9 +95,10 @@ async function localDoctor(): Promise<void> {
       'session.fork': 'sdk-present' | 'sdk-missing' | 'not-verified'
       'file.list': 'sdk-present' | 'sdk-missing' | 'not-verified'
       'mcp.manager': 'sdk-present' | 'sdk-missing' | 'not-verified'
+      schedule: 'sdk-present' | 'sdk-missing' | 'not-verified'
     }
   } = { baseline: 'not-verified', features: {
-    'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified',
+    'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified',
   } }
   const facts: Record<string, unknown> = {
     configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node, nativeCapabilities,
@@ -121,6 +128,7 @@ async function localDoctor(): Promise<void> {
       nativeCapabilities.features['mcp.manager'] = typeof client.listMcpServers === 'function'
         && typeof client.probeMcpServer === 'function'
         && typeof client.restartMcpServer === 'function' ? 'sdk-present' : 'sdk-missing'
+      nativeCapabilities.features.schedule = scheduleMethods.every(method => typeof client[method] === 'function') ? 'sdk-present' : 'sdk-missing'
       return status
     }, cleanupFailure)
     output({ kind: 'ok', value: { ...facts, host: status } })
@@ -325,6 +333,100 @@ mcp.command('restart <name>').description('Request one Host MCP manager remount 
     await runCommand(async client => {
       if (typeof client.restartMcpServer !== 'function') return unsupportedCapability('restartMcpServer')
       return client.restartMcpServer(name, { signal })
+    })
+  })
+
+const schedule = program.command('schedule').description('Read or manage official Host Schedules')
+schedule.command('limits').description('Read official Schedule delivery limits')
+  .action(async () => runCommand(async client => {
+    if (typeof client.readScheduleDeliveryLimits !== 'function') return unsupportedCapability('readScheduleDeliveryLimits')
+    return client.readScheduleDeliveryLimits({ signal })
+  }))
+schedule.command('catalog').description('Read the complete Schedule catalog')
+  .action(async () => runCommand(async client => {
+    if (typeof client.scheduleCatalog !== 'function') return unsupportedCapability('scheduleCatalog')
+    return client.scheduleCatalog({ signal })
+  }))
+schedule.command('list').description('List Schedules with an optional active filter and paging')
+  .addOption(new Option('--active', 'Filter to active Schedules').conflicts('inactive'))
+  .addOption(new Option('--inactive', 'Filter to inactive Schedules').conflicts('active'))
+  .option('--limit <n>', 'Maximum entries', integer(1))
+  .option('--offset <n>', 'Entry offset', integer(0))
+  .action(async (opts: { active?: boolean; inactive?: boolean; limit?: number; offset?: number }) => {
+    await runCommand(async client => {
+      if (typeof client.listSchedules !== 'function') return unsupportedCapability('listSchedules')
+      return client.listSchedules({
+        ...(opts.active ? { active: true } : opts.inactive ? { active: false } : {}),
+        ...(opts.limit === undefined ? {} : { limit: opts.limit }),
+        ...(opts.offset === undefined ? {} : { offset: opts.offset }),
+        signal,
+      })
+    })
+  })
+schedule.command('read <id>').description('Read one Schedule')
+  .action(async (id: string) => {
+    nonempty(id, 'Schedule id')
+    await runCommand(async client => {
+      if (typeof client.readSchedule !== 'function') return unsupportedCapability('readSchedule')
+      return client.readSchedule(id, { signal })
+    })
+  })
+schedule.command('history <id>').description('Read one bounded Schedule delivery history page')
+  .option('--limit <n>', 'Delivery record limit (1-100, default 20)', integer(1))
+  .option('--before <cursor>', 'Exclusive delivery cursor')
+  .action(async (id: string, opts: { limit?: number; before?: string }) => {
+    nonempty(id, 'Schedule id')
+    const limit = scheduleHistoryLimit(opts.limit)
+    if (opts.before !== undefined) nonempty(opts.before, 'history cursor')
+    await runCommand(async client => {
+      if (typeof client.readScheduleHistory !== 'function') return unsupportedCapability('readScheduleHistory')
+      return client.readScheduleHistory(id, { limit, ...(opts.before === undefined ? {} : { before: opts.before }), signal })
+    })
+  })
+schedule.command('create').description('Create one Schedule')
+  .requiredOption('--title <text>', 'Schedule title')
+  .addOption(new Option('--prompt <text>', 'Prompt delivered at each occurrence').conflicts('stdin'))
+  .addOption(new Option('--stdin', 'Read UTF-8 prompt text from stdin').conflicts('prompt'))
+  .requiredOption('--timing <json>', 'NativeScheduleTiming JSON (after, at, every, daily, weekly, cron or rrule)')
+  .option('--target <json>', 'NativeScheduleTargetRequest JSON (session, new_once or new)')
+  .action(async (opts: { title: string; prompt?: string; stdin?: boolean; timing: string; target?: string }) => {
+    nonempty(opts.title, 'title')
+    if (opts.prompt === undefined && !opts.stdin) throw inputError('Specify --prompt TEXT or --stdin')
+    const prompt = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : opts.prompt!
+    nonempty(prompt, 'prompt')
+    const timing = scheduleTiming(opts.timing)
+    const target = opts.target === undefined ? undefined : scheduleTarget(opts.target, hostPath)
+    await runCommand(async client => {
+      if (typeof client.createSchedule !== 'function') return unsupportedCapability('createSchedule')
+      return client.createSchedule({ title: opts.title, prompt, timing, ...(target === undefined ? {} : { target }), signal })
+    }, !opts.stdin)
+  })
+schedule.command('edit <id>').description('Patch one Schedule; pass --expected-updated-at for explicit CAS')
+  .option('--title <text>', 'Replacement title')
+  .addOption(new Option('--prompt <text>', 'Replacement prompt').conflicts('stdin'))
+  .addOption(new Option('--stdin', 'Read replacement UTF-8 prompt text from stdin').conflicts('prompt'))
+  .option('--timing <json>', 'Replacement NativeScheduleTiming JSON')
+  .option('--target <json>', 'Replacement NativeScheduleTargetRequest JSON')
+  .option('--active <boolean>', 'true to resume or false to pause')
+  .option('--expected-updated-at <value>', 'updatedAt from a prior real read, or null')
+  .action(async (id: string, opts: {
+    title?: string; prompt?: string; stdin?: boolean; timing?: string; target?: string; active?: string; expectedUpdatedAt?: string
+  }) => {
+    nonempty(id, 'Schedule id')
+    const prompt = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : opts.prompt
+    const patch = schedulePatch({ title: opts.title, prompt, timing: opts.timing, target: opts.target, active: opts.active }, hostPath)
+    const expectedUpdatedAt = scheduleExpectedUpdatedAt(opts.expectedUpdatedAt)
+    await runCommand(async client => {
+      if (typeof client.editSchedule !== 'function') return unsupportedCapability('editSchedule')
+      return client.editSchedule(id, { patch, ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }), signal })
+    }, !opts.stdin)
+  })
+schedule.command('run <id>').description('Request one immediate Schedule delivery (admission only, not Turn completion)')
+  .action(async (id: string) => {
+    nonempty(id, 'Schedule id')
+    await runCommand(async client => {
+      if (typeof client.runSchedule !== 'function') return unsupportedCapability('runSchedule')
+      return client.runSchedule(id, { signal })
     })
   })
 

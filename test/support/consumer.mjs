@@ -187,6 +187,41 @@ export function consumer() {
         }
         return pageResult(0, false, [])
       }
+      const scheduleMethod = (name, fn) => process.env.FIXTURE_SCHEDULE === 'missing'
+        || process.env.FIXTURE_SCHEDULE === 'missing-' + name ? undefined : fn
+      const scheduleEntry = (id = 'sched') => ({
+        id, title: 'Nightly report', prompt: 'Summarize the build', scheduledAt: '2026-12-27T01:00:00.000Z',
+        kind: 'daily', time: '09:00', timeZone: 'UTC',
+        target: { kind: 'session', sessionId: 'one' },
+        involvedSessionIds: ['one'], status: 'active', updatedAt: '2026-12-26T00:00:00.000Z',
+      })
+      const scheduleFailure = () => {
+        const mode = process.env.FIXTURE_SCHEDULE
+        if (mode === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_SCHEDULE_UNAVAILABLE', message: 'Schedule service unavailable' }
+        if (mode === 'unsupported') return { kind: 'unsupported', code: 'NATIVE_SCHEDULE_UNSUPPORTED', message: 'Schedule service unsupported' }
+        if (mode === 'stale') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Schedule generation expired' }
+        if (mode === 'closed') return { kind: 'closed', code: 'NATIVE_CLIENT_CLOSED', message: 'Schedule client is closed' }
+        if (mode === 'not-dispatched') return { kind: 'not-dispatched', code: 'NATIVE_CLIENT_CLOSED', message: 'Schedule write was not dispatched' }
+        return undefined
+      }
+      const scheduleRead = value => scheduleFailure() ?? { kind: 'ok', value }
+      const scheduleNotFound = id => ({ kind: 'rejected', code: 'schedule_not_found', message: 'Schedule not found: ' + id })
+      const scheduleWait = async signal => {
+        if (process.env.FIXTURE_SCHEDULE === 'wait-input') {
+          await once(process.stdin, 'data')
+          process.stdin.pause()
+          return process.env.FIXTURE_SCHEDULE_RESULT
+        }
+        if (process.env.FIXTURE_SCHEDULE === 'wait-abort') {
+          process.stdin.resume()
+          try {
+            if (!signal.aborted) await once(signal, 'abort')
+            record('schedule.aborted', [signal.aborted])
+          } finally { process.stdin.pause() }
+          return 'unknown'
+        }
+        return undefined
+      }
       return {
         status() {
           if (process.env.FIXTURE_STATUS === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_CLIENT_FATAL', message: 'The authenticated Native Client transport failed.' }
@@ -278,6 +313,80 @@ export function consumer() {
           }
           return { kind: 'accepted', value: undefined }
         },
+        readScheduleDeliveryLimits: scheduleMethod('readScheduleDeliveryLimits', async function(options = {}) {
+          record('readScheduleDeliveryLimits', [options.signal instanceof AbortSignal])
+          return scheduleRead({ newSessionIntervalSeconds: 60 })
+        }),
+        scheduleCatalog: scheduleMethod('scheduleCatalog', async function(options = {}) {
+          record('scheduleCatalog', [options.signal instanceof AbortSignal])
+          return scheduleRead(process.env.FIXTURE_SCHEDULE === 'empty' ? [] : [scheduleEntry()])
+        }),
+        listSchedules: scheduleMethod('listSchedules', async function(input = {}) {
+          const { signal, ...options } = input
+          record('listSchedules', [options, signal instanceof AbortSignal])
+          const failure = scheduleFailure()
+          if (failure) return failure
+          const empty = process.env.FIXTURE_SCHEDULE === 'empty'
+          return { kind: 'ok', value: {
+            items: empty ? [] : [scheduleEntry()], shown: empty ? 0 : 1, total: empty ? 0 : 1,
+            limit: options.limit ?? 50, offset: options.offset ?? 0,
+          } }
+        }),
+        readSchedule: scheduleMethod('readSchedule', async function(id, options = {}) {
+          record('readSchedule', [id, options.signal instanceof AbortSignal])
+          const failure = scheduleFailure()
+          if (failure) return failure
+          if (process.env.FIXTURE_SCHEDULE === 'not-found') return scheduleNotFound(id)
+          return { kind: 'ok', value: scheduleEntry(id) }
+        }),
+        readScheduleHistory: scheduleMethod('readScheduleHistory', async function(id, input = {}) {
+          const { signal, ...options } = input
+          record('readScheduleHistory', [id, options, signal instanceof AbortSignal])
+          const failure = scheduleFailure()
+          if (failure) return failure
+          if (process.env.FIXTURE_SCHEDULE === 'not-found') return scheduleNotFound(id)
+          return { kind: 'ok', value: {
+            id,
+            records: [{ scheduledAt: '2026-12-26T09:00:00.000Z', deliveredAt: '2026-12-26T09:00:01.000Z', messageId: 'message-1', targetSessionId: 'one', prompt: 'Summarize the build' }],
+            earlierRecordsUnavailable: false, earlierRecordsPruned: false,
+            retention: { days: 30, records: 100 }, nextBefore: 'cursor-next',
+          } }
+        }),
+        createSchedule: scheduleMethod('createSchedule', async function(input = {}) {
+          const { signal, ...payload } = input
+          record('createSchedule', [payload, signal instanceof AbortSignal])
+          const failure = scheduleFailure()
+          if (failure) return failure
+          const waited = await scheduleWait(signal)
+          const outcome = waited ?? process.env.FIXTURE_SCHEDULE
+          if (outcome === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          if (outcome === 'rejected') return { kind: 'rejected', code: 'schedule/target-archived', message: 'Target Session is archived' }
+          return { kind: 'committed', value: scheduleEntry('created') }
+        }),
+        editSchedule: scheduleMethod('editSchedule', async function(id, input = {}) {
+          const { signal, ...payload } = input
+          record('editSchedule', [id, payload, signal instanceof AbortSignal])
+          const failure = scheduleFailure()
+          if (failure) return failure
+          const waited = await scheduleWait(signal)
+          const outcome = waited ?? process.env.FIXTURE_SCHEDULE
+          if (outcome === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          if (outcome === 'not-found') return scheduleNotFound(id)
+          if (outcome === 'conflict') return { kind: 'rejected', code: 'schedule_conflict', message: 'Schedule changed since the supplied updatedAt' }
+          if (outcome === 'rejected') return { kind: 'rejected', code: 'schedule/input-invalid', message: 'Schedule patch refused' }
+          return { kind: 'committed', value: scheduleEntry(id) }
+        }),
+        runSchedule: scheduleMethod('runSchedule', async function(id, options = {}) {
+          record('runSchedule', [id, options.signal instanceof AbortSignal])
+          const failure = scheduleFailure()
+          if (failure) return failure
+          const waited = await scheduleWait(options.signal)
+          const outcome = waited ?? process.env.FIXTURE_SCHEDULE
+          if (outcome === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          if (outcome === 'not-found') return scheduleNotFound(id)
+          if (outcome === 'pending') return { kind: 'rejected', code: 'schedule_execution_pending', message: 'Schedule execution is already pending' }
+          return { kind: 'accepted', value: scheduleEntry(id) }
+        }),
         async modelCatalog() { return success('modelCatalog', [], { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] }) },
         async listPresets() { return success('listPresets', [], { presets: [{ id: 'standard' }] }) },
         async permissionCatalog() { return success('permissionCatalog', [], { options: [{ value: 'ask', name: 'Ask' }], defaultOptions: [], defaultPreset: 'ask' }) },

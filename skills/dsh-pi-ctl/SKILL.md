@@ -63,8 +63,8 @@ dsh-pi-ctl --json mcp list
 
 Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
 and `features["session.search.content"]` / `features["session.fork"]` /
-`features["file.list"]` / `features["mcp.manager"]`. `sdk-present` means the root method
-exists (for `mcp.manager`, all three root MCP methods), not that the index or a Host operation is available. Respect the actual
+`features["file.list"]` / `features["mcp.manager"]` / `features["schedule"]`. `sdk-present` means the root method
+exists (for `mcp.manager`, all three root MCP methods; for `schedule`, all eight Schedule root methods), not that the index or a Host operation is available. Respect the actual
 operation result; `sdk-missing` or `not-verified` is not authorization to
 install, upgrade, or substitute a different operation.
 
@@ -270,6 +270,25 @@ remount: admission only, not `connected`; re-read `mcp list` to observe state an
 retry `unknown` (exit 3). It does not restart the Host or open or modify a Session; it
 does not edit global config or OAuth, and emits no credentials, commands, URLs, env or
 headers. A missing root method returns `CTL_SDK_CAPABILITY` (exit 4).
+
+### Host Schedule management
+
+Schedule commands are root Host operations, not Session-owned. Passive reads
+(`schedule limits`, `catalog`, `list`, `read ID`, `history ID [--limit N --before CURSOR]`)
+never open a Session; `history --limit` defaults to 20 and accepts 1-100. Unavailable,
+unsupported or stale results stay failures, never empty lists. `schedule create` and
+`edit` take strict JSON `--timing`: exactly one of `after` (`after_seconds`), `at`
+(`at` string or `{date,time,time_zone}`), `every` (`every_seconds`), `daily`
+(`{time,time_zone}`), `weekly` (`{time,time_zone,weekdays}`), `cron`
+(`{expression,time_zone}`) or `rrule` (`rrule`); `--target` is `session` (`sessionId`),
+`new_once` or `new` (optional `create` with absolute Host `cwd` / `agentPreset`).
+`--prompt` and `--stdin` are mutually exclusive. `edit` needs at least one patch field
+and only sends supplied fields. `--expected-updated-at` must come from a real prior
+read's `updatedAt` (or literal `null`); never guess or synthesize it, never retry a CAS
+conflict, and never retry `unknown` (exit 3). `schedule run ID` is delivery admission
+only (`accepted` is not a completed Turn or proof of delivery). There is no
+`schedule delete`, `schedule watch`, bulk operation or local scheduler; missing SDK
+methods return `CTL_SDK_CAPABILITY` (exit 4). `doctor` exposes `features["schedule"]`.
 
 ## Session and Workspace management
 

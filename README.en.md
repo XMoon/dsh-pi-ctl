@@ -171,9 +171,9 @@ dsh-pi-ctl session list
 of Native/Host readiness. It does not select or save a Profile, contact the
 network or start a Host. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
 `incompatible` (base SDK contract refusal), or `not-verified`; its
-`features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]` and `features["mcp.manager"]` are `sdk-present`, `sdk-missing`, or
+`features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]`, `features["mcp.manager"]` and `features["schedule"]` are `sdk-present`, `sdk-missing`, or
 `not-verified`. `mcp.manager` is `sdk-present` only when all three root
-methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions. Method presence is not proof of index or Host business
+methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions; `schedule` requires all eight Schedule root methods. Method presence is not proof of index or Host business
 availability; a disconnected carrier still exits 4. Use the actual operation result.
 `doctor --online` explicitly checks release
 compatibility; `host status` returns authenticated Host identity and carrier state.
@@ -357,6 +357,46 @@ credentials, commands, URLs, env or headers.
 dsh-pi-ctl --json mcp list
 dsh-pi-ctl --json mcp probe 'local-tools'
 dsh-pi-ctl --json mcp restart 'local-tools'
+```
+
+## Host Schedule management
+
+`schedule limits`, `schedule catalog`, `schedule list [--active|--inactive] [--limit N] [--offset N]`,
+`schedule read ID` and `schedule history ID [--limit N] [--before CURSOR]` are passive reads that never
+open a Session. `history --limit` defaults to 20 and accepts 1-100 (otherwise exit 2 before attach);
+`--active`/`--inactive` conflict. Unavailable, unsupported or stale results stay as-is (exit 4) and never
+become an empty list.
+
+`schedule create --title TEXT (--prompt TEXT | --stdin) --timing JSON [--target JSON]` and
+`schedule edit ID [--title TEXT] [--prompt TEXT | --stdin] [--timing JSON] [--target JSON] [--active true|false] [--expected-updated-at ISO|null]`
+use the official Schedule routes. `--timing` is strict JSON: one of the seven `NativeScheduleTiming`
+shapes `{"kind":"after","after_seconds":60}`, `{"kind":"at","at":"2026-12-31T00:00:00Z"}` or
+`{"kind":"at","at":{"date":"2026-12-31","time":"09:00","time_zone":"UTC"}}`, `{"kind":"every","every_seconds":120}`,
+`{"kind":"daily","daily":{"time":"09:00","time_zone":"UTC"}}`,
+`{"kind":"weekly","weekly":{"time":"09:00","time_zone":"UTC","weekdays":[1,3,5]}}`,
+`{"kind":"cron","cron":{"expression":"0 9 * * *","time_zone":"UTC"}}` or `{"kind":"rrule","rrule":"FREQ=DAILY;BYHOUR=9"}`.
+`--target` is `{"kind":"session","sessionId":"..."}`, `{"kind":"new_once","create"?:{...}}` or
+`{"kind":"new","create"?:{...}}`; `create.cwd` must be an absolute Host path. Unknown fields or invalid
+shapes exit 2 before attach. `edit` needs at least one patch field and sends only the supplied fields;
+the CLI never guesses or synthesizes `expectedUpdatedAt`. CAS uses an `updatedAt` from a real prior
+`read`/`list`/`catalog` (`--expected-updated-at null` sends null); conflicts stay `rejected` (exit 1)
+without retry, and `unknown` exits 3 without retry.
+
+`schedule run ID` requests one immediate delivery admission only; `accepted` (human text adds
+`(acceptance only)`) is not a completed Turn and does not prove delivery. Pending/not-found refusals
+exit 1; unknown exits 3. There is no `schedule delete`, `schedule watch`, bulk operation or local
+scheduler. Missing SDK methods return `CTL_SDK_CAPABILITY` (exit 4); `doctor --json` reports
+`features["schedule"]` as `sdk-present` only when all eight root methods exist.
+
+```sh
+dsh-pi-ctl --json schedule limits
+dsh-pi-ctl --json schedule list --active --limit 20
+dsh-pi-ctl --json schedule create --title 'Nightly report' --prompt 'Summarize the build.' \
+  --timing '{"kind":"daily","daily":{"time":"09:00","time_zone":"UTC"}}'
+dsh-pi-ctl --json schedule edit "$SCHEDULE_ID" --active false \
+  --expected-updated-at '2026-12-26T00:00:00.000Z'
+dsh-pi-ctl --json schedule run "$SCHEDULE_ID"
+dsh-pi-ctl --json schedule history "$SCHEDULE_ID" --limit 20
 ```
 
 ## Runtime configuration
