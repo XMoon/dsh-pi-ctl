@@ -218,6 +218,40 @@ There is no `--stdin` prompt option or subsequent prompt input frame.
    exit merely because the Session is idle. Never infer that all pending
    Questions/Approvals will be delivered; another Client may own them.
 
+### Cross-process live-query interaction (`interaction`)
+
+Use the top-level `interaction` commands for a copyable opaque `ref` without
+holding a live-interaction process open. They use SDK live-query mode and do
+not change `session interact` or its default callbacks mode:
+
+```sh
+dsh-pi-ctl --json interaction list "$SID" --wait-ms 5000
+dsh-pi-ctl --json interaction answer "$REF_JSON" '{"answers":[{"id":"q1","selected":["Proceed"]}]}' --wait-ms 5000
+dsh-pi-ctl --json interaction approve "$REF_JSON" allowed-once --wait-ms 5000
+```
+
+- `interaction list` returns only the SDK's `completeness: "observed-only"`
+  snapshot. Each copyable `ref` carries `scopeId`, `instanceId`, `sessionId`,
+  `kind`, `eventId` and optional `callId`; it never contains `clientId`, Cookie
+  or other private fields. It is not a complete enumeration, and an empty
+  `interactions` array does not prove there is no pending interaction.
+- `answer` requires exactly `{"answers":[{"id":"<questionId>","selected":["<offered label>"],"custom":"..."}]}`
+  (`custom` optional). `ref` and answers are strictly validated before attach
+  and forwarded unchanged; never invent `callId`. `approve` accepts only
+  `allowed-once` or `rejected`, never `always`. The reference's
+  `scopeId`/`instanceId` are enforced as the attach target identity.
+- `answer`/`approve` first wait up to `--wait-ms` (default 5000) for the SDK to
+  observe pending interactions, then call the authoritative SDK respond method.
+  A reference not found in the snapshot is still decided by the SDK, not
+  fabricated locally.
+- `acknowledged-unconfirmed` (exit 0) means the Host acknowledged
+  `$events/result`, NOT a winner guarantee. Verify settlement with
+  `session status`, `session read` or `session follow`. `not-observed` and
+  `revoked` exit 1; `unknown` exits 3 and must never be retried. Missing
+  live-query SDK methods return `CTL_SDK_CAPABILITY` (exit 4).
+- These commands do not close full X1 passive enumeration or a strong winner
+  receipt, nor X1-C cross-process continued Question responses.
+
 ### Scoped SystemPrompt and MCP contributions
 
 Use `--system-prompt-file PATH` (nonempty literal UTF-8, including whitespace

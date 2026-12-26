@@ -8,19 +8,21 @@ export function currentStatus(client: NativeClient): NativeClientStatus {
   return status.value
 }
 
+export type AttachOptions = Pick<NativeAttachOptions, 'onQuestion' | 'onApproval' | 'interactionMode' | 'expectedScopeId' | 'expectedInstanceId'>
+
 // The process owns only its Client and retained Session reference.
 export async function withClient<T>(
   discovery: Discovery,
   signal: AbortSignal,
   action: (client: NativeClient, status: NativeClientStatus) => Promise<T>,
   cleanupFailure: (error: unknown) => void,
-  callbacks?: Pick<NativeAttachOptions, 'onQuestion' | 'onApproval'>,
+  attachOptions?: AttachOptions,
 ): Promise<T> {
   const previous = process.env.DSH_HOME
   process.env.DSH_HOME = discovery.dshHome
   let client: NativeClient | undefined
   try {
-    client = await discovery.sdk.attachNativeClient({ dshAnchor: discovery.dshAnchor, profile: discovery.profile, signal, ...callbacks })
+    client = await discovery.sdk.attachNativeClient({ dshAnchor: discovery.dshAnchor, profile: discovery.profile, signal, ...attachOptions })
     return await action(client, currentStatus(client))
   } finally {
     try {

@@ -75,6 +75,11 @@ test('completion follows registered commands and options without crossing delega
     ['li', ['schedule'], 'limits'],
     ['hi', ['schedule'], 'history'],
     ['cr', ['schedule'], 'create'],
+    ['in', [], 'interaction'],
+    ['li', ['interaction'], 'list'],
+    ['an', ['interaction'], 'answer'],
+    ['ap', ['interaction'], 'approve'],
+    ['--wai', ['interaction', 'list', 'one'], '--wait-ms'],
   ]) expect(query('bash', prefix, ...words), JSON.stringify(words)).toContain(candidate)
   for (const words of [
     ['--profile'], ['--profile', '='], ['session', 'send', 'id', '--attachment'],

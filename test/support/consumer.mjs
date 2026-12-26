@@ -53,7 +53,13 @@ export function consumer() {
         process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
         process.channel.unref()
       }
-      record('attach', [opts.profile, opts.dshAnchor, process.env.DSH_HOME])
+      const attachOptions = {}
+      if (opts.interactionMode !== undefined) attachOptions.interactionMode = opts.interactionMode
+      if (opts.expectedScopeId !== undefined) attachOptions.expectedScopeId = opts.expectedScopeId
+      if (opts.expectedInstanceId !== undefined) attachOptions.expectedInstanceId = opts.expectedInstanceId
+      record('attach', Object.keys(attachOptions).length === 0
+        ? [opts.profile, opts.dshAnchor, process.env.DSH_HOME]
+        : [opts.profile, opts.dshAnchor, process.env.DSH_HOME, attachOptions])
       if (opts.onQuestion || opts.onApproval) record('interaction.attach', [Boolean(opts.onQuestion), Boolean(opts.onApproval)])
       if (process.env.FIXTURE_INTERACT === 'attach-pending') {
         record('attach.waiting')
@@ -110,6 +116,27 @@ export function consumer() {
         if (opts.onApproval) offer(opts.onApproval, {
           sessionId: id, callId: 'official-approval', toolName: 'bash', reason: 'Needs permission', displayReason: { en: 'Needs permission' },
         }, () => { if (mode === 'peer-revoke') q?.abort() })
+      }
+      async function liveRespond(ref, signal) {
+        const mode = process.env.FIXTURE_LIVE_INTERACTION
+        if (mode === 'wait-input') {
+          await once(process.stdin, 'data')
+          process.stdin.pause()
+          return { kind: 'acknowledged-unconfirmed', eventId: ref.eventId }
+        }
+        if (mode === 'wait-abort') {
+          process.stdin.resume()
+          try {
+            if (!signal.aborted) await once(signal, 'abort')
+            record('liveInteraction.aborted', [signal.aborted])
+          } finally { process.stdin.pause() }
+          return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+        }
+        if (mode === 'not-observed') return { kind: 'not-observed', code: 'NATIVE_INTERACTION_NOT_OBSERVED', message: 'Interaction was not observed.' }
+        if (mode === 'revoked') return { kind: 'revoked', code: 'NATIVE_INTERACTION_REVOKED', message: 'Interaction was revoked.' }
+        if (mode === 'rejected') return { kind: 'rejected', code: 'NATIVE_INTERACTION_REJECTED', message: 'Interaction was rejected.' }
+        if (mode === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+        return { kind: 'acknowledged-unconfirmed', eventId: ref.eventId }
       }
       const capture = { opaque: 'not-output-data' }
       const settings = { effective: { enabled: false, allowedModels: [] }, inherited: { enabled: false, allowedModels: [] }, writable: true, revision: 2, expected: capture }
@@ -708,6 +735,27 @@ export function consumer() {
               }
               return () => record('unsubscribe')
             },
+            ...(process.env.FIXTURE_LIVE_INTERACTION === 'missing' ? {} : {
+              async readPendingInteractions(options = {}) {
+                record('readPendingInteractions', [id, options.waitMs ?? null, options.signal instanceof AbortSignal])
+                if (process.env.FIXTURE_LIVE_INTERACTION === 'read-stale') {
+                  return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Live interaction observation is stale.' }
+                }
+                return { kind: 'ok', value: { completeness: 'observed-only', interactions: [
+                  { ref: { scopeId: 'scope', instanceId: 'instance', sessionId: id, kind: 'question', eventId: 'event-question', callId: 'call-question' }, timed: false,
+                    questions: [{ id: 'q', question: 'Continue?', detail: 'literal detail', header: 'Question', options: [{ label: 'Proceed' }, { label: 'Cancel' }], multiSelect: false }] },
+                  { ref: { scopeId: 'scope', instanceId: 'instance', sessionId: id, kind: 'approval', eventId: 'event-approval' }, toolName: 'bash', reason: 'Needs permission' },
+                ] } }
+              },
+              async answerQuestion(ref, answer, options = {}) {
+                record('answerQuestion', [ref, answer, options.signal instanceof AbortSignal])
+                return await liveRespond(ref, options.signal)
+              },
+              async respondApproval(ref, decision, options = {}) {
+                record('respondApproval', [ref, decision, options.signal instanceof AbortSignal])
+                return await liveRespond(ref, options.signal)
+              },
+            }),
             async close() { record('session.close', childArgs(id)); revoke(); if (process.env.FIXTURE_SCOPE === 'cleanup-error') throw new Error('secret-sentinel') },
           } }
         },
