@@ -163,9 +163,10 @@ dsh-pi-ctl session list
 | `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
 | `session snapshot <id>` | 显式打开/持有一次 Session，读取完整当前快照并释放；projection 可能不可用 |
 | `session attention [ids...]` | 被动采样待输入分类；须提供明确 ID 列表、`--workspace ID` 或 `--all` |
-| `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns` |
+| `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns`；`--compact` 投影 canonical records |
 | `session deliverables <id>` | 固定 cut 读取 canonical `deliverables/presented` 声明；`--before-seq`、`--through-seq`、`--max-messages`、`--page-limit`（默认 10） |
-| `session wait <id>` | 等待 idle / input-required / timeout；`--timeout-ms`、`--after-seq`、`--max-messages` |
+| `session wait <id>` | 等待 idle / input-required / timeout；`--timeout-ms`、`--after-seq`、`--max-messages`；`--compact` 或 `--no-output`（互斥） |
+| `session wait-any <ids...>` | 同一 Client 内独立被动等待多个 Session；首个 idle / input-required 获胜；`--timeout-ms`、`--after-seq`、`--max-messages`、`--compact` / `--no-output` |
 | `session send <id> [text]` | 一次投递（文本/附件）；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 互斥，支持附件 |
 | `session resolve <id> <request-id>` | 对账原请求的接受证据；`--max-messages`、`--page-limit` |
 | `session follow <id>` | 实时 NDJSON 观察，直到中断或真实终态错误；不是冷会话被动读取 |
@@ -197,6 +198,50 @@ dsh-pi-ctl session follow "$SID"
 文本或任意路径；`hasMore: true` / `complete: false` 表示还有更早历史未读取，
 不是完整清单。声明可能继承自 fork/seeded 的更早历史，不证明文件仍存在或由本
 Session 新建。读取字节仍用 `file read`，图片引用仍用 `attachment read`。
+
+`session read ID --compact` 与 `session wait ID --compact` 仅在结果 `kind: "ok"` 时投影已返回的
+canonical 事件记录，并设置 `value.compact: true`；默认 read/wait 的路由、参数、JSON、退出码和
+RPC 次数不变。投影跳过 `transient`，按原顺序保留每条 `{ seq, time, type }` 及已存在的
+`surfaceOp` / `sourceEventSeqs` / `ignorable`，再按事件类型保留精确字段：
+`user/message` 的 `role`/`id`/`sourceKind`/`text`/轻量 `nonTextBlocks`；
+`assistant/message` 的 `turn`/`step`/`role`/`id`/`text`/`toolCalls`/`omittedBlocks`/`usage`/`interrupted`；
+`tool/call`；`tool/result` 的 `turn`/`step`/`role`/`id`/`toolCallId`/`isError`/`text`/
+`nonTextBlocks`/`error`（`toolCallId` 只认 `data.message.toolCallId`）；`deliverables/presented`；
+`turn/*`、`step/*`。文本块按 `'\n'` 连接且不截断 message text；工具 `arguments` 最多 512
+UTF-16 code units，`tool/result.text` 最多 4096 UTF-16 code units（不拆 surrogate pair），仅
+实际截断时附 `argumentsTruncated` / `textTruncated`。`reasoning` 与 assistant `image` 等块
+按类型汇总为 `{ type, count }` 的 `omittedBlocks`；图片/文件摘要只保留 `type` 与
+`attachmentId`/`name`/`mediaType`/`offloaded`，不带原始 bytes、`stream`、`replayState`、
+`meta`，也不合成 `stopReason`。其余或结构不合法的事件为 `dataOmitted: true`（可带有限整数
+`turn`/`step`）。投影不是原始 Journal，也不是总字节上限；`cursor`/`hasMore`/`reason`/`state`/
+`output.truncated` 保持原值。
+
+`session wait ID --no-output` 与 `--max-messages`、`--compact` 互斥（在 attach 前拒绝），允许
+`--after-seq`。它向官方 wait 传合法的 `maxMessages: 1`，返回
+`{ kind: "ok", value: { reason, state, outputOmitted: true } }` 并省略 `output`，不改变
+stopping cut 或 0/5/6 退出码；它只减少 stdout，不保证 wire 没有 output 或恒定大小。
+
+`session wait-any <ids...> [--timeout-ms <n>] [--after-seq <n>] [--max-messages <n>] [--compact | --no-output]`
+在同一 Client 中对按输入顺序去重后的每个 Session 各调用一次独立被动 `waitSession`；不打开
+Session、无 Host 批量 RPC、不取消 Agent/Job。`--timeout-ms` 是每个目标相同的 Host 等待上界
+（不是串行总时长），`--after-seq` 分别作用于每个目标。首个 `ok` 且 `reason` 为 `idle` 或
+`input-required` 的结果锁定为赢家，随后只中止其余本地读取。赢家返回
+`value = { sessionId, reason, items }`，`items` 按输入顺序为 `{ sessionId, disposition, result }`；
+`disposition` 为 `completed`、`cancelled-after-winner` 或 `cancelled-by-caller`，仅当 SDK 明确返回
+`NATIVE_READ_CANCELLED` / `NATIVE_READ_NOT_DISPATCHED` 且取消来源已确定时才标为取消，真实失败与
+已完成结果原样保留。赢家 idle 退出 0、input-required 退出 6；无赢家且全部 timeout 退出 5
+（`value = { reason: "timeout", items }`）；存在失败退出 4（`CTL_WAIT_ANY_FAILED`，仍带
+`items`）。无 winner 时，任一 `waitSession` 已 launch 后父信号中断返回 `unavailable` /
+`CTL_INTERRUPTED`（130/143）并保留实际 `items`；launch 之前中断返回 `not-dispatched` /
+`CTL_INTERRUPTED`、`message: "Interrupted before dispatch."`、`value.items: []`，若执行阶段抛错
+还带 `value.admissionFailure: errorResult(error)`。launch 只表示本命令调用了 `waitSession`，不
+声称 Host dispatch 次数。已锁定的 winner 仍返回 winner 结果，顶层退出码按既有 `interrupted`
+优先规则取 130/143。`--compact` / `--no-output` 的逐目标语义与单目标 wait 相同。
+
+Native SDK 基础门槛仍为 `>=0.6.0`，但旧 SDK 的本地 transport 可能把单次官方 wait 截断在约
+300 秒的客户端 HTTP header 超时处。CLI 不拆分 wait、不重连重试，也不改变官方 stopping cut；
+需要更长的单次等待时，请使用包含 Local long-wait transport 修复的实际发布 SDK，而不是凭版本号
+猜测；`--no-output` 只优化 stdout，不改变该限制。
 
 未指定 `--parent` 时，被动命令不会打开或激活会话。snapshot/send/follow 只持有本次调用自己的 Session 引用；
 snapshot 保留官方当前 projection 或 unavailable 原因，不等待或猜测缺失值。

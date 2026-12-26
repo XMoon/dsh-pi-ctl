@@ -1,9 +1,11 @@
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
+import { compactFixtures, waitState } from './compact-fixture.mjs'
 
 const parent = resolve('.ctl-test')
 mkdirSync(parent, { recursive: true, mode: 0o700 })
+const compactRecordSets = Object.fromEntries(Object.entries(compactFixtures).map(([name, fixture]) => [name, fixture.records]))
 
 // This is a CLI-composition test double for the external installed SDK and
 // path helpers. It makes no claim about real DSH, wire or process identity.
@@ -29,6 +31,24 @@ export function consumer() {
   writeFileSync(join(dshDir, 'bin.js'), '#!/usr/bin/env node\n', { mode: 0o755 })
   pkg(runtime, '@deepseek-ai/dsh-home-paths', { exports: './index.mjs' }, `
     import { resolve } from 'node:path'
+    import { appendFileSync } from 'node:fs'
+    import { once } from 'node:events'
+    if (process.env.FIXTURE_BEFORE_ATTACH === 'pending') {
+      // Discovery precedes attachNativeClient on Windows; forward its IPC signals once here.
+      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
+        globalThis.__dshPiCtlFixtureIpcSignals = true
+        process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
+        process.channel.unref()
+      }
+      const note = method => appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, args: [] }) + '\\n')
+      note('beforeAttach.waiting')
+      process.once('SIGINT', () => note('beforeAttach.signal'))
+      process.once('SIGTERM', () => note('beforeAttach.signal'))
+      process.stdin.resume()
+      await once(process.stdin, 'data')
+      process.stdin.pause()
+      note('beforeAttach.released')
+    }
     export const resolveDshHome = configured => resolve(configured ?? process.env.DSH_HOME ?? ${JSON.stringify(dshHome)})
   `)
   pkg(runtime, '@deepseek-ai/dsh-app-boot', { exports: './index.mjs' }, `
@@ -44,12 +64,110 @@ export function consumer() {
     import { appendFileSync } from 'node:fs'
     import { once } from 'node:events'
     const record = (method, args = []) => appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, args }) + '\\n')
+    const compactRecordSets = ${JSON.stringify(compactRecordSets)}
+    const fixtureWaitState = ${JSON.stringify(waitState)}
+    const waitPlan = process.env.FIXTURE_WAIT_PLAN ? JSON.parse(process.env.FIXTURE_WAIT_PLAN) : undefined
+    if (waitPlan !== undefined) {
+      process.on('SIGINT', () => record('waitAny.signal', ['SIGINT']))
+      process.on('SIGTERM', () => record('waitAny.signal', ['SIGTERM']))
+    }
+    let gateListening = false
+    let gateBuffer = ''
+    const gateWaiters = new Map()
+    function detachGateReaderIfIdle() {
+      if (gateWaiters.size !== 0 || !gateListening) return
+      gateListening = false
+      gateBuffer = ''
+      process.stdin.off('data', gateOnData)
+      process.stdin.pause()
+      process.stdin.unref?.()
+    }
+    function gateOnData(chunk) {
+      gateBuffer += chunk.toString()
+      for (;;) {
+        const index = gateBuffer.indexOf('\\n')
+        if (index < 0) break
+        const line = gateBuffer.slice(0, index).trim()
+        gateBuffer = gateBuffer.slice(index + 1)
+        const resolveGate = gateWaiters.get(line)
+        if (resolveGate) { gateWaiters.delete(line); resolveGate() }
+      }
+      detachGateReaderIfIdle()
+    }
+    function abandonGate(name) {
+      gateWaiters.delete(name)
+      detachGateReaderIfIdle()
+    }
+    function waitGate(name) {
+      if (!gateListening) {
+        gateListening = true
+        process.stdin.on('data', gateOnData)
+        process.stdin.ref?.()
+        process.stdin.resume()
+      }
+      record('waitAny.gate', [name])
+      return new Promise(resolve => {
+        gateWaiters.set(name, resolve)
+      })
+    }
+    const waitRecords = () => {
+      const mode = process.env.FIXTURE_COMPACT
+      return mode ? (compactRecordSets[mode] ?? []) : []
+    }
+    const waitOk = (reason, records = waitRecords()) => ({
+      kind: 'ok',
+      value: { reason, state: { ...fixtureWaitState }, output: { records, truncated: true } },
+    })
+    const waitFailure = name => {
+      if (name === 'stale') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Wait generation expired.' }
+      if (name === 'closed') return { kind: 'closed', code: 'NATIVE_CLIENT_CLOSED', message: 'The Native Client is closed.' }
+      if (name === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_DISCONNECTED', message: 'No authenticated Host generation is current.' }
+      if (name === 'not-dispatched') return { kind: 'not-dispatched', code: 'NATIVE_READ_NOT_DISPATCHED', message: 'The read was cancelled before dispatch.' }
+      if (name === 'cancelled') return { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED', message: 'The read was cancelled by the caller.' }
+      throw new Error('unknown fixture wait failure: ' + name)
+    }
+    async function runWaitPlan(entry, signal) {
+      const option = typeof entry === 'string' ? { reason: entry } : entry
+      if (option.gate !== undefined) {
+        const gatePromise = waitGate(option.gate)
+        if (signal.aborted) {
+          if (option.abortResult !== 'ignore') {
+            abandonGate(option.gate)
+            record('waitAny.aborted', [option.gate])
+            return option.abortResult === 'not-dispatched'
+              ? waitFailure('not-dispatched')
+              : { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED', message: 'The read was cancelled by the caller.' }
+          }
+          await gatePromise
+        } else {
+          let onAbort
+          const aborted = new Promise(resolve => { onAbort = () => resolve(true); signal.addEventListener('abort', onAbort, { once: true }) })
+          const outcome = await Promise.race([gatePromise.then(() => false), aborted])
+          signal.removeEventListener('abort', onAbort)
+          if (outcome) {
+            if (option.abortResult === 'ignore') await gatePromise
+            else {
+              abandonGate(option.gate)
+              record('waitAny.aborted', [option.gate])
+              return option.abortResult === 'not-dispatched'
+                ? waitFailure('not-dispatched')
+                : { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED', message: 'The read was cancelled by the caller.' }
+            }
+          }
+        }
+      }
+      if (option.throw) throw Object.assign(new Error('Fixture wait failed'), { code: typeof option.throw === 'string' ? option.throw : 'FIXTURE_WAIT_FAILED' })
+      if (option.failure) return waitFailure(option.failure)
+      return waitOk(option.reason ?? 'idle')
+    }
     export const NATIVE_CLIENT_API_VERSION = 1
     export async function attachNativeClient(opts) {
       // Windows child.kill is termination, not a catchable console event.
       // Exercise the CLI's JS cancellation/receipt contract here; real
       // console delivery is qualified separately on the installed candidate.
-      if (process.channel) {
+      // The before-attach discovery path may already own the single IPC forwarder.
+      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
+        globalThis.__dshPiCtlFixtureIpcSignals = true
         process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
         process.channel.unref()
       }
@@ -559,9 +677,21 @@ export function consumer() {
             record('readSession', [id, opts, signal instanceof AbortSignal])
             return await deliverableResponse(opts, signal)
           }
+          if (process.env.FIXTURE_COMPACT) {
+            const value = { cursor: 12, records: compactRecordSets[process.env.FIXTURE_COMPACT] ?? [], hasMore: true }
+            const args = [id, opts, signal instanceof AbortSignal]
+            if (childCase) return readChild('readSession', args, value)
+            record('readSession', args)
+            return { kind: 'ok', value }
+          }
           return readChild('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true })
         },
-        async waitSession(id, { signal, ...opts }) { return success('waitSession', [id, opts, signal instanceof AbortSignal], { reason: process.env.FIXTURE_WAIT ?? 'idle', state: { active: true, running: true, queue: [], cursor: 12 }, output: { records: [], truncated: true } }) },
+        async waitSession(id, { signal, ...opts }) {
+          record('waitSession', [id, opts, signal instanceof AbortSignal])
+          if (waitPlan !== undefined && waitPlan[id] !== undefined) return await runWaitPlan(waitPlan[id], signal)
+          if (process.env.FIXTURE_WAIT_FAILURE) return waitFailure(process.env.FIXTURE_WAIT_FAILURE)
+          return waitOk(process.env.FIXTURE_WAIT ?? 'idle')
+        },
         async resolvePrompt(id, requestId, { signal, ...opts }) {
           record('resolvePrompt', [id, requestId, opts, signal instanceof AbortSignal])
           return process.env.FIXTURE_RESOLVE === 'unknown'

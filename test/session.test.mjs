@@ -4,6 +4,9 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { consumer } from './support/consumer.mjs'
+import {
+  canonicalRecords, canonicalCompact, malformedCompact, surrogateRecords, surrogateCompact, waitState,
+} from './support/compact-fixture.mjs'
 
 let scene
 beforeEach(() => { scene = consumer() })
@@ -291,6 +294,109 @@ test('wait keeps the official stopping reason and output and maps distinct exits
   }
   expect(scene.calls().filter(row => row.method === 'waitSession').map(row => row.args)).toEqual(Array(3).fill(['one', { timeoutMs: 20, afterSeq: -1, maxMessages: 1 }, true]))
   expect(methods()).not.toContain('openSession')
+})
+
+test('compact read projects canonical nested events once and leaves the default read untouched', () => {
+  const start = scene.calls().length
+  const raw = run(['read', 'one'], { FIXTURE_COMPACT: 'canonical' })
+  expect(raw.status, raw.stdout + raw.stderr).toBe(0)
+  expect(body(raw)).toEqual({ kind: 'ok', value: { cursor: 12, hasMore: true, records: canonicalRecords } })
+  const compact = run(['read', 'one', '--compact'], { FIXTURE_COMPACT: 'canonical' })
+  expect(compact.status, compact.stdout + compact.stderr).toBe(0)
+  expect(body(compact)).toEqual({ kind: 'ok', value: { cursor: 12, hasMore: true, compact: true, records: canonicalCompact } })
+  expect(scene.calls().slice(start).filter(row => row.method === 'readSession').map(row => row.args))
+    .toEqual([['one', {}, true], ['one', {}, true]])
+  expect(scene.calls().slice(start).map(row => row.method))
+    .toEqual(['attach', 'readSession', 'close', 'attach', 'readSession', 'close'])
+  const text = JSON.stringify(body(compact))
+  for (const secret of [
+    'hidden thought', 'provider-signature-secret', 'stream-secret', 'replay-secret', 'meta-secret',
+    'live secret', 'unknown secret', 'attempt secret', 'system secret',
+  ]) expect(text).not.toContain(secret)
+})
+
+test('compact wait preserves reason/state/output.truncated and projects only the returned records', () => {
+  const raw = run(['wait', 'one', '--timeout-ms', '20', '--after-seq', '-1'], { FIXTURE_WAIT: 'timeout', FIXTURE_COMPACT: 'canonical' })
+  expect(raw.status, raw.stdout + raw.stderr).toBe(5)
+  expect(body(raw)).toEqual({ kind: 'ok', value: {
+    reason: 'timeout', state: waitState, output: { records: canonicalRecords, truncated: true },
+  } })
+  const compact = run(['wait', 'one', '--timeout-ms', '20', '--after-seq', '-1', '--compact'], { FIXTURE_WAIT: 'timeout', FIXTURE_COMPACT: 'canonical' })
+  expect(compact.status, compact.stdout + compact.stderr).toBe(5)
+  expect(body(compact)).toEqual({ kind: 'ok', value: {
+    reason: 'timeout', state: waitState, compact: true, output: { records: canonicalCompact, truncated: true },
+  } })
+  expect(scene.calls().filter(row => row.method === 'waitSession').map(row => row.args))
+    .toEqual(Array(2).fill(['one', { timeoutMs: 20, afterSeq: -1 }, true]))
+})
+
+test('compact truncation is bounded by UTF-16 code units without splitting surrogates or truncating message text', () => {
+  for (const verb of ['read', 'wait']) {
+    const args = verb === 'wait'
+      ? ['wait', 'one', '--timeout-ms', '20', '--compact']
+      : ['read', 'one', '--compact']
+    const result = run(args, { FIXTURE_COMPACT: 'surrogate', FIXTURE_WAIT: 'timeout' })
+    expect(result.status, result.stdout + result.stderr).toBe(verb === 'wait' ? 5 : 0)
+    const value = body(result).value
+    expect(verb === 'wait' ? value.output.records : value.records).toEqual(surrogateCompact)
+    if (verb === 'wait') expect(value.output.truncated).toBe(true)
+    else expect(value.hasMore).toBe(true)
+  }
+  expect(surrogateRecords[0].event.data.message.content[0].arguments.length).toBeGreaterThan(512)
+  expect(surrogateRecords[3].event.data.message.content[0].text.length).toBeGreaterThan(4096)
+})
+
+test('compact falls back to dataOmitted for malformed payloads and never guesses toolCallId', () => {
+  const result = run(['read', 'one', '--compact'], { FIXTURE_COMPACT: 'malformed' })
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(body(result).value.records).toEqual(malformedCompact)
+  const text = JSON.stringify(body(result))
+  for (const secret of ['guessed-call', 'guessed-number', 'must-not-leak', 'bad id']) expect(text).not.toContain(secret)
+})
+
+test('compact is not applied to a non-ok wait result', () => {
+  const result = run(['wait', 'one', '--compact'], { FIXTURE_WAIT_FAILURE: 'stale' })
+  expect(result.status).toBe(4)
+  expect(body(result)).toEqual({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Wait generation expired.' })
+})
+
+test('wait --no-output leaves a non-ok result untouched and still uses maxMessages=1', () => {
+  const result = run(['wait', 'one', '--no-output', '--timeout-ms', '20'], { FIXTURE_WAIT_FAILURE: 'stale' })
+  expect(result.status).toBe(4)
+  expect(body(result)).toEqual({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Wait generation expired.' })
+  expect(scene.calls().filter(row => row.method === 'waitSession').map(row => row.args))
+    .toEqual([['one', { timeoutMs: 20, maxMessages: 1 }, true]])
+})
+
+test('wait --no-output uses maxMessages=1, keeps afterSeq, and rejects conflicts before attach', () => {
+  const start = scene.calls().length
+  for (const [reason, code] of [['idle', 0], ['timeout', 5], ['input-required', 6]]) {
+    const result = run(['wait', 'one', '--no-output', '--timeout-ms', '20', '--after-seq', '7'], { FIXTURE_WAIT: reason })
+    expect(result.status, result.stdout + result.stderr).toBe(code)
+    expect(body(result)).toEqual({ kind: 'ok', value: { reason, state: waitState, outputOmitted: true } })
+    expect(body(result).value).not.toHaveProperty('output')
+  }
+  expect(scene.calls().slice(start).filter(row => row.method === 'waitSession').map(row => row.args))
+    .toEqual(Array(3).fill(['one', { timeoutMs: 20, afterSeq: 7, maxMessages: 1 }, true]))
+  const count = scene.calls().length
+  for (const args of [
+    ['wait', 'one', '--no-output', '--max-messages', '2'],
+    ['wait', 'one', '--no-output', '--compact'],
+  ]) expect(run(args).status).toBe(2)
+  expect(scene.calls()).toHaveLength(count)
+})
+
+test('compact read keeps the child generation fence before projecting', () => {
+  const ready = run(['read', 'child', '--parent', 'one', '--compact'], { FIXTURE_CHILD: 'ready', FIXTURE_COMPACT: 'canonical' })
+  expect(ready.status, ready.stdout + ready.stderr).toBe(0)
+  expect(body(ready).value.compact).toBe(true)
+  expect(body(ready).value.records).toEqual(canonicalCompact)
+  const lost = run(['read', 'child', '--parent', 'one', '--compact'], {
+    FIXTURE_CHILD: 'ready', FIXTURE_COMPACT: 'canonical', FIXTURE_CHILD_LOSS: 'read',
+  })
+  expect(lost.status).toBe(4)
+  expect(body(lost)).toMatchObject({ kind: 'stale', code: 'NATIVE_GENERATION_STALE' })
+  expect(body(lost)).not.toHaveProperty('value')
 })
 
 test('resolve returns only the original acceptance evidence or unknown', () => {

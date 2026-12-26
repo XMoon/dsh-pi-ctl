@@ -53,9 +53,12 @@ dsh-pi-ctl --json session status "$SID"
 dsh-pi-ctl --json session snapshot "$SID"
 dsh-pi-ctl --json session attention "$SID"
 dsh-pi-ctl --json session read "$SID" --max-messages 50
+dsh-pi-ctl --json session read "$SID" --compact --max-messages 50
 dsh-pi-ctl --json session deliverables "$SID" --page-limit 10
 dsh-pi-ctl --json session send "$SID" 'text'
 dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
+dsh-pi-ctl --json session wait "$SID" --no-output --timeout-ms 30000
+dsh-pi-ctl --json session wait-any "$SID" "$OTHER_SID" --timeout-ms 30000
 dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
 dsh-pi-ctl --json mcp list
@@ -133,7 +136,40 @@ dsh-pi-ctl --json session snapshot "$SID"
 - Wait reports Session state: idle, input-required (6), timeout (5). It
   cannot establish the completion of a particular prompt. Read actual
   history and correlate authoritative request evidence.
-- Without `--parent`, passive list/info/status/read/deliverables/search/wait/resolve/attention do not activate a
+- `session read ID --compact` and `session wait ID --compact` project only `kind:"ok"`
+  results (`value.compact:true`) into canonical event records: skip `transient`, keep
+  `seq`/`time`/`type` plus existing `surfaceOp`/`sourceEventSeqs`/`ignorable`, then typed fields
+  for `user/message`, `assistant/message`, `tool/call`, `tool/result`,
+  `deliverables/presented`, `turn/*` and `step/*`. Text joins with newline and is not cut;
+  tool `arguments` are capped at 512 UTF-16 code units and `tool/result.text` at 4096
+  (surrogate-safe; truncation flags only when truncated). Reasoning and assistant image
+  blocks aggregate into `{type,count}` `omittedBlocks`; attachment summaries retain only
+  `type` plus `attachmentId`/`name`/`mediaType`/`offloaded` (never bytes, `stream`,
+  `replayState`, tool `meta`, or a synthesized `stopReason`). Unknown or malformed payloads
+  use `dataOmitted:true`; `toolCallId` comes only from `data.message.toolCallId`. Preserve
+  `cursor`/`hasMore`/`reason`/`state`/`output.truncated`; default read/wait is unchanged.
+- `session wait ID --no-output` conflicts with `--max-messages` and `--compact`, allows
+  `--after-seq`, sends the official legal `maxMessages:1`, and returns
+  `value:{reason,state,outputOmitted:true}` without `output`. It reduces stdout only, not a
+  guaranteed output-free wire body, and leaves the stopping cut unchanged.
+- `session wait-any IDS... [--timeout-ms N] [--after-seq N] [--max-messages N]
+  [--compact | --no-output]` uses the same validators/conflicts as wait. Deduplicate IDs in
+  input order and issue one independent passive `waitSession` per Session in the same
+  Client: no opened Session, Host batch RPC, or Agent/Job cancellation. The first `ok`
+  idle/input-required result wins; outcome is
+  `value:{sessionId,reason,items:[{sessionId,disposition,result}]}`. Dispositions are
+  `completed`, or `cancelled-after-winner` / `cancelled-by-caller` only for explicit
+  `NATIVE_READ_CANCELLED` / `NATIVE_READ_NOT_DISPATCHED` after the abort source is fixed.
+  Exit 0 for idle winner, 6 for input-required, 5 for all-timeout, 4 for
+  `CTL_WAIT_ANY_FAILED` (items retained). With no winner, a parent interrupt after launch is
+  `unavailable`/`CTL_INTERRUPTED` (130/143) with actual items; before launch it is
+  `not-dispatched`/`CTL_INTERRUPTED`, message `"Interrupted before dispatch."`, `items:[]`
+  and optional `admissionFailure`. Launch means `waitSession` was called, not Host dispatch.
+  A locked winner is still returned; existing `interrupted` exit precedence gives 130/143.
+- Old SDK long-wait limit: the basic >=0.6.0 contract does not include the Local long-wait
+  transport fix; one official wait can hit the client HTTP header timeout around 300s. Do
+  not split, reconnect or retry; use an actually released SDK containing that fix when needed.
+- Without `--parent`, passive list/info/status/read/deliverables/search/wait/wait-any/resolve/attention do not activate a
   Session. Follow opens a retained observation, emits NDJSON baseline/state/
   append/settle-assistant/error/end; treat baseline as a replacement cut and
   state as state, not new journal events. Stop follow with a graceful interrupt (console Ctrl+C on Windows), not Agent
@@ -386,7 +422,7 @@ dsh-pi-ctl --json session cancel "$CHILD" --parent "$PARENT"
 
 Each command retains the supplied parent and rediscovers the direct child in
 the same Client generation. Only info/status/read/deliverables/send/cancel accept
-`--parent`; do not use snapshot/wait/resolve/follow/interact or other
+`--parent`; do not use snapshot/wait/wait-any/resolve/follow/interact or other
 commands as child-addressed operations. Missing/diagnostic, stale or
 unavailable addresses are not proof of nonexistence. One-shot, external and
 indirect children relative to the supplied parent are unsupported.
