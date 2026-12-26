@@ -18,11 +18,18 @@ export async function withClient<T>(
   cleanupFailure: (error: unknown) => void,
   attachOptions?: AttachOptions,
 ): Promise<T> {
+  signal.throwIfAborted()
   const previous = process.env.DSH_HOME
   process.env.DSH_HOME = discovery.dshHome
   let client: NativeClient | undefined
+  let keepalive: ReturnType<typeof setInterval> | undefined
   try {
+    // A referenced timer holds the loop only while cooperative attach or late cleanup is pending.
+    keepalive = setInterval(() => {}, 60_000)
     client = await discovery.sdk.attachNativeClient({ dshAnchor: discovery.dshAnchor, profile: discovery.profile, signal, ...attachOptions })
+    signal.throwIfAborted()
+    clearInterval(keepalive)
+    keepalive = undefined
     return await action(client, currentStatus(client))
   } finally {
     try {
@@ -31,6 +38,7 @@ export async function withClient<T>(
       // A teardown failure must not erase an already-known write receipt.
       cleanupFailure(error)
     } finally {
+      clearInterval(keepalive)
       if (previous === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previous
     }
