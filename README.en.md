@@ -16,12 +16,15 @@ Host startup, or private Session storage access.
   respects PiTUI's backend configuration.
 - Native commands additionally require stable PiTUI (>=0.6.0) with Native API 1
   installed in the selected Profile, and an existing same-user daemon.
-  The installed [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/native-client.md)
+  The installed [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/native-client.md)
   decides DSH runtime and Host wire compatibility; failures retain their actual
   error and nonzero exit. Official launch, management and installation checks
   remain available for older versions independently of Native admission.
+  The 0.1.3 `session fork`, `file list`, `interaction`, Schedule/MCP capabilities
+  and long-wait behavior require PiTUI 0.7.1; an old SDK missing a method returns
+  `CTL_SDK_CAPABILITY` (exit 4).
 
-Original recommended pairing for 0.1.0: PiTUI 0.6.0 + DSH `0.2.2-rc.5`.
+Recommended pairing for 0.1.3: PiTUI 0.7.1 + DSH `0.3.0-rc.5`.
 
 ## Installation
 
@@ -46,7 +49,7 @@ first updating a Host that predates the root-owned runtime, finish active work,
 back up the Profile and data, explicitly stop the old Host, update, then start
 it with the supported pairing. A same-runtime, same-protocol root-owned Host
 can remain running during package installation; explicitly run `daemon restart`
-to adopt the installed build. See the [PiTUI daemon guide](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/guides/daemon.md).
+to adopt the installed build. See the [PiTUI daemon guide](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/daemon.md).
 CTL never upgrades DSH or automatically starts, stops or restarts the Host during installation.
 
 ```sh
@@ -277,9 +280,9 @@ apply the same per-target projection as single-target wait.
 
 The Native SDK floor remains `>=0.6.0`, but an old SDK's local transport may still cut one
 official wait at the client HTTP header timeout (about 300 seconds). CTL does not split waits,
-reconnect/retry, or alter the official stopping cut; use an actually released SDK containing the
-Local long-wait transport fix when a longer single wait is needed, rather than guessing from
-version numbers. `--no-output` only reduces stdout and does not change this limit.
+reconnect/retry, or alter the official stopping cut; use PiTUI 0.7.1 or an actually released SDK
+containing the Local long-wait transport fix when a longer single wait is needed, rather than
+guessing from version numbers. `--no-output` only reduces stdout and does not change this limit.
 
 Without `--parent`, passive commands do not open or activate Sessions. Snapshot/send/follow retain only
 this invocation's own Session reference. Closing or Ctrl-C does not cancel
