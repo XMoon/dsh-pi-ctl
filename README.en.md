@@ -171,7 +171,7 @@ dsh-pi-ctl session list
 of Native/Host readiness. It does not select or save a Profile, contact the
 network or start a Host. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
 `incompatible` (base SDK contract refusal), or `not-verified`; its
-`features["session.search.content"]` and `features["session.fork"]` are `sdk-present`, `sdk-missing`, or
+`features["session.search.content"]`, `features["session.fork"]`, and `features["file.list"]` are `sdk-present`, `sdk-missing`, or
 `not-verified`. Method presence is not proof of index or Host business
 availability; a disconnected carrier still exits 4. Use the actual operation result.
 `doctor --online` explicitly checks release
@@ -371,9 +371,18 @@ dsh-pi-ctl --json session send "$SID" "Inspect these" \
   --attachment '{"type":"file","path":"report.bin","name":"report.bin"}'
 dsh-pi-ctl --json command run "$SID" '/inspect' \
   --attachment '{"type":"file","path":"report.bin"}'
+dsh-pi-ctl --json file list "$SID" '.'
 dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --offset 0 --length 4096
 dsh-pi-ctl --json attachment read "$SID" "$IMAGE_REF_JSON"
 ```
+
+`file list ID HOST_PATH` passively lists direct children of a Host directory
+and returns the official `{ path, entries, truncated }`. `HOST_PATH` is a Host
+path and is not resolved against the Client cwd; pass explicit `"."` for the
+workspace root. `truncated: true` means the listing is incomplete. Entry
+`type` is `file`, `directory`, or `other`; symlink/`other` types do not imply
+`file read` permission. There is no recursive, search, stat, watch, or bulk
+listing.
 
 `file read ID HOST_PATH [--base-file PATH --offset N --length N]` delegates
 paths and ranges to the Host; `attachment read ID REF_JSON` accepts the full

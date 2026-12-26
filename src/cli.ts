@@ -87,8 +87,9 @@ async function localDoctor(): Promise<void> {
     features: {
       'session.search.content': 'sdk-present' | 'sdk-missing' | 'not-verified'
       'session.fork': 'sdk-present' | 'sdk-missing' | 'not-verified'
+      'file.list': 'sdk-present' | 'sdk-missing' | 'not-verified'
     }
-  } = { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified' } }
+  } = { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified' } }
   const facts: Record<string, unknown> = {
     configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node, nativeCapabilities,
   }
@@ -113,6 +114,7 @@ async function localDoctor(): Promise<void> {
       nativeCapabilities.baseline = 'admitted'
       nativeCapabilities.features['session.search.content'] = typeof client.searchSessions === 'function' ? 'sdk-present' : 'sdk-missing'
       nativeCapabilities.features['session.fork'] = typeof client.forkSession === 'function' ? 'sdk-present' : 'sdk-missing'
+      nativeCapabilities.features['file.list'] = typeof client.listFiles === 'function' ? 'sdk-present' : 'sdk-missing'
       return status
     }, cleanupFailure)
     output({ kind: 'ok', value: { ...facts, host: status } })
@@ -985,8 +987,8 @@ program.command('skill').description('Inspect official human-invocable skills')
     }))
   })
 
-program.command('file').description('Read Host workspace bytes')
-  .command('read <id> <path>').description('Read one Host byte range as base64 JSON')
+const file = program.command('file').description('Inspect or read Host workspace files')
+file.command('read <id> <path>').description('Read one Host byte range as base64 JSON')
   .option('--base-file <path>', 'Host base file')
   .option('--offset <n>', 'Byte offset', integer(0))
   .option('--length <n>', 'Byte length', integer(0))
@@ -997,6 +999,14 @@ program.command('file').description('Read Host workspace bytes')
       const result = await client.readFile(id, { path, baseFile: opts.baseFile, range: opts.offset === undefined && opts.length === undefined ? undefined : { offset: opts.offset, length: opts.length }, signal })
       if (result.kind !== 'ok') return result
       return { kind: 'ok', value: { ...result.value, data: Buffer.from(result.value.data).toString('base64'), encoding: 'base64' } }
+    })
+  })
+file.command('list <id> <path>').description('List direct children of one Host workspace directory')
+  .action(async (id: string, path: string) => {
+    nonempty(id, 'Session id'); nonempty(path, 'Host path')
+    await runCommand(async client => {
+      if (typeof client.listFiles !== 'function') return unsupportedCapability('listFiles')
+      return client.listFiles(id, { path, signal })
     })
   })
 program.command('attachment').description('Read a complete official stored image reference')

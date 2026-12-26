@@ -216,6 +216,18 @@ export function consumer() {
         async readFile(id, { signal, ...input }) {
           return success('readFile', [id, input, signal instanceof AbortSignal], { absolutePath: '/host/data.bin', version: 'official-version', bytes: 10, offset: input.range?.offset ?? 0, data: Uint8Array.of(0, 255, 128, 10), eof: false })
         },
+        listFiles: process.env.FIXTURE_FILE_LIST === 'missing' ? undefined : async function(id, { signal, ...input }) {
+          record('listFiles', [id, input, signal instanceof AbortSignal])
+          const mode = process.env.FIXTURE_FILE_LIST
+          if (mode === 'rejected') return { kind: 'rejected', code: 'workspace/path-outside', message: 'Path is outside the Host workspace' }
+          if (mode === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_FILE_UNAVAILABLE', message: 'Host directory listing is unavailable' }
+          if (mode === 'stale') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Host directory listing is stale' }
+          return { kind: 'ok', value: { path: input.path, entries: [
+            { name: 'src', type: 'directory' },
+            { name: 'README.md', type: 'file', size: 42 },
+            { name: 'link', type: 'other' },
+          ], truncated: mode === 'truncated' } }
+        },
         async readAttachment(id, ref, { signal }) {
           return success('readAttachment', [id, ref, signal instanceof AbortSignal], { attachment: ref, data: Uint8Array.of(0, 255, 128, 10) })
         },
