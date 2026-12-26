@@ -146,7 +146,7 @@ dsh-pi-ctl session list
 `doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
 也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host。
 `doctor --json` 的 `value.nativeCapabilities.baseline` 为 `admitted`、`incompatible`（基础 SDK 合同拒绝）或
-`not-verified`；`features["session.search.content"]` 与 `features["session.fork"]` 均为 `sdk-present`、`sdk-missing` 或 `not-verified`。
+`not-verified`；`features["session.search.content"]`、`features["session.fork"]` 与 `features["file.list"]` 均为 `sdk-present`、`sdk-missing` 或 `not-verified`。
 方法存在不代表内容索引已启用或 Host 业务可用；非 connected 仍退出 4，以实际业务结果为准。
 `doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
@@ -307,9 +307,16 @@ dsh-pi-ctl --json session send "$SID" "Inspect these" \
   --attachment '{"type":"file","path":"report.bin","name":"report.bin"}'
 dsh-pi-ctl --json command run "$SID" '/inspect' \
   --attachment '{"type":"file","path":"report.bin"}'
+dsh-pi-ctl --json file list "$SID" '.'
 dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --offset 0 --length 4096
 dsh-pi-ctl --json attachment read "$SID" "$IMAGE_REF_JSON"
 ```
+
+`file list ID HOST_PATH` 被动读取 Host 目录的直接子项，返回官方
+`{ path, entries, truncated }`；`HOST_PATH` 是 Host 路径，原样交给 Host，
+不按 Client cwd 解析，工作区根目录请显式传 `"."`。`truncated: true` 表示
+列表不完整。entry 的 `type` 为 `file`、`directory` 或 `other`；符号链接等
+`other` 类型不意味着 `file read` 权限。没有递归、搜索、stat、watch 或批量入口。
 
 `file read ID HOST_PATH [--base-file PATH --offset N --length N]` 的路径、范围
 由 Host 解析；`attachment read ID REF_JSON` 接受完整官方图片引用（不只是 ID）。

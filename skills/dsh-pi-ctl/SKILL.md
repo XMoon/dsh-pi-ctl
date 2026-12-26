@@ -61,7 +61,8 @@ dsh-pi-ctl session follow "$SID"
 ```
 
 Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
-and `features["session.search.content"]` / `features["session.fork"]`. `sdk-present` means the root method
+and `features["session.search.content"]` / `features["session.fork"]` /
+`features["file.list"]`. `sdk-present` means the root method
 exists, not that the index or a Host operation is available. Respect the actual
 operation result; `sdk-missing` or `not-verified` is not authorization to
 install, upgrade, or substitute a different operation.
@@ -350,9 +351,15 @@ id, not-matched is distinct. Invoke skills through literal Session prompts.
 For send/run, repeat `--attachment '{"type":"file","path":"local.bin"}'` or
 `--attachment '{"type":"image","path":"local.png","mediaType":"image/png"}'`.
 Local paths are not Host paths; parts preserve order. Do not bypass SDK staging
-or file-bearing child refusal. `file read ID HOST_PATH --offset N --length N`
-and `attachment read ID REF_JSON` return passive base64 data and official
-metadata, never local files. Use complete official image reference JSON.
+or file-bearing child refusal. `file read ID HOST_PATH --offset N --length N`,
+`file list ID HOST_PATH` and `attachment read ID REF_JSON` are passive reads,
+never local files. `file list` returns `{ path, entries, truncated }` for direct
+Host directory children; pass explicit `"."` for the workspace root and never
+resolve the Host path against Client cwd. Keep `truncated`; entry `type` is
+`file`, `directory`, or `other`. Symlink/`other` types do not imply `file read`
+permission. There is no recursive, search, stat, watch, or bulk listing.
+`file read` and `attachment read` return base64 data and official metadata.
+Use complete official image reference JSON.
 `subagent models get` / `subagent models set --enabled true --allowed-models
 '[{"provider":"p","model":"m"}]'` uses a same-root read and two-field CAS.
 Do not invent a capture from revision, retry conflicts or treat

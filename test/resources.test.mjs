@@ -91,6 +91,56 @@ test('Host file range and full image reference remain passive; bytes are lossles
   expect(operations()).toEqual([{ method: 'readFile', args: ['one', { path: '../host-only.bin', baseFile: '/host/path/base.md', range: { offset: 6, length: 4 } }, true] }, { method: 'readAttachment', args: ['one', ref, true] }])
 })
 
+test('Host directory listing forwards the literal Host path with an AbortSignal and never opens the Session', () => {
+  const entries = [{ name: 'src', type: 'directory' }, { name: 'README.md', type: 'file', size: 42 }, { name: 'link', type: 'other' }]
+  const root = run(['file', 'list', 'one', '.'])
+  expect(root.status, root.stdout + root.stderr).toBe(0)
+  expect(body(root)).toEqual({ kind: 'ok', value: { path: '.', entries, truncated: false } })
+  const sub = run(['file', 'list', 'one', 'src/sub'], { FIXTURE_FILE_LIST: 'truncated' })
+  expect(sub.status, sub.stdout + sub.stderr).toBe(0)
+  expect(body(sub)).toEqual({ kind: 'ok', value: { path: 'src/sub', entries, truncated: true } })
+  expect(operations()).toEqual([
+    { method: 'listFiles', args: ['one', { path: '.' }, true] },
+    { method: 'listFiles', args: ['one', { path: 'src/sub' }, true] },
+  ])
+  expect(operations().filter(row => ['openSession', 'listWorkspaces'].includes(row.method))).toEqual([])
+})
+
+test('file list preserves SDK rejection and availability failure kinds with exact exit codes', () => {
+  for (const [mode, exit, expected] of [
+    ['rejected', 1, { kind: 'rejected', code: 'workspace/path-outside', message: 'Path is outside the Host workspace' }],
+    ['unavailable', 4, { kind: 'unavailable', code: 'NATIVE_FILE_UNAVAILABLE', message: 'Host directory listing is unavailable' }],
+    ['stale', 4, { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Host directory listing is stale' }],
+  ]) {
+    const result = run(['file', 'list', 'one', 'outside'], { FIXTURE_FILE_LIST: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result)).toEqual(expected)
+  }
+  expect(operations().map(row => row.method)).toEqual(['listFiles', 'listFiles', 'listFiles'])
+})
+
+test('missing listFiles is an explicit SDK capability refusal while file read stays available', () => {
+  const list = run(['file', 'list', 'one', '.'], { FIXTURE_FILE_LIST: 'missing' })
+  expect(list.status, list.stdout + list.stderr).toBe(4)
+  expect(body(list)).toEqual({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: 'Installed Native Client does not support listFiles' })
+  const read = run(['file', 'read', 'one', 'host.bin'], { FIXTURE_FILE_LIST: 'missing' })
+  expect(read.status, read.stdout + read.stderr).toBe(0)
+  expect(body(read)).toMatchObject({ kind: 'ok', value: { absolutePath: '/host/data.bin' } })
+  expect(operations()).toEqual([{ method: 'readFile', args: ['one', { path: 'host.bin' }, true] }])
+  expect(scene.calls().map(row => row.method)).toEqual(['attach', 'close', 'attach', 'readFile', 'close'])
+})
+
+test('file list validates Session id and Host path before Host attach', () => {
+  for (const args of [
+    ['file', 'list', '', '.'], ['file', 'list', '   ', '.'],
+    ['file', 'list', 'one', ''], ['file', 'list', 'one', '   '],
+  ]) {
+    const result = run(args)
+    expect(result.status, result.stdout + result.stderr).toBe(2)
+  }
+  expect(scene.calls()).toEqual([])
+})
+
 test('settings uses an original same-root opaque capture, hides it from output and preserves conflict or unverified ACK', () => {
   const get = run(['subagent', 'models', 'get'])
   expect(get.status).toBe(0)
