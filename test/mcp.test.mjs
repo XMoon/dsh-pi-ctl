@@ -27,6 +27,11 @@ test('mcp list returns the complete detached manager roster and preserves unavai
   expect(body(unavailable)).toMatchObject({ kind: 'unavailable', code: 'NATIVE_MCP_UNAVAILABLE' })
   expect(operations().at(-1)).toEqual({ method: 'listMcpServers', args: [true] })
   expect(scene.calls().filter(row => row.method === 'openSession')).toEqual([])
+
+  const stale = run(['mcp', 'list'], { FIXTURE_MCP: 'list-stale' })
+  expect(stale.status, stale.stdout + stale.stderr).toBe(4)
+  expect(body(stale)).toMatchObject({ kind: 'stale', code: 'NATIVE_GENERATION_STALE' })
+  expect(operations().at(-1)).toEqual({ method: 'listMcpServers', args: [true] })
 })
 
 test('mcp probe forwards the literal name and AbortSignal without a roster pre-read and preserves every outcome', () => {

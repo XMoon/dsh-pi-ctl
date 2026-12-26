@@ -303,7 +303,7 @@ program.commandsGroup('Session & automation:')
 const host = program.command('host').description('Inspect the existing Host')
 host.command('status').description('Read authenticated Host status')
   .action(async () => runCommand(async (_client, status) => ({ kind: 'ok', value: status })))
-const mcp = program.command('mcp').description('Read or restart the Host MCP manager roster')
+const mcp = program.command('mcp').description('Inspect, probe, or restart Host MCP manager servers')
 mcp.command('list').description('Read the complete Host MCP manager roster')
   .action(async () => {
     await runCommand(async client => {

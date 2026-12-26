@@ -244,6 +244,7 @@ export function consumer() {
         listMcpServers: ['missing', 'missing-list'].includes(process.env.FIXTURE_MCP) ? undefined : async function(options = {}) {
           record('listMcpServers', [options.signal instanceof AbortSignal])
           if (process.env.FIXTURE_MCP === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_MCP_UNAVAILABLE', message: 'MCP manager unavailable' }
+          if (process.env.FIXTURE_MCP === 'list-stale') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'MCP manager generation expired' }
           return { kind: 'ok', value: [
             { name: 'local-tools', configured: true, status: { state: 'connected', toolCount: 2, connectedAt: 10 } },
             { name: 'plugin-tools', configured: true, status: { state: 'waiting-authorization', reason: 'missing', lastError: 'Authorization required' } },

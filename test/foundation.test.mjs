@@ -325,7 +325,7 @@ test('status and doctor preserve a disconnected carrier identity instead of clai
   expect(doctor.status).toBe(4)
   expect(JSON.parse(doctor.stdout)).toMatchObject({ kind: 'ok', value: {
     host: { transport: 'reconnecting', identity: { hostPid: 123 } },
-    nativeCapabilities: { baseline: 'admitted', features: { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present' } },
+    nativeCapabilities: { baseline: 'admitted', features: { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present' } },
   } })
   const failed = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_STATUS: 'unavailable' })
   expect(failed.status).toBe(4)
