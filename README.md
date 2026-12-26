@@ -146,9 +146,9 @@ dsh-pi-ctl session list
 `doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
 也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host。
 `doctor --json` 的 `value.nativeCapabilities.baseline` 为 `admitted`、`incompatible`（基础 SDK 合同拒绝）或
-`not-verified`；`features["session.search.content"]`、`features["session.fork"]`、`features["file.list"]` 与 `features["mcp.manager"]`
-均为 `sdk-present`、`sdk-missing` 或 `not-verified`；`mcp.manager` 仅在 `listMcpServers`、`probeMcpServer`
-与 `restartMcpServer` 三个根方法都是函数时为 `sdk-present`。
+`not-verified`；`features["session.search.content"]`、`features["session.fork"]`、`features["file.list"]`、`features["mcp.manager"]`
+与 `features["schedule"]` 均为 `sdk-present`、`sdk-missing` 或 `not-verified`；`mcp.manager` 仅在 `listMcpServers`、`probeMcpServer`
+与 `restartMcpServer` 三个根方法都是函数时为 `sdk-present`，`schedule` 仅在 8 个 Schedule 根方法都是函数时为 `sdk-present`。
 方法存在不代表内容索引已启用或 Host 业务可用；非 connected 仍退出 4，以实际业务结果为准。
 `doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
@@ -297,6 +297,43 @@ UTF-8 offset、next、lossy/gapBefore；不会自动续订。status 是官方终
 dsh-pi-ctl --json mcp list
 dsh-pi-ctl --json mcp probe 'local-tools'
 dsh-pi-ctl --json mcp restart 'local-tools'
+```
+
+## Host Schedule 管理
+
+`schedule limits`、`schedule catalog`、`schedule list [--active|--inactive] [--limit N] [--offset N]`、
+`schedule read ID` 与 `schedule history ID [--limit N] [--before CURSOR]` 是被动读取，不打开 Session；
+`history --limit` 默认 20、范围 1-100（越界在 attach 前退出 2），`--active`/`--inactive` 互斥。
+不可用、不支持或失效结果保持原样（退出 4），不会变成空列表。
+
+`schedule create --title TEXT (--prompt TEXT | --stdin) --timing JSON [--target JSON]` 与
+`schedule edit ID [--title TEXT] [--prompt TEXT | --stdin] [--timing JSON] [--target JSON] [--active true|false] [--expected-updated-at ISO|null]`
+使用官方 Schedule 入口。`--timing` 是严格 JSON，必须是以下 7 种 `NativeScheduleTiming` 之一：
+`{"kind":"after","after_seconds":60}`、`{"kind":"at","at":"2026-12-31T00:00:00Z"}` 或
+`{"kind":"at","at":{"date":"2026-12-31","time":"09:00","time_zone":"UTC"}}`、`{"kind":"every","every_seconds":120}`、
+`{"kind":"daily","daily":{"time":"09:00","time_zone":"UTC"}}`、
+`{"kind":"weekly","weekly":{"time":"09:00","time_zone":"UTC","weekdays":[1,3,5]}}`、
+`{"kind":"cron","cron":{"expression":"0 9 * * *","time_zone":"UTC"}}` 或 `{"kind":"rrule","rrule":"FREQ=DAILY;BYHOUR=9"}`。
+`--target` 是 `{"kind":"session","sessionId":"..."}`、`{"kind":"new_once","create"?:{...}}` 或
+`{"kind":"new","create"?:{...}}`；`create.cwd` 必须是绝对 Host 路径。未知字段或无效 shape 在 attach 前退出 2。
+`edit` 至少需要一个 patch 字段，且只发送实际提供的字段；CLI 不猜测或补写 `expectedUpdatedAt`。
+CAS 使用上一次真实 `read`/`list`/`catalog` 的 `updatedAt`（`null` 传 `--expected-updated-at null`）；
+冲突保持 `rejected`（退出 1）且不自动重试，`unknown` 退出 3 也不重试。
+
+`schedule run ID` 只请求一次立即投递准入；`accepted`（人类输出标注 `(acceptance only)`）不等于 Turn 完成，
+也不保证投递已送达。`pending`/`not-found` 等拒绝退出 1，unknown 退出 3。没有 `schedule delete`、
+`schedule watch`、批量操作或本地定时器。SDK 缺方法时为 `CTL_SDK_CAPABILITY`（退出 4）；
+`doctor --json` 的 `features["schedule"]` 仅在 8 个根方法都存在时为 `sdk-present`。
+
+```sh
+dsh-pi-ctl --json schedule limits
+dsh-pi-ctl --json schedule list --active --limit 20
+dsh-pi-ctl --json schedule create --title 'Nightly report' --prompt 'Summarize the build.' \
+  --timing '{"kind":"daily","daily":{"time":"09:00","time_zone":"UTC"}}'
+dsh-pi-ctl --json schedule edit "$SCHEDULE_ID" --active false \
+  --expected-updated-at '2026-12-26T00:00:00.000Z'
+dsh-pi-ctl --json schedule run "$SCHEDULE_ID"
+dsh-pi-ctl --json schedule history "$SCHEDULE_ID" --limit 20
 ```
 
 ## Runtime 配置

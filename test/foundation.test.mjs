@@ -71,6 +71,10 @@ test('completion follows registered commands and options without crossing delega
     ['l', ['mcp'], 'list'],
     ['p', ['mcp'], 'probe'],
     ['r', ['mcp'], 'restart'],
+    ['sc', [], 'schedule'],
+    ['li', ['schedule'], 'limits'],
+    ['hi', ['schedule'], 'history'],
+    ['cr', ['schedule'], 'create'],
   ]) expect(query('bash', prefix, ...words), JSON.stringify(words)).toContain(candidate)
   for (const words of [
     ['--profile'], ['--profile', '='], ['session', 'send', 'id', '--attachment'],
@@ -82,6 +86,9 @@ test('completion follows registered commands and options without crossing delega
     expect(query(shell, 'sen', '--profile=chosen', 'session')).toContain('send')
   }
   expect(query('bash', '')).not.toContain('__complete')
+  expect(query('bash', '', 'schedule')).toEqual(expect.arrayContaining(['catalog', 'create', 'edit', 'history', 'limits', 'list', 'read', 'run']))
+  expect(query('bash', '', 'schedule')).not.toContain('delete')
+  expect(query('bash', '', 'schedule')).not.toContain('watch')
   expect(existsSync(file)).toBe(false)
   expect(scene.calls()).toEqual([])
 }, 60_000)
@@ -150,15 +157,16 @@ test('Profile discovery selects only declared enabled owned installations, witho
 test('the selected TOML profile owns the SDK and doctor closes the authenticated client', () => {
   const manifest = join(scene.sdkDir, 'package.json')
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version: '0.6.0' }))
-  for (const [search, fork, fileList, mcp, features] of [
-    ['enabled', 'enabled', 'enabled', 'present', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present' }],
-    ['missing', 'missing', 'missing', 'missing', { 'session.search.content': 'sdk-missing', 'session.fork': 'sdk-missing', 'file.list': 'sdk-missing', 'mcp.manager': 'sdk-missing' }],
-    ['enabled', 'missing', 'enabled', 'present', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-missing', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present' }],
-    ['enabled', 'enabled', 'missing', 'present', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-missing', 'mcp.manager': 'sdk-present' }],
-    ['enabled', 'enabled', 'enabled', 'missing', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-missing' }],
+  for (const [search, fork, fileList, mcp, schedule, features] of [
+    ['enabled', 'enabled', 'enabled', 'present', 'present', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present', schedule: 'sdk-present' }],
+    ['missing', 'missing', 'missing', 'missing', 'missing', { 'session.search.content': 'sdk-missing', 'session.fork': 'sdk-missing', 'file.list': 'sdk-missing', 'mcp.manager': 'sdk-missing', schedule: 'sdk-missing' }],
+    ['enabled', 'missing', 'enabled', 'present', 'present', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-missing', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present', schedule: 'sdk-present' }],
+    ['enabled', 'enabled', 'missing', 'present', 'present', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-missing', 'mcp.manager': 'sdk-present', schedule: 'sdk-present' }],
+    ['enabled', 'enabled', 'enabled', 'missing', 'present', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-missing', schedule: 'sdk-present' }],
+    ['enabled', 'enabled', 'enabled', 'present', 'missing', { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present', schedule: 'sdk-missing' }],
   ]) {
     const start = scene.calls().length
-    const result = scene.run(['--config', scene.config, 'doctor', '--json'], { FIXTURE_SEARCH: search, FIXTURE_FORK: fork, FIXTURE_FILE_LIST: fileList, FIXTURE_MCP: mcp })
+    const result = scene.run(['--config', scene.config, 'doctor', '--json'], { FIXTURE_SEARCH: search, FIXTURE_FORK: fork, FIXTURE_FILE_LIST: fileList, FIXTURE_MCP: mcp, FIXTURE_SCHEDULE: schedule })
     expect(result.status, result.stderr + result.stdout).toBe(0)
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'ok', value: {
       profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, sdkVersion: '0.6.0', apiVersion: 1,
@@ -175,6 +183,17 @@ test('doctor reports mcp.manager present only when all three MCP root methods ex
     expect(result.status, result.stdout + result.stderr).toBe(0)
     expect(JSON.parse(result.stdout)).toMatchObject({
       kind: 'ok', value: { nativeCapabilities: { baseline: 'admitted', features: { 'mcp.manager': 'sdk-missing' } } },
+    })
+  }
+})
+
+test('doctor reports schedule present only when all eight Schedule root methods exist', () => {
+  for (const method of ['readScheduleDeliveryLimits', 'scheduleCatalog', 'listSchedules', 'readSchedule',
+    'readScheduleHistory', 'createSchedule', 'editSchedule', 'runSchedule']) {
+    const result = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_SCHEDULE: 'missing-' + method })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      kind: 'ok', value: { nativeCapabilities: { baseline: 'admitted', features: { schedule: 'sdk-missing' } } },
     })
   }
 })
@@ -216,7 +235,7 @@ test('a resolved ancestor SDK cannot substitute for the selected profile install
   const result = scene.run(['--config', scene.config, '--json', 'doctor'])
   expect(result.status).toBe(4)
   expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED', value: {
-    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified' } },
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
   } })
   expect(scene.calls()).toEqual([])
 })
@@ -229,7 +248,7 @@ test('the selected package must export the public Native Client entry', () => {
   const result = scene.run(['--config', scene.config, '--json', 'doctor'])
   expect(result.status).toBe(4)
   expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED', value: {
-    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified' } },
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
   } })
   expect(scene.calls()).toEqual([])
 })
@@ -242,7 +261,7 @@ test.skipIf(process.platform === 'win32')('a public Native entry must resolve in
   const result = scene.run(['--config', scene.config, '--json', 'doctor'])
   expect(result.status).toBe(4)
   expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED', value: {
-    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified' } },
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
   } })
   expect(scene.calls()).toEqual([])
 })
@@ -264,7 +283,7 @@ test('Native admission requires a stable semantic baseline, API 1 and a callable
     expect(result.status, result.stdout + result.stderr).toBe(4)
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_SDK_INCOMPATIBLE', value: {
       sdkVersion: version,
-      nativeCapabilities: { baseline: 'incompatible', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified' } },
+      nativeCapabilities: { baseline: 'incompatible', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
     } })
     expect(scene.calls()).toEqual([])
   }
@@ -311,7 +330,7 @@ test('doctor preserves the SDK host and wire refusal without observing capabilit
     expect(result.status).toBe(4)
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code, value: {
       apiVersion: 1,
-      nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified' } },
+      nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
     } })
     expect(scene.calls().slice(start).map(row => row.method)).toEqual(['attach'])
   }
@@ -325,12 +344,12 @@ test('status and doctor preserve a disconnected carrier identity instead of clai
   expect(doctor.status).toBe(4)
   expect(JSON.parse(doctor.stdout)).toMatchObject({ kind: 'ok', value: {
     host: { transport: 'reconnecting', identity: { hostPid: 123 } },
-    nativeCapabilities: { baseline: 'admitted', features: { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present' } },
+    nativeCapabilities: { baseline: 'admitted', features: { 'session.search.content': 'sdk-present', 'session.fork': 'sdk-present', 'file.list': 'sdk-present', 'mcp.manager': 'sdk-present', schedule: 'sdk-present' } },
   } })
   const failed = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_STATUS: 'unavailable' })
   expect(failed.status).toBe(4)
   expect(JSON.parse(failed.stdout)).toMatchObject({ kind: 'error', code: 'NATIVE_CLIENT_FATAL', value: {
-    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified' } },
+    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
   } })
   expect(scene.calls().map(row => row.method)).toEqual(['attach', 'close', 'attach', 'close', 'attach', 'close'])
 })
@@ -344,7 +363,7 @@ test('the installed SDK decides Runtime and wire compatibility, while doctor pre
   expect(JSON.parse(result.stdout)).toMatchObject({
     code: 'NATIVE_CLIENT_UNSUPPORTED_DSH',
     value: { dshVersion: '0.2.1-rc.5', sdkVersion: '1.0.0', tui: { installed: true, enabled: true, compatibility: 'not-checked' },
-      nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified' } },
+      nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
     },
   })
   expect(scene.calls()).toEqual([{ method: 'attach', args: [scene.profile, scene.anchor, scene.dshHome] }])
