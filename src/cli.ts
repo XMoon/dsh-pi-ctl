@@ -83,8 +83,11 @@ async function localDoctor(): Promise<void> {
   const config = loadConfig(program.opts<GlobalOptions>())
   const nativeCapabilities: {
     baseline: 'admitted' | 'incompatible' | 'not-verified'
-    features: { 'session.search.content': 'sdk-present' | 'sdk-missing' | 'not-verified' }
-  } = { baseline: 'not-verified', features: { 'session.search.content': 'not-verified' } }
+    features: {
+      'session.search.content': 'sdk-present' | 'sdk-missing' | 'not-verified'
+      'session.fork': 'sdk-present' | 'sdk-missing' | 'not-verified'
+    }
+  } = { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified' } }
   const facts: Record<string, unknown> = {
     configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node, nativeCapabilities,
   }
@@ -108,6 +111,7 @@ async function localDoctor(): Promise<void> {
     const status = await withClient(found, controller.signal, async (client, status) => {
       nativeCapabilities.baseline = 'admitted'
       nativeCapabilities.features['session.search.content'] = typeof client.searchSessions === 'function' ? 'sdk-present' : 'sdk-missing'
+      nativeCapabilities.features['session.fork'] = typeof client.forkSession === 'function' ? 'sdk-present' : 'sdk-missing'
       return status
     }, cleanupFailure)
     output({ kind: 'ok', value: { ...facts, host: status } })
@@ -543,10 +547,11 @@ async function searchMetadata(client: NativeClient, query: string): Promise<Resu
     matches(row.sessionId) || matches(row.title) || matches(row.cwd) || members.has(row.sessionId)) } }
 }
 
+function unsupportedCapability(method: string): Result {
+  return { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: `Installed Native Client does not support ${method}` }
+}
 async function searchContent(client: NativeClient, query: string): Promise<Result> {
-  if (typeof client.searchSessions !== 'function') {
-    return { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: 'Installed Native Client does not support searchSessions' }
-  }
+  if (typeof client.searchSessions !== 'function') return unsupportedCapability('searchSessions')
   return client.searchSessions(query, { signal })
 }
 
@@ -721,6 +726,15 @@ session.command('create').description('Create a Session in an explicit Host loca
         process.stderr.write(JSON.stringify(resolved) + '\n')
         throw error
       }
+    })
+  })
+session.command('fork <id>').description('Fork a Session at its latest cut or an explicit source sequence')
+  .option('--at-seq <n>', 'Non-negative source history sequence cut', integer(0))
+  .action(async (id: string, opts: { atSeq?: number }) => {
+    nonempty(id, 'Session id')
+    await runCommand(async client => {
+      if (typeof client.forkSession !== 'function') return unsupportedCapability('forkSession')
+      return client.forkSession(id, { ...(opts.atSeq === undefined ? {} : { atSeq: opts.atSeq }), signal })
     })
   })
 session.command('rename <id> <title>').description('Rename a Session')

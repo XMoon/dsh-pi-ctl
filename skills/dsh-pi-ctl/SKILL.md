@@ -47,6 +47,7 @@ dsh-pi-ctl --json doctor
 dsh-pi-ctl --json host status
 dsh-pi-ctl --json session list
 dsh-pi-ctl --json session search 'literal query'
+dsh-pi-ctl --json session fork "$SID"
 dsh-pi-ctl --json session info "$SID"
 dsh-pi-ctl --json session status "$SID"
 dsh-pi-ctl --json session snapshot "$SID"
@@ -59,7 +60,7 @@ dsh-pi-ctl session follow "$SID"
 ```
 
 Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
-and `features["session.search.content"]`. `sdk-present` means the root method
+and `features["session.search.content"]` / `features["session.fork"]`. `sdk-present` means the root method
 exists, not that the index or a Host operation is available. Respect the actual
 operation result; `sdk-missing` or `not-verified` is not authorization to
 install, upgrade, or substitute a different operation.
@@ -250,6 +251,14 @@ On Windows x64 use native absolute Host paths (e.g. `C:/work/project`).
 With cwd, the Host creates or reuses the Workspace and creates a member Session.
 Keep the returned Workspace receipt even if Session creation fails; do not retry
 an unknown Workspace or Session result. An omitted location has no membership guarantee.
+`session fork <id> [--at-seq <n>]` calls the official `forkSession` from the
+source Session's latest cut or an explicit non-negative source sequence cut
+(exit 2 before attach on invalid input). It does not open or activate the new
+target, auto-rename it, or retry. `committed` returns the actual new `sessionId`;
+`published-with-error` exits 3 and retains `sessionId` and optional
+`workspaceId`; `unknown` exits 3 and must never be retried. A missing
+`forkSession` returns `CTL_SDK_CAPABILITY` (exit 4); `doctor` exposes
+`features["session.fork"]`.
 Use `session rename ID TITLE`, `session archive ID`, `session unarchive ID`
 or `session cancel ID` only for the requested mutation. Archive does not
 delete or stop; cancel is admission only. A published-with-error create

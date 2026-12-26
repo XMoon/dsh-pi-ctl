@@ -196,6 +196,28 @@ export function consumer() {
           if (process.env.FIXTURE_CREATE === 'unknown') return { kind: 'unknown', requestedSessionId: 'requested', code: 'gateway/internal', message: 'Reply lost' }
           return { kind: 'committed', value: { sessionId: 'created' } }
         },
+        forkSession: process.env.FIXTURE_FORK === 'missing' ? undefined : async function(id, { signal, ...options } = {}) {
+          record('forkSession', [id, options, signal instanceof AbortSignal])
+          const mode = process.env.FIXTURE_FORK
+          const partial = { kind: 'published-with-error', sessionId: 'forked-partial', workspaceId: 'ws-partial', code: 'session/fork-workspace-attach-failed', message: 'Forked Session published without a Workspace attachment' }
+          if (mode === 'wait-input') {
+            await once(process.stdin, 'data')
+            process.stdin.pause()
+            return process.env.FIXTURE_FORK_RESULT === 'partial' ? partial : { kind: 'committed', value: { sessionId: 'forked' } }
+          }
+          if (mode === 'wait-abort') {
+            process.stdin.resume()
+            try {
+              if (!signal.aborted) await once(signal, 'abort')
+              record('fork.aborted', [signal.aborted])
+            } finally { process.stdin.pause() }
+            return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          }
+          if (mode === 'partial') return partial
+          if (mode === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          if (mode === 'rejected') return { kind: 'rejected', code: 'session/not-found', message: 'Not found' }
+          return { kind: 'committed', value: { sessionId: 'forked' } }
+        },
         async setSessionArchived(id, archived) {
           record('setSessionArchived', [id, archived])
           if (process.env.FIXTURE_ARCHIVE === 'active') return { kind: 'rejected', code: 'workspace/session-active', message: 'Active Session' }
