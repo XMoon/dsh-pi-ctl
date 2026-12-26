@@ -241,6 +241,43 @@ export function consumer() {
           if (process.env.FIXTURE_SETTINGS === 'unverified') return { kind: 'accepted-unverified', code: 'NATIVE_SETTINGS_READBACK_MISMATCH', message: 'Readback mismatch' }
           return { kind: 'confirmed', value: { ...settings, effective: { enabled, allowedModels }, revision: 3 } }
         },
+        listMcpServers: ['missing', 'missing-list'].includes(process.env.FIXTURE_MCP) ? undefined : async function(options = {}) {
+          record('listMcpServers', [options.signal instanceof AbortSignal])
+          if (process.env.FIXTURE_MCP === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_MCP_UNAVAILABLE', message: 'MCP manager unavailable' }
+          if (process.env.FIXTURE_MCP === 'list-stale') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'MCP manager generation expired' }
+          return { kind: 'ok', value: [
+            { name: 'local-tools', configured: true, status: { state: 'connected', toolCount: 2, connectedAt: 10 } },
+            { name: 'plugin-tools', configured: true, status: { state: 'waiting-authorization', reason: 'missing', lastError: 'Authorization required' } },
+            { name: 'removed-tools', configured: false, status: { state: 'failed', reason: 'cleanup', result: { closeConfirmed: false, cleanupError: 'child did not exit' } } },
+          ] }
+        },
+        probeMcpServer: ['missing', 'missing-probe'].includes(process.env.FIXTURE_MCP) ? undefined : async function(name, options = {}) {
+          record('probeMcpServer', [name, options.signal instanceof AbortSignal])
+          if (process.env.FIXTURE_MCP === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_MCP_UNAVAILABLE', message: 'MCP manager unavailable' }
+          if (process.env.FIXTURE_MCP === 'probe-rejected') return { kind: 'rejected', code: 'NATIVE_MCP_PROBE_REFUSED', message: 'Probe refused' }
+          if (process.env.FIXTURE_MCP === 'probe-fail') return { kind: 'ok', value: { ok: false, stage: 'list', message: 'tools/list failed', durationMs: 12, closeConfirmed: false, cleanupError: 'probe connection did not close' } }
+          return { kind: 'ok', value: { ok: true, serverInfo: { name: 'Fixture Server', version: '1.2.3' }, toolNames: ['alpha', 'beta'], truncated: true, durationMs: 7, closeConfirmed: true } }
+        },
+        restartMcpServer: ['missing', 'missing-restart'].includes(process.env.FIXTURE_MCP) ? undefined : async function(name, options = {}) {
+          record('restartMcpServer', [name, options.signal instanceof AbortSignal])
+          if (process.env.FIXTURE_MCP === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_MCP_UNAVAILABLE', message: 'MCP manager unavailable' }
+          if (process.env.FIXTURE_MCP === 'restart-rejected') return { kind: 'rejected', code: 'NATIVE_MCP_RESTART_REFUSED', message: 'Restart refused' }
+          if (process.env.FIXTURE_MCP === 'restart-unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          if (process.env.FIXTURE_MCP === 'wait-input') {
+            await once(process.stdin, 'data')
+            process.stdin.pause()
+            return process.env.FIXTURE_MCP_RESULT === 'unknown' ? { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' } : { kind: 'accepted', value: undefined }
+          }
+          if (process.env.FIXTURE_MCP === 'wait-abort') {
+            process.stdin.resume()
+            try {
+              if (!options.signal.aborted) await once(options.signal, 'abort')
+              record('mcp.aborted', [options.signal.aborted])
+            } finally { process.stdin.pause() }
+            return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+          }
+          return { kind: 'accepted', value: undefined }
+        },
         async modelCatalog() { return success('modelCatalog', [], { default: { provider: 'p', model: 'm' }, routableProviders: ['p'], groups: [], failures: [] }) },
         async listPresets() { return success('listPresets', [], { presets: [{ id: 'standard' }] }) },
         async permissionCatalog() { return success('permissionCatalog', [], { options: [{ value: 'ask', name: 'Ask' }], defaultOptions: [], defaultPreset: 'ask' }) },

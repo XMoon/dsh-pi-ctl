@@ -146,7 +146,9 @@ dsh-pi-ctl session list
 `doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
 也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host。
 `doctor --json` 的 `value.nativeCapabilities.baseline` 为 `admitted`、`incompatible`（基础 SDK 合同拒绝）或
-`not-verified`；`features["session.search.content"]`、`features["session.fork"]` 与 `features["file.list"]` 均为 `sdk-present`、`sdk-missing` 或 `not-verified`。
+`not-verified`；`features["session.search.content"]`、`features["session.fork"]`、`features["file.list"]` 与 `features["mcp.manager"]`
+均为 `sdk-present`、`sdk-missing` 或 `not-verified`；`mcp.manager` 仅在 `listMcpServers`、`probeMcpServer`
+与 `restartMcpServer` 三个根方法都是函数时为 `sdk-present`。
 方法存在不代表内容索引已启用或 Host 业务可用；非 connected 仍退出 4，以实际业务结果为准。
 `doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
@@ -275,6 +277,27 @@ UTF-8 offset、next、lossy/gapBefore；不会自动续订。status 是官方终
 `subagent list ID` 及 `subagent follow ID` 持有父 Session 观察，返回
 完整 descendants snapshot；后者持续 NDJSON，直到中断或终态错误。
 子 Agent 控制限于上述显式父地址入口。停止观察不影响 Host 工作。
+
+## Host MCP 管理
+
+`mcp list` 读取 Host MCP manager 的完整名册：已配置条目、plugin 注册条目与残留 cleanup 记录；
+`configured: false` 表示有效条目已移除但仍保留清理记录（`configured` 不是配置来源）。
+不可用或失效结果保持原样，绝不变成空数组。
+
+`mcp probe <name>` 独立执行一次 Host probe，不依赖该 server 的实时连接，也不预先读取名册来筛选名称；
+名称原样交给 Host 判定。结果保留 `ok: true` 的 `serverInfo` / `toolNames` / `truncated` / `durationMs`
+或 `ok: false` 的 `stage` / `message` / `durationMs`，并独立保留 `closeConfirmed` 与可选 `cleanupError`。
+
+`mcp restart <name>` 请求 Host manager 重新挂载一次。`accepted` 只表示 Host manager 接受了请求
+（不表示 `connected`，也不会自动重试 `unknown`）；请重新执行 `mcp list` 观察实际状态。
+该命令只请求此 MCP server 的 remount，不重启 Host。`mcp` 命令不打开 Session、不修改全局配置或 OAuth，
+并独立于 `session interact --mcp-servers-file` 的 per-handle 作用域 MCP 声明。结果不包含凭据、命令、URL、env 或 headers。
+
+```sh
+dsh-pi-ctl --json mcp list
+dsh-pi-ctl --json mcp probe 'local-tools'
+dsh-pi-ctl --json mcp restart 'local-tools'
+```
 
 ## Runtime 配置
 

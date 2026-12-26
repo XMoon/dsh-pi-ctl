@@ -88,8 +88,11 @@ async function localDoctor(): Promise<void> {
       'session.search.content': 'sdk-present' | 'sdk-missing' | 'not-verified'
       'session.fork': 'sdk-present' | 'sdk-missing' | 'not-verified'
       'file.list': 'sdk-present' | 'sdk-missing' | 'not-verified'
+      'mcp.manager': 'sdk-present' | 'sdk-missing' | 'not-verified'
     }
-  } = { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified' } }
+  } = { baseline: 'not-verified', features: {
+    'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified',
+  } }
   const facts: Record<string, unknown> = {
     configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node, nativeCapabilities,
   }
@@ -115,6 +118,9 @@ async function localDoctor(): Promise<void> {
       nativeCapabilities.features['session.search.content'] = typeof client.searchSessions === 'function' ? 'sdk-present' : 'sdk-missing'
       nativeCapabilities.features['session.fork'] = typeof client.forkSession === 'function' ? 'sdk-present' : 'sdk-missing'
       nativeCapabilities.features['file.list'] = typeof client.listFiles === 'function' ? 'sdk-present' : 'sdk-missing'
+      nativeCapabilities.features['mcp.manager'] = typeof client.listMcpServers === 'function'
+        && typeof client.probeMcpServer === 'function'
+        && typeof client.restartMcpServer === 'function' ? 'sdk-present' : 'sdk-missing'
       return status
     }, cleanupFailure)
     output({ kind: 'ok', value: { ...facts, host: status } })
@@ -297,6 +303,30 @@ program.commandsGroup('Session & automation:')
 const host = program.command('host').description('Inspect the existing Host')
 host.command('status').description('Read authenticated Host status')
   .action(async () => runCommand(async (_client, status) => ({ kind: 'ok', value: status })))
+const mcp = program.command('mcp').description('Inspect, probe, or restart Host MCP manager servers')
+mcp.command('list').description('Read the complete Host MCP manager roster')
+  .action(async () => {
+    await runCommand(async client => {
+      if (typeof client.listMcpServers !== 'function') return unsupportedCapability('listMcpServers')
+      return client.listMcpServers({ signal })
+    })
+  })
+mcp.command('probe <name>').description('Run one independent Host probe for an MCP server name')
+  .action(async (name: string) => {
+    nonempty(name, 'MCP server name')
+    await runCommand(async client => {
+      if (typeof client.probeMcpServer !== 'function') return unsupportedCapability('probeMcpServer')
+      return client.probeMcpServer(name, { signal })
+    })
+  })
+mcp.command('restart <name>').description('Request one Host MCP manager remount (admission only)')
+  .action(async (name: string) => {
+    nonempty(name, 'MCP server name')
+    await runCommand(async client => {
+      if (typeof client.restartMcpServer !== 'function') return unsupportedCapability('restartMcpServer')
+      return client.restartMcpServer(name, { signal })
+    })
+  })
 
 const signal = controller.signal
 function integer(min: number): (value: string) => number {

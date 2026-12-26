@@ -171,8 +171,9 @@ dsh-pi-ctl session list
 of Native/Host readiness. It does not select or save a Profile, contact the
 network or start a Host. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
 `incompatible` (base SDK contract refusal), or `not-verified`; its
-`features["session.search.content"]`, `features["session.fork"]`, and `features["file.list"]` are `sdk-present`, `sdk-missing`, or
-`not-verified`. Method presence is not proof of index or Host business
+`features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]` and `features["mcp.manager"]` are `sdk-present`, `sdk-missing`, or
+`not-verified`. `mcp.manager` is `sdk-present` only when all three root
+methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions. Method presence is not proof of index or Host business
 availability; a disconnected carrier still exits 4. Use the actual operation result.
 `doctor --online` explicitly checks release
 compatibility; `host status` returns authenticated Host identity and carrier state.
@@ -333,6 +334,30 @@ projection, not proof of lossless output or OS resource exit.
 whole descendant snapshots; follow emits NDJSON until interruption or
 terminal failure. Child control requires the explicit parent address described above. Closing observations does not
 stop Host work.
+
+## Host MCP manager
+
+`mcp list` reads the complete Host MCP manager roster: configured entries, plugin-registered
+entries and retained cleanup records. A `configured: false` record is retained cleanup after
+entry removal, not configuration-source information. Unavailable or stale results stay as-is
+and never become an empty array.
+
+`mcp probe <name>` runs one independent Host probe without requiring a live connection or
+pre-reading the roster to filter the name; the literal name is passed to the Host. It preserves
+`ok: true` with `serverInfo` / `toolNames` / `truncated` / `durationMs`, or `ok: false` with
+`stage` / `message` / `durationMs`, alongside independent `closeConfirmed` and optional `cleanupError`.
+
+`mcp restart <name>` requests one Host manager remount. `accepted` is admission only, not
+`connected`, and `unknown` is never retried; re-read `mcp list` to observe state. It does not
+restart the Host, open Sessions, or change global config or OAuth, and is independent of the
+per-handle `session interact --mcp-servers-file` scoped MCP declarations. Results never include
+credentials, commands, URLs, env or headers.
+
+```sh
+dsh-pi-ctl --json mcp list
+dsh-pi-ctl --json mcp probe 'local-tools'
+dsh-pi-ctl --json mcp restart 'local-tools'
+```
 
 ## Runtime configuration
 
