@@ -65,11 +65,9 @@ dsh-pi-ctl --json mcp list
 ```
 
 Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
-and `features["session.search.content"]` / `features["session.fork"]` /
-`features["file.list"]` / `features["mcp.manager"]` / `features["schedule"]`. `sdk-present` means the root method
-exists (for `mcp.manager`, all three root MCP methods; for `schedule`, all eight Schedule root methods), not that the index or a Host operation is available. Respect the actual
-operation result; `sdk-missing` or `not-verified` is not authorization to
-install, upgrade, or substitute a different operation.
+and the 5 root feature probes `features["session.search.content"]` / `features["session.fork"]` /
+`features["file.list"]` / `features["mcp.manager"]` / `features["schedule"]`. `sdk-present` only means the root method
+exists (for `mcp.manager`, all three root MCP methods; for `schedule`, all eight Schedule root methods); it is not Host readiness or proof that the index or a Host operation is available. `doctor` does not open a Session and does not probe owned-handle capabilities such as live-query interaction methods; the actual invocation adjudicates those and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. Respect the actual operation result; `sdk-missing` or `not-verified` is not authorization to install, upgrade, or substitute a different operation. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and create a member Session.
 
 Default search matches Session ID/title/cwd and member Workspace name/path
 without the content index. Use `--content` for indexed message content;
@@ -362,13 +360,28 @@ methods return `CTL_SDK_CAPABILITY` (exit 4). `doctor` exposes `features["schedu
 
 ## Session and Workspace management
 
-`workspace list` includes membership and global archive/pin sets.
-`workspace create /absolute/host/path`; `session create --workspace ID` or
-`session create --cwd /absolute/host/path` (optional `--preset ID`, `--id ID`).
+`workspace list [--path <host-path>] [--no-sessions]` includes membership and global archive/pin sets.
+`--path` is validated before attach as a Host absolute path and compared by exact string to
+`item.path` (no resolve, case-fold, stat, or normalization; no match gives `items: []`).
+`--no-sessions` projects each item to `{workspaceId, path, title, sessionCount}` while keeping
+`archivedSessionIds` and `pinnedSessionIds` verbatim.
+`workspace create /absolute/host/path`;
+`session create --workspace ID` or
+`session create --cwd /absolute/host/path` (optional `--preset ID`, `--id ID`, `--title TEXT`).
 On Windows x64 use native absolute Host paths (e.g. `C:/work/project`).
 With cwd, the Host creates or reuses the Workspace and creates a member Session.
 Keep the returned Workspace receipt even if Session creation fails; do not retry
 an unknown Workspace or Session result. An omitted location has no membership guarantee.
+`--title` is validated nonempty before attach. Only when create returns `committed` does the same
+Client rename the actual `sessionId` (may differ from `--id`) through the existing owned-write
+path: archive admission still applies, only that Session is opened, with no retry or rollback.
+A committed rename returns `value:{sessionId,title,seq}` (Host-normalized) and optional
+`workspace`; any non-committed rename retains its original result plus `phase:"rename"`,
+`sessionId`, `creation` (the committed create receipt) and optional `workspace`, using that
+result's exit code (unknown remains exit 3 over a signal). A phase-2 throw also retains
+`phase`/`sessionId`/`creation` and uses the original errorExit classification. Without `--title`,
+the create route, RPC count, and receipt shape are unchanged. On stdout EPIPE a `phase:"rename"`
+receipt with `creation.kind === "committed"` is preserved on stderr.
 `session fork <id> [--at-seq <n>]` calls the official `forkSession` from the
 source Session's latest cut or an explicit non-negative source sequence cut
 (exit 2 before attach on invalid input). It does not open or activate the new
@@ -401,8 +414,13 @@ termination.
 
 ### Inspect and address a child Agent
 
-`subagent list PARENT` reads one descendant snapshot; `subagent follow PARENT`
+`subagent list PARENT [--running]` reads one descendant snapshot; `subagent follow PARENT`
 streams whole descendant snapshots. Both retain the parent, not passive reads.
+`--running` (list only) filters after the first `ok` snapshot to entries with
+`kind:"diagnostic"` or `activity:"running"`, preserving `parentSessionId`,
+`parentAvailable` and non-`ok` failures; diagnostic rows or `parentAvailable:false`
+do not mean not running and this flag is not completion evidence. Follow has no
+such option and stays whole.
 For child operations, require a successful list with `value.parentSessionId`
 equal to the supplied parent and `value.parentAvailable` true. Select a
 `value.descendants[]` row with `kind:"child"`, `mode:"continuable"`, matching

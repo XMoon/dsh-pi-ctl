@@ -63,6 +63,11 @@ test('completion follows registered commands and options without crossing delega
     ['wa', ['session'], 'wait-any'],
     ['--com', ['session', 'read', 'one'], '--compact'],
     ['--com', ['session', 'wait', 'one'], '--compact'],
+    ['--pa', ['workspace', 'list'], '--path'],
+    ['--no-s', ['workspace', 'list'], '--no-sessions'],
+    ['--no-', ['workspace', 'list', '--path', '/host/project'], '--no-sessions'],
+    ['--tit', ['session', 'create'], '--title'],
+    ['--run', ['subagent', 'list', 'one'], '--running'],
     ['--no-', ['session', 'wait', 'one'], '--no-output'],
     ['--com', ['session', 'wait-any', 'one'], '--compact'],
     ['--no-', ['session', 'wait-any', 'one'], '--no-output'],
@@ -97,6 +102,7 @@ test('completion follows registered commands and options without crossing delega
     expect(query(shell, 'sen', '--profile=chosen', 'session')).toContain('send')
   }
   expect(query('bash', '')).not.toContain('__complete')
+  expect(query('bash', '--run', 'subagent', 'follow', 'one')).toEqual([])
   expect(query('bash', '', 'schedule')).toEqual(expect.arrayContaining(['catalog', 'create', 'edit', 'history', 'limits', 'list', 'read', 'run']))
   expect(query('bash', '', 'schedule')).not.toContain('delete')
   expect(query('bash', '', 'schedule')).not.toContain('watch')

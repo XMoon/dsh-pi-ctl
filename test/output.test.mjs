@@ -78,3 +78,12 @@ test('live interaction settlements keep their receipt, exit and non-winner meani
   expect(isWriteReceipt({ kind: 'not-observed' })).toBe(false)
   expect(isWriteReceipt({ kind: 'revoked' })).toBe(false)
 })
+
+test('rename phase receipts with a committed creation are write receipts without widening sessionId', () => {
+  expect(isWriteReceipt({ phase: 'rename', creation: { kind: 'committed' } })).toBe(true)
+  expect(isWriteReceipt({ kind: 'rejected', phase: 'rename', sessionId: 'created', creation: { kind: 'committed', value: { sessionId: 'created' } } })).toBe(true)
+  expect(isWriteReceipt({ phase: 'rename', creation: { kind: 'rejected' } })).toBe(false)
+  expect(isWriteReceipt({ sessionId: 'created' })).toBe(false)
+  expect(isWriteReceipt({ phase: 'rename' })).toBe(false)
+  expect(isWriteReceipt({ phase: 'workspace', creation: { kind: 'committed' } })).toBe(false)
+})

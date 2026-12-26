@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions, NativeWorkspaceRoster } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
@@ -770,16 +770,28 @@ job.command('stop <id> <job-id>').description('Request human Job kill (admission
     })
   })
 const subagent = program.command('subagent').description('Observe descendants of an owned Session')
-for (const name of ['list', 'follow'] as const) {
-  subagent.command(name + ' <id>').description(name === 'list' ? 'Read one descendant snapshot' : 'Observe descendant snapshots as NDJSON')
-    .action(async (id: string) => {
-      streaming = name === 'follow'
-      nonempty(id, 'Session id')
-      await runCommand(client => owned(client, id, handle => {
-        return observeSnapshots(listener => handle.observeSubagents(listener), signal, streaming ? emitFrame : undefined)
-      }))
-    })
-}
+subagent.command('list <id>').description('Read one descendant snapshot')
+  .option('--running', 'Keep running children and diagnostic entries')
+  .action(async (id: string, opts: { running?: boolean }) => {
+    nonempty(id, 'Session id')
+    await runCommand(client => owned(client, id, async handle => {
+      const result = await observeSnapshots<NativeSubagentSnapshot>(listener => handle.observeSubagents(listener), signal)
+      if (!opts.running || result.kind !== 'ok') return result
+      const snapshot = result.value
+      return { kind: 'ok', value: {
+        ...snapshot,
+        descendants: snapshot.descendants.filter(entry => entry.kind === 'diagnostic' || entry.activity === 'running'),
+      } }
+    }))
+  })
+subagent.command('follow <id>').description('Observe descendant snapshots as NDJSON')
+  .action(async (id: string) => {
+    streaming = true
+    nonempty(id, 'Session id')
+    await runCommand(client => owned(client, id, handle => {
+      return observeSnapshots(listener => handle.observeSubagents(listener), signal, emitFrame)
+    }))
+  })
 
 const model = program.command('model').description('Inspect or select the official Session model')
 const preset = program.command('preset').description('Inspect or select the official Agent preset')
@@ -846,27 +858,53 @@ session.command('create').description('Create a Session in an explicit Host loca
   .addOption(new Option('--cwd <path>', 'Create or reuse the Workspace for this absolute Host path').conflicts('workspace'))
   .option('--preset <id>', 'Agent preset')
   .option('--id <id>', 'Explicit requested Session id')
-  .action(async (opts: { workspace?: string; cwd?: string; preset?: string; id?: string }) => {
+  .option('--title <text>', 'Rename the created Session after the create commit')
+  .action(async (opts: { workspace?: string; cwd?: string; preset?: string; id?: string; title?: string }) => {
     const input = {
       workspaceId: opts.workspace === undefined ? undefined : nonempty(opts.workspace, 'Workspace id'),
       agentPreset: opts.preset === undefined ? undefined : nonempty(opts.preset, 'preset id'),
       sessionId: opts.id === undefined ? undefined : nonempty(opts.id, 'Session id'),
     }
     const cwd = opts.cwd === undefined ? undefined : hostPath(opts.cwd)
+    const title = opts.title === undefined ? undefined : nonempty(opts.title, 'title')
+    let renameThrownExit: number | undefined
     await runCommand(async client => {
-      if (cwd === undefined) return invoke(client, () => client.createSession(input))
-      if (signal.aborted) return notDispatched()
-      const resolved = await untilInterrupted(client, () => client.createWorkspace(cwd))
-      if (resolved.kind !== 'committed') return { ...resolved, phase: 'workspace' }
-      // Preserve this independent commit even if Session creation cannot settle.
+      let created: Result
+      let workspaceReceipt: unknown
+      if (cwd === undefined) {
+        created = await invoke(client, () => client.createSession(input))
+      } else {
+        if (signal.aborted) return notDispatched()
+        const resolved = await untilInterrupted(client, () => client.createWorkspace(cwd))
+        if (resolved.kind !== 'committed') return { ...resolved, phase: 'workspace' }
+        // Preserve this independent commit even if Session creation cannot settle.
+        try {
+          created = await invoke(client, () => client.createSession({ ...input, workspaceId: resolved.value.workspace.workspaceId }))
+        } catch (error) {
+          process.stderr.write(JSON.stringify(resolved) + '\n')
+          throw error
+        }
+        workspaceReceipt = resolved.value
+        if (created.kind !== 'committed' || title === undefined) return { ...created, workspace: resolved.value }
+      }
+      if (title === undefined) return created
+      if (created.kind !== 'committed') return created
+      const createdReceipt = created
+      const actualId = (created.value as { sessionId: string }).sessionId
+      const withWorkspace = workspaceReceipt === undefined ? {} : { workspace: workspaceReceipt }
       try {
-        const created = await invoke(client, () => client.createSession({ ...input, workspaceId: resolved.value.workspace.workspaceId }))
-        return { ...created, workspace: resolved.value }
+        const renamed = await ownedWrite(client, actualId, handle => invoke(client, () => handle.rename(title)))
+        if (renamed.kind === 'committed') {
+          const value = renamed.value as { title: string; seq: number }
+          return { kind: 'committed', value: { sessionId: actualId, title: value.title, seq: value.seq }, ...withWorkspace }
+        }
+        return { ...renamed, phase: 'rename', sessionId: actualId, creation: createdReceipt, ...withWorkspace }
       } catch (error) {
-        process.stderr.write(JSON.stringify(resolved) + '\n')
-        throw error
+        renameThrownExit = errorExit(error)
+        return { ...errorResult(error), phase: 'rename', sessionId: actualId, creation: createdReceipt, ...withWorkspace }
       }
     })
+    if (renameThrownExit !== undefined) resultExit = renameThrownExit
   })
 session.command('fork <id>').description('Fork a Session at its latest cut or an explicit source sequence')
   .option('--at-seq <n>', 'Non-negative source history sequence cut', integer(0))
@@ -903,9 +941,24 @@ session.command('cancel <id>').description('Request Agent cancellation (admissio
   })
 const workspace = program.command('workspace').description('Manage official Host Workspaces')
 workspace.command('list').description('Read Workspaces, membership and global archive/pin sets')
-  .action(async () => runCommand(client => {
-    return invoke(client, () => client.listWorkspaces())
-  }))
+  .option('--path <host-path>', 'Filter by exact official Workspace path')
+  .option('--no-sessions', 'Project Workspaces to a sessionCount instead of sessionIds')
+  .action(async (opts: { path?: string; sessions?: boolean }) => {
+    const path = opts.path === undefined ? undefined : hostPath(opts.path)
+    const noSessions = opts.sessions === false
+    await runCommand(async client => {
+      const result = await invoke(client, () => client.listWorkspaces())
+      if (result.kind !== 'ok' || (path === undefined && !noSessions)) return result
+      const roster = result.value as NativeWorkspaceRoster
+      const items = path === undefined ? roster.items : roster.items.filter(item => item.path === path)
+      return { kind: 'ok', value: {
+        ...roster,
+        items: noSessions
+          ? items.map(item => ({ workspaceId: item.workspaceId, path: item.path, title: item.title, sessionCount: item.sessionIds.length }))
+          : items,
+      } }
+    })
+  })
 workspace.command('create <path>').description('Create a Workspace at an absolute Host path')
   .action(async (path: string) => {
     hostPath(path)

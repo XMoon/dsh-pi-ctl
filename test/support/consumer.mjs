@@ -565,7 +565,9 @@ export function consumer() {
             record('listWorkspaces')
             return { kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'No current registry' }
           }
-          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? 'Project Cabinet' : 'Project', sessionIds: process.env.FIXTURE_OBSERVATION ? ['two', 'old', 'one'] : ['one'] }], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] })
+          const archivedSessionIds = process.env.FIXTURE_ARCHIVED_CREATE
+            ? ['old', process.env.FIXTURE_ARCHIVED_CREATE] : ['old']
+          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? 'Project Cabinet' : 'Project', sessionIds: process.env.FIXTURE_OBSERVATION ? ['two', 'old', 'one'] : ['one'] }], archivedSessionIds, pinnedSessionIds: ['one'] })
         },
         async createWorkspace(path) {
           record('createWorkspace', [path])
@@ -582,7 +584,9 @@ export function consumer() {
           }
           if (process.env.FIXTURE_CREATE === 'partial') return { kind: 'published-with-error', sessionId: 'published', requestedSessionId: 'requested', code: 'session/workspace-attach-failed', message: 'Attachment failed' }
           if (process.env.FIXTURE_CREATE === 'unknown') return { kind: 'unknown', requestedSessionId: 'requested', code: 'gateway/internal', message: 'Reply lost' }
-          return { kind: 'committed', value: { sessionId: 'created' } }
+          if (process.env.FIXTURE_CREATE === 'rejected') return { kind: 'rejected', code: 'session/id-conflict', message: 'Session id already exists' }
+          if (process.env.FIXTURE_CREATE === 'throw') throw new Error('Session creation failed')
+          return { kind: 'committed', value: { sessionId: process.env.FIXTURE_CREATE_ID ?? 'created' } }
         },
         forkSession: process.env.FIXTURE_FORK === 'missing' ? undefined : async function(id, { signal, ...options } = {}) {
           record('forkSession', [id, options, signal instanceof AbortSignal])
@@ -763,6 +767,12 @@ export function consumer() {
                 await once(process.stdin, 'data')
                 process.stdin.pause()
               }
+              const mode = process.env.FIXTURE_RENAME === 'wait-input' ? process.env.FIXTURE_RENAME_RESULT : process.env.FIXTURE_RENAME
+              if (mode === 'rejected') return { kind: 'rejected', code: 'session/not-found', message: 'Not found' }
+              if (mode === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_SESSION_UNAVAILABLE', message: 'Rename unavailable' }
+              if (mode === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+              if (mode === 'throw') throw new Error('Rename failed')
+              if (mode === 'normalize') return { kind: 'committed', value: { title: 'Normalized title', seq: 9 } }
               return { kind: 'committed', value: { title, seq: 4 } }
             },
             async commands() { return success('commands', [], [{ definitionId: 'official', name: 'inspect', description: 'Inspect', input: { hint: 'value', attachments: true } }]) },
@@ -818,8 +828,25 @@ export function consumer() {
                 return () => record('subagents.unsubscribe', [id])
               }
               const snapshot = { parentSessionId: id, parentAvailable: true, descendants: [{ kind: 'child', id: 'child', mode: 'continuable', activity: 'running', hasChildren: false, parentId: id, depth: 1 }] }
+              const mode = process.env.FIXTURE_SUBAGENTS
+              if (mode === 'mixed' || mode === 'parent-unavailable') {
+                listener({ kind: 'ok', value: {
+                  parentSessionId: id,
+                  parentAvailable: mode !== 'parent-unavailable',
+                  descendants: [
+                    { kind: 'child', id: 'running-child', mode: 'continuable', activity: 'running', hasChildren: false, parentId: id, depth: 1 },
+                    { kind: 'child', id: 'inactive-child', mode: 'continuable', activity: 'inactive', hasChildren: false, parentId: id, depth: 1 },
+                    { kind: 'diagnostic', id: 'diagnostic-child', reason: 'unavailable', parentId: id, depth: 1 },
+                  ],
+                } })
+                return () => record('subagents.unsubscribe')
+              }
+              if (mode === 'stale') {
+                listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost generation' })
+                return () => record('subagents.unsubscribe')
+              }
               listener({ kind: 'ok', value: snapshot })
-              if (process.env.FIXTURE_SUBAGENTS === 'follow') {
+              if (mode === 'follow') {
                 listener({ kind: 'ok', value: { ...snapshot, descendants: [{ ...snapshot.descendants[0], activity: 'inactive' }] } })
                 listener({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost generation' })
               }
