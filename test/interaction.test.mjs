@@ -54,6 +54,37 @@ async function withInteraction(extra, env, action) {
     await exited
   }
 }
+
+// Synchronize on the SDK attach boundary and a later alive tick, then signal.
+async function interruptPendingAttach(args, env, signal = 'SIGINT') {
+  const start = scene.calls().length
+  const child = scene.start(args, env)
+  const exited = once(child, 'close')
+  let stdout = ''
+  let stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 4000
+    while (!scene.calls().slice(start).some(row => row.method === 'attach.alive')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) {
+        throw Error('Pending attach did not stay alive: ' + JSON.stringify(scene.calls().slice(start)) + stdout + stderr)
+      }
+      await delay(10)
+    }
+    expect(scene.calls().slice(start).some(row => row.method === 'attach.waiting')).toBe(true)
+    scene.interrupt(child, signal)
+    const [code, exitSignal] = await Promise.race([
+      exited,
+      delay(4000, undefined, { ref: false }).then(() => { throw Error('Pending attach did not settle: ' + stdout + stderr) }),
+    ])
+    return { code, signal: exitSignal, stdout, stderr, calls: scene.calls().slice(start) }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}
+
 const answer = (deliveryId, answers) => ({ type: 'question-answer', deliveryId, answers })
 const select = (id, label) => ({ id, selected: [label] })
 
@@ -189,6 +220,94 @@ test('EOF during attach or open settles only local ownership; signals retain min
     expect(result.frames.find(x => x.type === 'prompt-result').result).toMatchObject({ kind: 'unknown', requestId: 'official-request' })
   })
 })
+
+test('pending attach keeps non-interact commands alive for SIGINT/SIGTERM and dispatches no business action', async () => {
+  for (const [signal, expected] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    const result = await interruptPendingAttach(
+      ['--config', scene.config, '--json', 'session', 'status', 'one'],
+      { FIXTURE_INTERACT: 'attach-pending' }, signal)
+    expect(result.code, result.stderr).toBe(expected)
+    expect(result.signal).toBeNull()
+    expect(result.stderr).toBe('')
+    const methods = result.calls.map(row => row.method)
+    expect(methods).toContain('attach.waiting')
+    expect(methods).toContain('attach.aborted')
+    expect(methods).not.toContain('readSessionState')
+    expect(methods).not.toContain('close')
+    const lines = result.stdout.trimEnd().split('\n')
+    expect(lines).toHaveLength(1)
+    expect(JSON.parse(lines[0])).toMatchObject({ kind: 'error', code: 'NATIVE_CLIENT_CLOSED', message: 'Attach aborted' })
+  }
+})
+
+test('doctor keeps its error envelope and local facts when interrupted during pending attach', async () => {
+  const result = await interruptPendingAttach(
+    ['--config', scene.config, '--json', 'doctor'], { FIXTURE_INTERACT: 'attach-pending' }, 'SIGINT')
+  expect(result.code, result.stderr).toBe(130)
+  expect(result.signal).toBeNull()
+  const lines = result.stdout.trimEnd().split('\n')
+  expect(lines).toHaveLength(1)
+  expect(JSON.parse(lines[0])).toMatchObject({
+    kind: 'error', code: 'NATIVE_CLIENT_CLOSED', message: 'Attach aborted',
+    value: {
+      configPath: scene.config, profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, apiVersion: 1,
+      nativeCapabilities: { baseline: 'not-verified' },
+    },
+  })
+  expect(result.calls.map(row => row.method)).toContain('attach.aborted')
+})
+
+test('late-resolved attach after abort closes exactly once without status or action and restores DSH_HOME', async () => {
+  const previousHome = join(scene.root, 'previous-home')
+  const result = await interruptPendingAttach(
+    ['--config', scene.config, '--dsh-home', scene.dshHome, '--json', 'session', 'status', 'one'],
+    { FIXTURE_ATTACH: 'late-success', DSH_HOME: previousHome }, 'SIGINT')
+  expect(result.code, result.stderr).toBe(130)
+  expect(result.signal).toBeNull()
+  const methods = result.calls.map(row => row.method)
+  expect(methods).toContain('attach.aborted')
+  expect(methods.filter(method => method === 'close.attempt')).toHaveLength(1)
+  expect(methods.filter(method => method === 'close')).toHaveLength(1)
+  expect(methods).not.toContain('status')
+  expect(methods).not.toContain('readSessionState')
+  expect(result.calls.find(row => row.method === 'close.attempt').args).toEqual([scene.dshHome])
+  expect(result.calls.find(row => row.method === 'exit.dshHome').args).toEqual([previousHome])
+  const lines = result.stdout.trimEnd().split('\n')
+  expect(lines).toHaveLength(1)
+  expect(JSON.parse(lines[0])).toMatchObject({ kind: 'error' })
+  expect(result.stderr).toBe('')
+})
+
+test('late-resolved attach preserves cleanupFailure after interruption', async () => {
+  const previousHome = join(scene.root, 'previous-home')
+  const result = await interruptPendingAttach(
+    ['--config', scene.config, '--dsh-home', scene.dshHome, '--json', 'session', 'status', 'one'],
+    { FIXTURE_ATTACH: 'late-cleanup-error', DSH_HOME: previousHome }, 'SIGTERM')
+  expect(result.code, result.stderr).toBe(143)
+  expect(result.signal).toBeNull()
+  const methods = result.calls.map(row => row.method)
+  expect(methods).toContain('attach.aborted')
+  expect(methods.filter(method => method === 'close.attempt')).toHaveLength(1)
+  expect(methods).not.toContain('status')
+  expect(methods).not.toContain('readSessionState')
+  expect(result.calls.find(row => row.method === 'exit.dshHome').args).toEqual([previousHome])
+  const cleanupLine = result.stderr.split('\n').find(line => line.startsWith('Client cleanup failed: '))
+  expect(cleanupLine, result.stderr).toBeDefined()
+  expect(JSON.parse(cleanupLine.slice('Client cleanup failed: '.length))).toMatchObject({
+    kind: 'error', code: 'CTL_FAILED', message: 'secret-sentinel',
+  })
+  const lines = result.stdout.trimEnd().split('\n')
+  expect(lines).toHaveLength(1)
+  expect(JSON.parse(lines[0])).toMatchObject({ kind: 'error' })
+})
+
+test('normal attach clears the keepalive before the action and exits promptly', () => {
+  const started = Date.now()
+  const result = scene.run(['--config', scene.config, '--json', 'session', 'status', 'one'])
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(Date.now() - started).toBeLessThan(5000)
+  expect(scene.calls().map(row => row.method)).toEqual(['attach', 'readSessionState', 'close'])
+}, 20_000)
 
 test('broken stdout after an accepted prompt preserves the receipt without reporting stream success', async () => {
   await withInteraction(['--questions', 'hello'], {}, async c => {

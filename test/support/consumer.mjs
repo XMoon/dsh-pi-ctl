@@ -61,11 +61,22 @@ export function consumer() {
         ? [opts.profile, opts.dshAnchor, process.env.DSH_HOME]
         : [opts.profile, opts.dshAnchor, process.env.DSH_HOME, attachOptions])
       if (opts.onQuestion || opts.onApproval) record('interaction.attach', [Boolean(opts.onQuestion), Boolean(opts.onApproval)])
-      if (process.env.FIXTURE_INTERACT === 'attach-pending') {
+      const pendingAttach = async () => {
         record('attach.waiting')
+        const alive = setTimeout(() => { if (!opts.signal.aborted) record('attach.alive') }, 25)
+        alive.unref()
         if (!opts.signal.aborted) await once(opts.signal, 'abort')
+        clearTimeout(alive)
         record('attach.aborted')
+      }
+      if (process.env.FIXTURE_INTERACT === 'attach-pending') {
+        await pendingAttach()
         throw Object.assign(new Error('Attach aborted'), { code: 'NATIVE_CLIENT_CLOSED' })
+      }
+      const lateAttach = process.env.FIXTURE_ATTACH === 'late-success' || process.env.FIXTURE_ATTACH === 'late-cleanup-error'
+      if (lateAttach) {
+        process.once('exit', () => record('exit.dshHome', [process.env.DSH_HOME ?? null]))
+        await pendingAttach()
       }
       if (process.env.FIXTURE_ATTACH_ERROR) throw Object.assign(new Error('SDK refused attachment'), { code: process.env.FIXTURE_ATTACH_ERROR })
       if (process.env.FIXTURE_HOST === 'absent') throw Object.assign(new Error('Host unavailable'), { code: 'NATIVE_CLIENT_HOST_UNAVAILABLE' })
@@ -251,6 +262,7 @@ export function consumer() {
       }
       return {
         status() {
+          if (lateAttach) record('status')
           if (process.env.FIXTURE_STATUS === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_CLIENT_FATAL', message: 'The authenticated Native Client transport failed.' }
           return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', ...(childCase ? { generationId, sessionAccess: generationId === 1 ? 'current' : 'expired' } : {}), identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
         async listSessions() {
@@ -760,12 +772,14 @@ export function consumer() {
           } }
         },
         async close() {
+          if (lateAttach) record('close.attempt', [process.env.DSH_HOME ?? null])
           if (closed) return
           closed = true
           record('close')
           revoke()
           releaseOpen?.()
           releaseMutation?.()
+          if (process.env.FIXTURE_ATTACH === 'late-cleanup-error') throw new Error('secret-sentinel')
         },
       }
     }
