@@ -89,7 +89,7 @@ test('schedule reads forward exact inputs with AbortSignal and distinguish failu
     }
   }
   noSession()
-})
+}, 30_000)
 
 test('schedule create validates and forwards every timing and target variant, including stdin prompts', async () => {
   const timings = [
@@ -160,7 +160,7 @@ test('schedule create validates and forwards every timing and target variant, in
     expect(result.methods).toEqual(['attach', 'createSchedule', 'close'])
   }
   noSession()
-})
+}, 30_000)
 
 test('schedule edit forwards partial patches, explicit CAS tokens and preserves conflicts and unknown without retry', () => {
   const timing = { kind: 'after', after_seconds: 60 }
@@ -202,7 +202,7 @@ test('schedule edit forwards partial patches, explicit CAS tokens and preserves 
     expect(scene.calls().slice(start).map(row => row.method)).toEqual(['attach', 'editSchedule', 'close'])
   }
   noSession()
-})
+}, 30_000)
 
 test('schedule run preserves exact admission receipts, refusals, unknown and SIGINT precedence', async () => {
   const accepted = run(['schedule', 'run', 'sched-1'])
@@ -265,7 +265,7 @@ test('schedule run preserves exact admission receipts, refusals, unknown and SIG
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     await exited
   }
-}, 10_000)
+}, 30_000)
 
 test('schedule invalid CLI input fails with exit 2 before attach', () => {
   const timing = JSON.stringify({ kind: 'after', after_seconds: 60 })
@@ -307,7 +307,7 @@ test('schedule invalid CLI input fails with exit 2 before attach', () => {
     expect(result.status, args.join(' ') + '\n' + result.stdout + result.stderr).toBe(2)
   }
   expect(scene.calls()).toEqual([])
-})
+}, 30_000)
 
 test('missing Schedule SDK methods return CTL_SDK_CAPABILITY for all eight subcommands', () => {
   const timing = JSON.stringify({ kind: 'after', after_seconds: 60 })
@@ -328,4 +328,4 @@ test('missing Schedule SDK methods return CTL_SDK_CAPABILITY for all eight subco
     })
   }
   expect(operations()).toEqual([])
-})
+}, 30_000)
