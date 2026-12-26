@@ -13,6 +13,7 @@ import { smartInstall } from './install.js'
 import { discover, locateRuntime, profileEnvironment, profileInstallation, type Discovery } from './discovery.js'
 import { withClient, withSession, type AttachOptions } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
+import { compactReadResult, compactWaitResult, omitWaitOutput } from './compact.js'
 import { CliError, inputError, codeOf, messageOf } from './errors.js'
 import { followSession } from './follow.js'
 import { interaction } from './interaction.js'
@@ -942,17 +943,19 @@ session.command('read <id>').description('Read a passive history page')
   .option('--max-messages <n>', 'Page message bound', integer(1))
   .option('--min-messages <n>', 'Turn window minimum messages', integer(1))
   .option('--min-turns <n>', 'Turn window minimum turns', integer(1))
-  .action(async (id: string, opts: { parent?: string; beforeSeq?: number; throughSeq?: number; maxMessages?: number; minMessages?: number; minTurns?: number }) => {
+  .option('--compact', 'Project canonical records into a compact view')
+  .action(async (id: string, opts: { parent?: string; beforeSeq?: number; throughSeq?: number; maxMessages?: number; minMessages?: number; minTurns?: number; compact?: boolean }) => {
     validateParent(id, opts.parent)
-    const { parent, minMessages, minTurns, ...page } = opts
+    const { parent, minMessages, minTurns, compact, ...page } = opts
     if ((minMessages === undefined) !== (minTurns === undefined)) throw inputError('--min-messages and --min-turns must be provided together')
     if (minMessages !== undefined && page.maxMessages !== undefined && minMessages > page.maxMessages) {
       throw inputError('--min-messages exceeds the page message bound')
     }
     const options: NativeHistoryOptions = { ...page, ...(minMessages === undefined || minTurns === undefined ? {} : { turnWindow: { minMessages, minTurns } }) }
-    await runCommand(client => addressedRead(client, id, parent, async () => {
-      return client.readSession(id, readOptions(options))
-    }))
+    await runCommand(async client => {
+      const result = await addressedRead(client, id, parent, async () => client.readSession(id, readOptions(options)))
+      return compact ? compactReadResult(result) : result
+    })
   })
 session.command('deliverables <id>').description('Read canonical deliverables/presented history declarations across a fixed cut')
   .option('--parent <id>', parentOption)
@@ -971,11 +974,103 @@ session.command('wait <id>').description('Wait for Session idle, input required,
   .option('--timeout-ms <n>', 'Host wait bound in milliseconds', integer(0))
   .option('--after-seq <n>', 'Output after this sequence', integer(-1))
   .option('--max-messages <n>', 'Output message bound', integer(1))
-  .action(async (id: string, opts: { timeoutMs?: number; afterSeq?: number; maxMessages?: number }) => {
+  .addOption(new Option('--compact', 'Project canonical output records into a compact view').conflicts('output'))
+  .addOption(new Option('--no-output', 'Omit output using an official maxMessages=1 request').conflicts(['maxMessages', 'compact']))
+  .action(async (id: string, opts: { timeoutMs?: number; afterSeq?: number; maxMessages?: number; compact?: boolean; output?: boolean }) => {
     nonempty(id, 'Session id')
+    const { compact, output, ...waitOptions } = opts
+    const noOutput = output === false
     await runCommand(async client => {
-      return client.waitSession(id, readOptions(opts))
+      const result = await client.waitSession(id, readOptions(noOutput ? { ...waitOptions, maxMessages: 1 } : waitOptions))
+      if (noOutput) return omitWaitOutput(result)
+      return compact ? compactWaitResult(result) : result
     })
+  })
+type WaitAnyOptions = { timeoutMs?: number; afterSeq?: number; maxMessages?: number; compact?: boolean; output?: boolean }
+type WaitAnyDisposition = 'completed' | 'cancelled-after-winner' | 'cancelled-by-caller'
+type WaitAnyItem = { readonly sessionId: string; readonly disposition: WaitAnyDisposition; readonly result: Result }
+type WaitAnyWinner = { readonly sessionId: string; readonly reason: 'idle' | 'input-required' }
+function waitReason(result: Result): string | undefined {
+  const value = result.value
+  return result.kind === 'ok' && typeof value === 'object' && value !== null
+    && 'reason' in value && typeof value.reason === 'string' ? value.reason : undefined
+}
+function waitCancellation(result: Result): boolean {
+  return (result.kind === 'unavailable' && result.code === 'NATIVE_READ_CANCELLED')
+    || (result.kind === 'not-dispatched' && result.code === 'NATIVE_READ_NOT_DISPATCHED')
+}
+session.command('wait-any <ids...>').description('Wait on independent passive reads; first idle or input-required wins')
+  .option('--timeout-ms <n>', 'Host wait bound in milliseconds for each target', integer(0))
+  .option('--after-seq <n>', 'Output after this sequence for each target', integer(-1))
+  .option('--max-messages <n>', 'Output message bound for each target', integer(1))
+  .addOption(new Option('--compact', 'Project each ok target into a compact view').conflicts('output'))
+  .addOption(new Option('--no-output', 'Omit each ok target output using an official maxMessages=1 request').conflicts(['maxMessages', 'compact']))
+  .action(async (ids: string[], opts: WaitAnyOptions) => {
+    for (const id of ids) nonempty(id, 'Session id')
+    const targets = [...new Set(ids)]
+    const { compact, output: outputOption, ...waitOptions } = opts
+    const noOutput = outputOption === false
+    let launched = false
+    let abortOrigin: 'winner' | 'caller' | undefined
+    if (signal.aborted) {
+      output({ kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.', value: { items: [] } })
+      return
+    }
+    let result: Result
+    try {
+      result = await executeCommand(async client => {
+        const race = new AbortController()
+        const onParentAbort = (): void => { abortOrigin ??= 'caller'; race.abort() }
+        signal.addEventListener('abort', onParentAbort, { once: true })
+        try {
+          if (signal.aborted) {
+            onParentAbort()
+            return { kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.', value: { items: [] } }
+          }
+          launched = true
+          const items = new Array<WaitAnyItem>(targets.length)
+          let winner: WaitAnyWinner | undefined
+          const tasks = targets.map((sessionId, index) => (async () => {
+            let result: Result
+            try {
+              result = await client.waitSession(sessionId, { ...waitOptions, ...(noOutput ? { maxMessages: 1 } : {}), signal: race.signal })
+            } catch (error) {
+              result = errorResult(error)
+            }
+            const reason = waitReason(result)
+            if (winner === undefined && !signal.aborted && (reason === 'idle' || reason === 'input-required')) {
+              winner = { sessionId, reason }
+              abortOrigin ??= 'winner'
+              race.abort()
+            }
+            const disposition: WaitAnyDisposition = !waitCancellation(result) ? 'completed'
+              : abortOrigin === 'winner' ? 'cancelled-after-winner'
+                : abortOrigin === 'caller' ? 'cancelled-by-caller' : 'completed'
+            const projected = noOutput ? omitWaitOutput(result) : compact ? compactWaitResult(result) : result
+            items[index] = { sessionId, disposition, result: projected }
+          })())
+          await Promise.allSettled(tasks)
+          if (winner !== undefined) return { kind: 'ok', value: { sessionId: winner.sessionId, reason: winner.reason, items } }
+          if (signal.aborted) return { kind: 'unavailable', code: 'CTL_INTERRUPTED', message: 'Wait interrupted.', value: { items } }
+          if (items.every(item => item.result.kind === 'ok' && waitReason(item.result) === 'timeout')) {
+            return { kind: 'ok', value: { reason: 'timeout', items } }
+          }
+          return { kind: 'unavailable', code: 'CTL_WAIT_ANY_FAILED', message: 'Some Session waits failed.', value: { items } }
+        } finally {
+          signal.removeEventListener('abort', onParentAbort)
+        }
+      }, true, signal)
+    } catch (error) {
+      if (!launched && signal.aborted) {
+        output({
+          kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.',
+          value: { items: [], admissionFailure: errorResult(error) },
+        })
+        return
+      }
+      throw error
+    }
+    output(result)
   })
 session.command('resolve <id> <request-id>').description('Reconcile the original request acceptance without resending')
   .option('--max-messages <n>', 'Messages per history page', integer(1))

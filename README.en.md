@@ -189,9 +189,10 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | `session status <id>` | Passive active/running/queue/cursor/pendingInput |
 | `session snapshot <id>` | Open/retain one Session, read its complete current snapshot, then release; projections may be unavailable |
 | `session attention [ids...]` | Passive pending-input samples; requires explicit IDs, `--workspace ID`, or `--all` |
-| `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns` |
+| `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns`; `--compact` projects canonical records |
 | `session deliverables <id>` | Fixed-cut canonical `deliverables/presented` declarations; `--before-seq`, `--through-seq`, `--max-messages`, `--page-limit` (default 10) |
-| `session wait <id>` | Idle / input-required / timeout; `--timeout-ms`, `--after-seq`, `--max-messages` |
+| `session wait <id>` | Idle / input-required / timeout; `--timeout-ms`, `--after-seq`, `--max-messages`; `--compact` or `--no-output` (mutually exclusive) |
+| `session wait-any <ids...>` | Independent passive waits on multiple Sessions in one Client; first idle / input-required wins; `--timeout-ms`, `--after-seq`, `--max-messages`, `--compact` / `--no-output` |
 | `session send <id> [text]` | One text/attachment submission; queue default, mutually exclusive `--queue` / `--steer`, mutually exclusive text argument or `--stdin`, optional attachments |
 | `session resolve <id> <request-id>` | Reconcile original acceptance evidence; `--max-messages`, `--page-limit` |
 | `session follow <id>` | Live NDJSON until interrupted or terminal failure; not a cold passive read |
@@ -228,6 +229,56 @@ unread, not a complete inventory. Declarations may be inherited from
 fork/seeded history and do not prove a file still exists or that this Session
 created it. Read bytes with `file read`; stored images use their separate
 reference via `attachment read`.
+
+`session read ID --compact` and `session wait ID --compact` project already-returned canonical
+event records only when the result is `kind: "ok"`, and set `value.compact: true`; default
+read/wait routes, arguments, JSON, exit codes and RPC counts stay unchanged. Projection skips
+`transient`, keeps each original-order `{ seq, time, type }` plus any present
+`surfaceOp` / `sourceEventSeqs` / `ignorable`, then the exact per-event fields: `user/message`
+(`role`/`id`/`sourceKind`/`text`/lightweight `nonTextBlocks`), `assistant/message`
+(`turn`/`step`/`role`/`id`/`text`/`toolCalls`/`omittedBlocks`/`usage`/`interrupted`),
+`tool/call`, `tool/result` (`turn`/`step`/`role`/`id`/`toolCallId`/`isError`/`text`/
+`nonTextBlocks`/`error`, with `toolCallId` only from `data.message.toolCallId`),
+`deliverables/presented`, and `turn/*`, `step/*`. Text blocks join with `'\n'` and message text
+is not truncated; tool `arguments` are capped at 512 UTF-16 code units and `tool/result.text`
+at 4096 UTF-16 code units without splitting a surrogate pair, adding `argumentsTruncated` /
+`textTruncated` only when actually truncated. `reasoning`, assistant `image` and similar blocks
+aggregate into `{ type, count }` `omittedBlocks`; image/file summaries retain only `type` plus
+`attachmentId`/`name`/`mediaType`/`offloaded`, never raw bytes, `stream`, `replayState`, `meta`
+or a synthesized `stopReason`. Other or malformed payloads become `dataOmitted: true` (with
+finite integer `turn`/`step` when present). This is a view, not the raw Journal or a total byte
+limit; `cursor`/`hasMore`/`reason`/`state`/`output.truncated` keep their original values.
+
+`session wait ID --no-output` conflicts with `--max-messages` and `--compact` (rejected before
+attach) while allowing `--after-seq`. It sends the official legal `maxMessages: 1` and returns
+`{ kind: "ok", value: { reason, state, outputOmitted: true } }` with `output` omitted, leaving
+the stopping cut and 0/5/6 exits unchanged. It reduces stdout only and does not promise an
+output-free or constant-size wire body.
+
+`session wait-any <ids...> [--timeout-ms <n>] [--after-seq <n>] [--max-messages <n>] [--compact | --no-output]`
+deduplicates IDs in input order and issues one independent passive `waitSession` per Session in
+the same Client; it does not open Sessions, add a Host batch RPC, or cancel an Agent/Job.
+`--timeout-ms` applies to every target (not a serial total), and `--after-seq` applies per
+target. The first `ok` result with reason `idle` or `input-required` becomes the locked winner,
+then only remaining local reads are aborted. A winner returns
+`value = { sessionId, reason, items }`; `items` are input-ordered
+`{ sessionId, disposition, result }` with disposition `completed`, `cancelled-after-winner`
+or `cancelled-by-caller` only when the SDK explicitly returns `NATIVE_READ_CANCELLED` /
+`NATIVE_READ_NOT_DISPATCHED` after the abort source was fixed; real failures and completed
+results are retained. Exit 0 for an idle winner, 6 for input-required; with no winner and all
+timeouts exit 5 (`value = { reason: "timeout", items }`); any failure exits 4
+(`CTL_WAIT_ANY_FAILED`, retaining `items`). A parent interrupt after any `waitSession` is
+launched returns `unavailable` / `CTL_INTERRUPTED` (130/143) with actual `items`; before launch
+it returns `not-dispatched` / `CTL_INTERRUPTED`, `message: "Interrupted before dispatch."`,
+`value.items: []`, plus `value.admissionFailure: errorResult(error)` if execution threw. Launch
+means this command called `waitSession`, not a Host dispatch count. `--compact` / `--no-output`
+apply the same per-target projection as single-target wait.
+
+The Native SDK floor remains `>=0.6.0`, but an old SDK's local transport may still cut one
+official wait at the client HTTP header timeout (about 300 seconds). CTL does not split waits,
+reconnect/retry, or alter the official stopping cut; use an actually released SDK containing the
+Local long-wait transport fix when a longer single wait is needed, rather than guessing from
+version numbers. `--no-output` only reduces stdout and does not change this limit.
 
 Without `--parent`, passive commands do not open or activate Sessions. Snapshot/send/follow retain only
 this invocation's own Session reference. Closing or Ctrl-C does not cancel
