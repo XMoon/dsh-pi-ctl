@@ -231,11 +231,12 @@ Session、无 Host 批量 RPC、不取消 Agent/Job。`--timeout-ms` 是每个�
 `NATIVE_READ_CANCELLED` / `NATIVE_READ_NOT_DISPATCHED` 且取消来源已确定时才标为取消，真实失败与
 已完成结果原样保留。赢家 idle 退出 0、input-required 退出 6；无赢家且全部 timeout 退出 5
 （`value = { reason: "timeout", items }`）；存在失败退出 4（`CTL_WAIT_ANY_FAILED`，仍带
-`items`）。任一 `waitSession` 已 launch 后父信号中断返回 `unavailable` /
+`items`）。无 winner 时，任一 `waitSession` 已 launch 后父信号中断返回 `unavailable` /
 `CTL_INTERRUPTED`（130/143）并保留实际 `items`；launch 之前中断返回 `not-dispatched` /
 `CTL_INTERRUPTED`、`message: "Interrupted before dispatch."`、`value.items: []`，若执行阶段抛错
 还带 `value.admissionFailure: errorResult(error)`。launch 只表示本命令调用了 `waitSession`，不
-声称 Host dispatch 次数。`--compact` / `--no-output` 的逐目标语义与单目标 wait 相同。
+声称 Host dispatch 次数。已锁定的 winner 仍返回 winner 结果，顶层退出码按既有 `interrupted`
+优先规则取 130/143。`--compact` / `--no-output` 的逐目标语义与单目标 wait 相同。
 
 Native SDK 基础门槛仍为 `>=0.6.0`，但旧 SDK 的本地 transport 可能把单次官方 wait 截断在约
 300 秒的客户端 HTTP header 超时处。CLI 不拆分 wait、不重连重试，也不改变官方 stopping cut；

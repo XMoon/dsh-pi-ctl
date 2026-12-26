@@ -161,10 +161,11 @@ dsh-pi-ctl --json session snapshot "$SID"
   `completed`, or `cancelled-after-winner` / `cancelled-by-caller` only for explicit
   `NATIVE_READ_CANCELLED` / `NATIVE_READ_NOT_DISPATCHED` after the abort source is fixed.
   Exit 0 for idle winner, 6 for input-required, 5 for all-timeout, 4 for
-  `CTL_WAIT_ANY_FAILED` (items retained). A parent interrupt after launch is
+  `CTL_WAIT_ANY_FAILED` (items retained). With no winner, a parent interrupt after launch is
   `unavailable`/`CTL_INTERRUPTED` (130/143) with actual items; before launch it is
   `not-dispatched`/`CTL_INTERRUPTED`, message `"Interrupted before dispatch."`, `items:[]`
   and optional `admissionFailure`. Launch means `waitSession` was called, not Host dispatch.
+  A locked winner is still returned; existing `interrupted` exit precedence gives 130/143.
 - Old SDK long-wait limit: the basic >=0.6.0 contract does not include the Local long-wait
   transport fix; one official wait can hit the client HTTP header timeout around 300s. Do
   not split, reconnect or retry; use an actually released SDK containing that fix when needed.

@@ -360,6 +360,14 @@ test('compact is not applied to a non-ok wait result', () => {
   expect(body(result)).toEqual({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Wait generation expired.' })
 })
 
+test('wait --no-output leaves a non-ok result untouched and still uses maxMessages=1', () => {
+  const result = run(['wait', 'one', '--no-output', '--timeout-ms', '20'], { FIXTURE_WAIT_FAILURE: 'stale' })
+  expect(result.status).toBe(4)
+  expect(body(result)).toEqual({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Wait generation expired.' })
+  expect(scene.calls().filter(row => row.method === 'waitSession').map(row => row.args))
+    .toEqual([['one', { timeoutMs: 20, maxMessages: 1 }, true]])
+})
+
 test('wait --no-output uses maxMessages=1, keeps afterSeq, and rejects conflicts before attach', () => {
   const start = scene.calls().length
   for (const [reason, code] of [['idle', 0], ['timeout', 5], ['input-required', 6]]) {

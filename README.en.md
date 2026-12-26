@@ -267,11 +267,13 @@ or `cancelled-by-caller` only when the SDK explicitly returns `NATIVE_READ_CANCE
 `NATIVE_READ_NOT_DISPATCHED` after the abort source was fixed; real failures and completed
 results are retained. Exit 0 for an idle winner, 6 for input-required; with no winner and all
 timeouts exit 5 (`value = { reason: "timeout", items }`); any failure exits 4
-(`CTL_WAIT_ANY_FAILED`, retaining `items`). A parent interrupt after any `waitSession` is
-launched returns `unavailable` / `CTL_INTERRUPTED` (130/143) with actual `items`; before launch
+(`CTL_WAIT_ANY_FAILED`, retaining `items`). With no winner, a parent interrupt after any
+`waitSession` is launched returns `unavailable` / `CTL_INTERRUPTED` (130/143) with actual
+`items`; before launch
 it returns `not-dispatched` / `CTL_INTERRUPTED`, `message: "Interrupted before dispatch."`,
 `value.items: []`, plus `value.admissionFailure: errorResult(error)` if execution threw. Launch
-means this command called `waitSession`, not a Host dispatch count. `--compact` / `--no-output`
+means this command called `waitSession`, not a Host dispatch count. A locked winner is still
+returned; the existing `interrupted` exit precedence applies 130/143. `--compact` / `--no-output`
 apply the same per-target projection as single-target wait.
 
 The Native SDK floor remains `>=0.6.0`, but an old SDK's local transport may still cut one

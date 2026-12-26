@@ -95,28 +95,30 @@ test('wait-any interrupted during attach returns a zero-launch admission-bearing
 }, 12_000)
 
 test('wait-any interrupted during discovery settles the admission failure after unwind and attaches nothing', async () => {
-  await withWaitAny(['one'], [], { FIXTURE_BEFORE_ATTACH: 'pending' }, async api => {
-    await api.waitCall(row => row.method === 'beforeAttach.waiting')
-    api.interrupt('SIGINT')
-    await api.waitCall(row => row.method === 'beforeAttach.signal')
-    api.gate('release')
-    await api.waitCall(row => row.method === 'beforeAttach.released')
-    const result = await api.finish()
-    expect(result.code, result.stderr).toBe(130)
-    expect(result.signal).toBeNull()
-    expect(result.body).toMatchObject({
-      kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.',
-      value: { items: [], admissionFailure: { kind: 'error', code: 'CTL_FAILED' } },
+  for (const [signal, exit] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    await withWaitAny(['one'], [], { FIXTURE_BEFORE_ATTACH: 'pending' }, async api => {
+      await api.waitCall(row => row.method === 'beforeAttach.waiting')
+      api.interrupt(signal)
+      await api.waitCall(row => row.method === 'beforeAttach.signal')
+      api.gate('release')
+      await api.waitCall(row => row.method === 'beforeAttach.released')
+      const result = await api.finish()
+      expect(result.code, result.stderr).toBe(exit)
+      expect(result.signal).toBeNull()
+      expect(result.body).toMatchObject({
+        kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.',
+        value: { items: [], admissionFailure: { kind: 'error', code: 'CTL_FAILED' } },
+      })
+      expect(result.body.value.admissionFailure.message).toMatch(/abort/i)
+      const methods = methodsOf(result.calls)
+      expect(methods).toContain('beforeAttach.waiting')
+      expect(methods).toContain('beforeAttach.signal')
+      expect(methods).toContain('beforeAttach.released')
+      expect(methods).not.toContain('attach')
+      expect(methods).not.toContain('waitSession')
     })
-    expect(result.body.value.admissionFailure.message).toMatch(/abort/i)
-    const methods = methodsOf(result.calls)
-    expect(methods).toContain('beforeAttach.waiting')
-    expect(methods).toContain('beforeAttach.signal')
-    expect(methods).toContain('beforeAttach.released')
-    expect(methods).not.toContain('attach')
-    expect(methods).not.toContain('waitSession')
-  })
-}, 8000)
+  }
+}, 12_000)
 
 test('wait-any late-resolved attach after abort closes once without action and preserves the real admission failure', async () => {
   const previousHome = join(scene.root, 'previous-home')
