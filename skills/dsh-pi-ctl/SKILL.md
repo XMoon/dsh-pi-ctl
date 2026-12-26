@@ -58,12 +58,13 @@ dsh-pi-ctl --json session send "$SID" 'text'
 dsh-pi-ctl --json session wait "$SID" --timeout-ms 30000
 dsh-pi-ctl --json session resolve "$SID" "$REQUEST_ID"
 dsh-pi-ctl session follow "$SID"
+dsh-pi-ctl --json mcp list
 ```
 
 Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
 and `features["session.search.content"]` / `features["session.fork"]` /
-`features["file.list"]`. `sdk-present` means the root method
-exists, not that the index or a Host operation is available. Respect the actual
+`features["file.list"]` / `features["mcp.manager"]`. `sdk-present` means the root method
+exists (for `mcp.manager`, all three root MCP methods), not that the index or a Host operation is available. Respect the actual
 operation result; `sdk-missing` or `not-verified` is not authorization to
 install, upgrade, or substitute a different operation.
 
@@ -254,6 +255,21 @@ accepted. No persistent Profile/MCP changes are made. On acquisition failure
 do not fall back to an unscoped submission; preserve an unknown result
 (exit 3). On `NATIVE_CONTRIBUTION_LOST` (stale, exit 4) do not automatically
 reacquire. Detach releases local ownership, not proof of remote quiescence.
+
+### Host MCP manager
+
+These are root Host manager operations, separate from the per-handle
+`session interact --mcp-servers-file` scoped MCP declaration above.
+`mcp list` reads the Host MCP manager roster, including plugin-registered entries and
+retained cleanup records; `configured: false` is a retained cleanup record, not a config-source verdict.
+An unavailable roster is not an empty list. `mcp probe NAME` runs one independent Host
+probe (not dependent on the live connection) and passes the literal NAME directly; do not
+pre-filter with `mcp list`. Keep the probe outcome (`ok` and its fields) separate from
+`closeConfirmed` / optional `cleanupError`. `mcp restart NAME` requests one Host manager
+remount: admission only, not `connected`; re-read `mcp list` to observe state and never
+retry `unknown` (exit 3). It does not restart the Host or open or modify a Session; it
+does not edit global config or OAuth, and emits no credentials, commands, URLs, env or
+headers. A missing root method returns `CTL_SDK_CAPABILITY` (exit 4).
 
 ## Session and Workspace management
 
