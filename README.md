@@ -146,7 +146,7 @@ dsh-pi-ctl session list
 `doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
 也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host。
 `doctor --json` 的 `value.nativeCapabilities.baseline` 为 `admitted`、`incompatible`（基础 SDK 合同拒绝）或
-`not-verified`；`features["session.search.content"]` 为 `sdk-present`、`sdk-missing` 或 `not-verified`。
+`not-verified`；`features["session.search.content"]` 与 `features["session.fork"]` 均为 `sdk-present`、`sdk-missing` 或 `not-verified`。
 方法存在不代表内容索引已启用或 Host 业务可用；非 connected 仍退出 4，以实际业务结果为准。
 `doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
@@ -156,6 +156,7 @@ dsh-pi-ctl session list
 | --- | --- |
 | `session list` | Host 顺序的会话列表，可按 `--workspace ID`、`--running` / `--idle`、`--archived` / `--unarchived` 筛选 |
 | `session search <query> [--content\|--all]` | 默认搜索会话元数据，无需内容索引；可选内容搜索或两者 |
+| `session fork <id> [--at-seq <n>]` | 通过官方 `forkSession`，从最新或指定非负源序列 cut 创建新 Session；不打开或激活新目标 |
 | `session info <id>` | 被动读取会话元数据 |
 | `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
 | `session snapshot <id>` | 显式打开/持有一次 Session，读取完整当前快照并释放；projection 可能不可用 |
@@ -239,6 +240,14 @@ Host 路径原样传递，不解析为本机路径。不指定位置则使用 Ho
 Workspace 未确定时不创建 Session（`phase: "workspace"`），Session 创建失败时不回滚 Workspace。
 `workspace list` 返回官方 Workspace roster、成员关系及全局 archive/pin 集合；
 `workspace create /host/path` 创建或复用 Workspace。
+
+`session fork <id> [--at-seq <n>]` 通过官方 `forkSession` 从源 Session 的最新 cut
+或指定的非负源序列 cut 创建新 Session；`--at-seq` 必须是非负安全整数，否则在 attach
+前以退出码 2 拒绝。Host 负责校验源 cut、迁移与约束；CLI 不打开或激活新目标、不自动
+重命名、不重试。`committed` 返回真实新 `sessionId`；`published-with-error` 退出 3 并
+保留 `sessionId` 与可选 `workspaceId`；`unknown` 退出 3，不得重试。SDK 缺少
+`forkSession` 时返回 `CTL_SDK_CAPABILITY`（退出 4）；`doctor --json` 的
+`features["session.fork"]` 报告 `sdk-present` / `sdk-missing` / `not-verified`。
 
 `session rename ID TITLE`、`session archive ID`、`session unarchive ID`、
 `session cancel ID` 分别使用官方管理入口。archive 不删除会话、不停止活动；

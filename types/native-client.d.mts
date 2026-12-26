@@ -1,3 +1,334 @@
+//#region src/app/remote-process/native-client-interactions.d.ts
+type NativeInteractionMode = 'callbacks' | 'live-query';
+interface NativeInteractionRef {
+  readonly scopeId: string;
+  readonly instanceId: string;
+  readonly sessionId: string;
+  readonly kind: 'question' | 'approval';
+  readonly eventId: string;
+  readonly callId?: string;
+}
+interface NativeObservedQuestion {
+  readonly ref: NativeInteractionRef & {
+    readonly kind: 'question';
+  };
+  readonly timed?: boolean;
+  readonly questions: readonly NativeQuestionItem[];
+}
+interface NativeObservedApproval {
+  readonly ref: NativeInteractionRef & {
+    readonly kind: 'approval';
+  };
+  readonly toolName: string;
+  readonly reason?: string;
+  readonly displayReason?: {
+    readonly en: string;
+    readonly [locale: string]: string;
+  };
+}
+type NativeObservedInteraction = NativeObservedQuestion | NativeObservedApproval;
+interface NativeReadPendingInteractionsOptions {
+  readonly waitMs?: number;
+  readonly signal?: AbortSignal;
+}
+interface NativeObservedInteractionsSnapshot {
+  readonly completeness: 'observed-only';
+  readonly interactions: readonly NativeObservedInteraction[];
+}
+type NativeLiveApprovalDecision = 'allowed-once' | 'rejected';
+interface NativeRespondInteractionOptions {
+  readonly signal?: AbortSignal;
+}
+type NativeInteractionRespondResult = {
+  readonly kind: 'acknowledged-unconfirmed';
+  readonly eventId: string;
+} | {
+  readonly kind: 'not-observed';
+  readonly code: string;
+  readonly message: string;
+} | {
+  readonly kind: 'revoked';
+  readonly code: string;
+  readonly message: string;
+} | NativeNotDispatchedFailure | NativeRejectedFailure | NativeUnsupportedFailure | NativeUnavailableFailure | NativeStaleFailure | NativeClosedFailure | NativeUnknownFailure;
+//#endregion
+//#region src/app/remote-process/native-client-fork.d.ts
+interface NativeForkSessionOptions {
+  readonly atSeq?: number;
+  readonly signal?: AbortSignal;
+}
+interface NativeForkSessionValue {
+  readonly sessionId: string;
+}
+type NativeForkResult = {
+  readonly kind: 'committed';
+  readonly value: NativeForkSessionValue;
+} | {
+  readonly kind: 'published-with-error';
+  readonly sessionId: string;
+  readonly workspaceId?: string;
+  readonly code: string;
+  readonly message: string;
+} | NativeNotDispatchedFailure | NativeRejectedFailure | NativeUnsupportedFailure | NativeUnavailableFailure | NativeClosedFailure | NativeUnknownFailure;
+//#endregion
+//#region src/app/remote-process/native-client-files.d.ts
+/** One Host workspace directory path, never resolved against Client cwd. */
+interface NativeFileListInput {
+  readonly path: string;
+  readonly signal?: AbortSignal;
+}
+/** One direct child of the listed Host workspace directory. */
+interface NativeFileDirectoryEntry {
+  readonly name: string;
+  readonly type: 'file' | 'directory' | 'other';
+  readonly size?: number;
+}
+/** One detached official directory listing sample. */
+interface NativeFileDirectoryListing {
+  readonly path: string;
+  readonly entries: readonly NativeFileDirectoryEntry[];
+  readonly truncated: boolean;
+}
+//#endregion
+//#region src/app/remote-process/native-client-schedule.d.ts
+interface NativeScheduleDeliveryLimits {
+  readonly newSessionIntervalSeconds: number;
+}
+interface NativeScheduleDailyInput {
+  readonly time: string;
+  readonly time_zone: string;
+}
+interface NativeScheduleWeeklyInput {
+  readonly time: string;
+  readonly time_zone: string;
+  readonly weekdays: readonly number[];
+}
+interface NativeScheduleCronInput {
+  readonly expression: string;
+  readonly time_zone: string;
+}
+interface NativeScheduleLocalAtInput {
+  readonly date: string;
+  readonly time: string;
+  readonly time_zone: string;
+}
+type NativeScheduleAtInput = string | NativeScheduleLocalAtInput;
+type NativeScheduleTiming = {
+  readonly kind: 'after';
+  readonly after_seconds: number;
+} | {
+  readonly kind: 'at';
+  readonly at: NativeScheduleAtInput;
+} | {
+  readonly kind: 'every';
+  readonly every_seconds: number;
+} | {
+  readonly kind: 'daily';
+  readonly daily: NativeScheduleDailyInput;
+} | {
+  readonly kind: 'weekly';
+  readonly weekly: NativeScheduleWeeklyInput;
+} | {
+  readonly kind: 'cron';
+  readonly cron: NativeScheduleCronInput;
+} | {
+  readonly kind: 'rrule';
+  readonly rrule: string;
+};
+interface NativeScheduleSessionCreateSpec {
+  readonly cwd?: string;
+  readonly agentPreset?: string;
+}
+type NativeScheduleTargetRequest = {
+  readonly kind: 'session';
+  readonly sessionId: string;
+} | {
+  readonly kind: 'new_once';
+  readonly create?: NativeScheduleSessionCreateSpec;
+} | {
+  readonly kind: 'new';
+  readonly create?: NativeScheduleSessionCreateSpec;
+};
+type NativeScheduleTarget = {
+  readonly kind: 'session';
+  readonly sessionId: string;
+} | {
+  readonly kind: 'new_once';
+  readonly sessionId: string;
+  readonly create: NativeScheduleSessionCreateSpec;
+} | {
+  readonly kind: 'new';
+  readonly create: NativeScheduleSessionCreateSpec;
+};
+interface NativeScheduleDeliveryReceipt {
+  readonly scheduledAt: string;
+  readonly deliveredAt: string;
+  readonly messageId: string;
+  readonly targetSessionId: string;
+}
+interface NativeScheduleDeliveryRecord extends NativeScheduleDeliveryReceipt {
+  readonly prompt?: string;
+}
+interface NativeScheduleDeliveryRetentionBounds {
+  readonly days: number;
+  readonly records: number;
+}
+type NativeScheduleRecordBase = {
+  readonly id: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly scheduledAt: string;
+};
+type NativeScheduleRecord = (NativeScheduleRecordBase & {
+  readonly kind: 'after';
+  readonly afterSeconds: number;
+}) | (NativeScheduleRecordBase & {
+  readonly kind: 'at';
+}) | (NativeScheduleRecordBase & {
+  readonly kind: 'every';
+  readonly everySeconds: number;
+}) | (NativeScheduleRecordBase & {
+  readonly kind: 'daily';
+  readonly time: string;
+  readonly timeZone: string;
+}) | (NativeScheduleRecordBase & {
+  readonly kind: 'weekly';
+  readonly time: string;
+  readonly timeZone: string;
+  readonly weekdays: readonly number[];
+}) | (NativeScheduleRecordBase & {
+  readonly kind: 'cron';
+  readonly expression: string;
+  readonly timeZone: string;
+}) | (NativeScheduleRecordBase & {
+  readonly kind: 'rrule';
+  readonly rrule: string;
+});
+type NativeScheduleCatalogEntry = NativeScheduleRecord & {
+  readonly target: NativeScheduleTarget;
+  readonly involvedSessionIds: readonly string[];
+  readonly status: 'active' | 'paused' | 'ended';
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+  readonly executionActive?: true;
+  readonly deliveryFloorEndsAt?: string;
+  readonly lastDelivery?: NativeScheduleDeliveryReceipt;
+};
+interface NativeScheduleListInput extends NativeReadOptions {
+  readonly active?: boolean;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+interface NativeScheduleListResult {
+  readonly items: readonly NativeScheduleCatalogEntry[];
+  readonly shown: number;
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
+}
+interface NativeScheduleHistoryInput extends NativeReadOptions {
+  readonly limit: number;
+  readonly before?: string;
+}
+interface NativeScheduleHistoryPage {
+  readonly id: string;
+  readonly records: readonly NativeScheduleDeliveryRecord[];
+  readonly earlierRecordsUnavailable: boolean;
+  readonly earlierRecordsPruned: boolean;
+  readonly retention: NativeScheduleDeliveryRetentionBounds;
+  readonly nextBefore?: string;
+}
+interface NativeScheduleCreateInput extends NativeReadOptions {
+  readonly title: string;
+  readonly prompt: string;
+  readonly timing: NativeScheduleTiming;
+  readonly target?: NativeScheduleTargetRequest;
+}
+interface NativeSchedulePatch {
+  readonly title?: string;
+  readonly prompt?: string;
+  readonly timing?: NativeScheduleTiming;
+  readonly target?: NativeScheduleTargetRequest;
+  readonly active?: boolean;
+}
+interface NativeScheduleEditInput extends NativeReadOptions {
+  readonly patch: NativeSchedulePatch;
+  readonly expectedUpdatedAt?: string | null;
+}
+type NativeScheduleCreateResult = NativeMutationResult<NativeScheduleCatalogEntry> | NativeNotDispatchedFailure;
+type NativeScheduleEditResult = NativeMutationResult<NativeScheduleCatalogEntry> | NativeNotDispatchedFailure;
+type NativeScheduleRunResult = NativeAdmissionResult<NativeScheduleCatalogEntry> | NativeNotDispatchedFailure;
+//#endregion
+//#region src/app/remote-process/native-client-mcp.d.ts
+/** Transport closure and local cleanup reported independently. */
+interface NativeMcpCloseResult {
+  readonly closeConfirmed: boolean;
+  readonly cleanupError?: string;
+}
+type NativeMcpAuthorizationReason = 'missing' | 'expired' | 'binding' | 'rejected' | 'scope';
+type NativeMcpServerStatus = {
+  readonly state: 'disabled';
+} | {
+  readonly state: 'closed';
+  readonly result: NativeMcpCloseResult;
+} | {
+  readonly state: 'waiting-credentials';
+  readonly lastError: string;
+} | {
+  readonly state: 'waiting-authorization';
+  readonly reason: NativeMcpAuthorizationReason;
+  readonly lastError: string;
+} | {
+  readonly state: 'connecting';
+  readonly attempt: number;
+} | {
+  readonly state: 'connected';
+  readonly toolCount: number;
+  readonly connectedAt: number;
+} | {
+  readonly state: 'reconnecting';
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly nextRetryAtMs: number;
+  readonly lastError: string;
+} | {
+  readonly state: 'failed';
+  readonly reason: 'load';
+  readonly lastError: string;
+} | {
+  readonly state: 'failed';
+  readonly reason: 'cleanup';
+  readonly result: NativeMcpCloseResult;
+} | {
+  readonly state: 'failed';
+  readonly reason: 'gave-up' | 'reconnect-disabled' | 'unclosed-generation';
+  readonly lastError?: string;
+};
+/** Deliberately excludes OAuth authorization, configuration source, env, headers, command, URL and credentials. */
+interface NativeMcpServerView {
+  readonly name: string;
+  readonly configured: boolean;
+  readonly status: NativeMcpServerStatus;
+}
+interface NativeMcpProbeSuccess {
+  readonly ok: true;
+  readonly serverInfo?: {
+    readonly name: string;
+    readonly version: string;
+  };
+  readonly toolNames: readonly string[];
+  readonly truncated: boolean;
+  readonly durationMs: number;
+}
+interface NativeMcpProbeFailure {
+  readonly ok: false;
+  readonly stage: 'connect' | 'list';
+  readonly message: string;
+  readonly durationMs: number;
+}
+type NativeMcpProbeResult = (NativeMcpProbeSuccess | NativeMcpProbeFailure) & NativeMcpCloseResult;
+type NativeMcpRestartResult = NativeAdmissionResult<undefined> | NativeNotDispatchedFailure;
+//#endregion
 //#region src/runtime/remote/pi-tui-native-contributions-types.d.ts
 /**
  * The public DTOs of the private Native scoped-contribution surface.
@@ -274,6 +605,13 @@ interface NativeAttachOptions {
   readonly expectedScopeId?: string;
   readonly expectedInstanceId?: string;
   readonly signal?: AbortSignal;
+  /**
+   * Interaction delivery mode for this Native Client root. The default
+   * `'callbacks'` mode keeps the existing onQuestion/onApproval receiver.
+   * `'live-query'` mounts the query/respond receiver instead and is mutually
+   * exclusive with onQuestion/onApproval.
+   */
+  readonly interactionMode?: NativeInteractionMode;
   readonly onQuestion?: (request: NativeQuestionRequest) => Promise<NativeQuestionAnswer>;
   readonly onApproval?: (request: NativeApprovalRequest) => Promise<NativeApprovalOutcome>;
 }
@@ -293,7 +631,7 @@ interface NativeSessionSummary {
   readonly blank: boolean;
   readonly updatedAt: number;
   readonly parentSessionId?: string;
-  readonly origin?: 'subagent';
+  readonly origin?: 'subagent' | 'side' | 'rewind';
   readonly formatStatus?: 'current' | 'migration-required';
 }
 interface NativeHistoryOptions {
@@ -370,7 +708,7 @@ interface NativeSessionInfo {
   readonly cwd?: string;
   readonly parentSessionId?: string;
   readonly isSeeded: boolean;
-  readonly origin?: 'subagent';
+  readonly origin?: 'subagent' | 'side' | 'rewind';
   readonly delegationDepth?: number;
   readonly agentPreset?: string;
 }
@@ -858,6 +1196,9 @@ interface NativeSession {
   skills(): Promise<NativeReadResult<readonly NativeSkillDescriptor[]>>;
   command(input: NativeCommandInput): Promise<NativeCommandOutcome>;
   observeSubagents(listener: (result: NativeReadResult<NativeSubagentSnapshot>) => void): () => void;
+  readPendingInteractions(options?: NativeReadPendingInteractionsOptions): Promise<NativeCancellableReadResult<NativeObservedInteractionsSnapshot>>;
+  answerQuestion(ref: NativeInteractionRef, answer: NativeQuestionAnswer, options?: NativeRespondInteractionOptions): Promise<NativeInteractionRespondResult>;
+  respondApproval(ref: NativeInteractionRef, decision: NativeLiveApprovalDecision, options?: NativeRespondInteractionOptions): Promise<NativeInteractionRespondResult>;
   close(): Promise<void>;
 }
 interface NativeClient {
@@ -871,6 +1212,18 @@ interface NativeClient {
   listWorkspaces(): Promise<NativeReadResult<NativeWorkspaceRoster>>;
   readSession(sessionId: string, options?: NativeRootHistoryOptions): Promise<NativeCancellableReadResult<NativeHistoryPage>>;
   readFile(sessionId: string, input: NativeFileReadInput): Promise<NativeCancellableReadResult<NativeFileBytes>>;
+  listFiles(sessionId: string, input: NativeFileListInput): Promise<NativeCancellableReadResult<NativeFileDirectoryListing>>;
+  readScheduleDeliveryLimits(options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeScheduleDeliveryLimits>>;
+  scheduleCatalog(options?: NativeReadOptions): Promise<NativeCancellableReadResult<readonly NativeScheduleCatalogEntry[]>>;
+  listSchedules(input?: NativeScheduleListInput): Promise<NativeCancellableReadResult<NativeScheduleListResult>>;
+  readSchedule(scheduleId: string, options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeScheduleCatalogEntry>>;
+  readScheduleHistory(scheduleId: string, input: NativeScheduleHistoryInput): Promise<NativeCancellableReadResult<NativeScheduleHistoryPage>>;
+  createSchedule(input: NativeScheduleCreateInput): Promise<NativeScheduleCreateResult>;
+  editSchedule(scheduleId: string, input: NativeScheduleEditInput): Promise<NativeScheduleEditResult>;
+  runSchedule(scheduleId: string, options?: NativeReadOptions): Promise<NativeScheduleRunResult>;
+  listMcpServers(options?: NativeReadOptions): Promise<NativeCancellableReadResult<readonly NativeMcpServerView[]>>;
+  probeMcpServer(name: string, options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeMcpProbeResult>>;
+  restartMcpServer(name: string, options?: NativeReadOptions): Promise<NativeMcpRestartResult>;
   readAttachment(sessionId: string, attachment: NativeImageAttachmentRef, options?: {
     readonly signal?: AbortSignal;
   }): Promise<NativeCancellableReadResult<NativeStoredImage>>;
@@ -890,6 +1243,7 @@ interface NativeClient {
     readonly sessionId?: string;
     readonly agentPreset?: string;
   }): Promise<NativeCreateResult>;
+  forkSession(sourceSessionId: string, options?: NativeForkSessionOptions): Promise<NativeForkResult>;
   setSessionArchived(sessionId: string, archived: boolean): Promise<NativeMutationResult<NativeSessionArchiveResult>>;
   readSubagentModelSettings(options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeSubagentModelSettings>>;
   setSubagentModelSettings(input: NativeSubagentModelSettingsInput): Promise<NativeSubagentModelSettingsMutationResult>;
@@ -903,4 +1257,4 @@ interface NativeClient {
 }
 declare function attachNativeClient(options: NativeAttachOptions): Promise<NativeClient>;
 //#endregion
-export { NATIVE_CLIENT_API_VERSION, NativeAdmissionResult, NativeApprovalOutcome, NativeApprovalRequest, NativeAttachOptions, NativeCancellableReadResult, NativeClient, NativeClientStatus, NativeClosedFailure, NativeCommandAttachment, NativeCommandDescriptor, NativeCommandExecution, NativeCommandInput, NativeCommandOutcome, NativeCommandResult, NativeConfigurationMutationFailure, NativeConfigurationMutationResult, NativeConfigurationUnknownFailure, NativeContextPressure, NativeCreateResult, NativeDarwinKernelIdentity, NativeFailure, NativeFileAttachmentRef, NativeFileBytes, NativeFileReadInput, NativeHistoryOptions, NativeHistoryPage, NativeHostIdentity, NativeHostKernelIdentity, NativeImageAttachmentRef, NativeJob, NativeJobChunk, NativeJobFollowFrame, NativeJsonValue, NativeLiveChunkEvent, NativeLocalizedText, NativeModelCatalog, NativeModelSelection, NativeModelSelectionProjection, NativeMutationFailure, NativeMutationResult, NativeNotDispatchedFailure, NativeOpenResult, NativeOpenSessionOptions, NativePendingSubmission, NativePermissionCatalog, NativePermissionSelection, NativePlanProjection, NativePolicySide, NativePresetRoster, NativePromptFailure, NativePromptInput, NativePromptPart, NativePromptResolution, NativePromptResolutionOptions, NativePromptResolutionResult, NativePromptResult, NativeQuestionAnswer, NativeQuestionIntent, NativeQuestionItem, NativeQuestionOption, NativeQuestionRequest, NativeQueueAction, NativeReadFailure, NativeReadOptions, NativeReadResult, NativeRejectedFailure, NativeRootHistoryOptions, type NativeScopedMcpEntry, type NativeScopedMcpServer, NativeSession, NativeSessionArchiveResult, NativeSessionChange, NativeSessionConfiguration, NativeSessionEvent, NativeSessionEventEntry, NativeSessionHistoryWindow, NativeSessionInfo, NativeSessionPolicyRead, NativeSessionProjections, NativeSessionQueuedItem, NativeSessionSearchResult, NativeSessionSnapshot, NativeSessionState, NativeSessionSummary, NativeSessionView, NativeSessionWaitResult, NativeSkillDescriptor, NativeStaleFailure, NativeStoredImage, NativeSubagentAllowedModelRoute, NativeSubagentEntry, NativeSubagentModelSelection, NativeSubagentModelSettings, NativeSubagentModelSettingsExpected, NativeSubagentModelSettingsInput, NativeSubagentModelSettingsMutationResult, NativeSubagentSnapshot, NativeTokenUsage, NativeUnavailableFailure, NativeUnknownFailure, NativeUnknownRequestedFailure, NativeUnsupportedFailure, NativeUserQuestionProjection, NativeWaitOptions, NativeWorkspace, NativeWorkspaceCreateResult, NativeWorkspaceRoster, NativeWorkspaceSummary, attachNativeClient };
+export { NATIVE_CLIENT_API_VERSION, NativeAdmissionResult, NativeApprovalOutcome, NativeApprovalRequest, NativeAttachOptions, NativeCancellableReadResult, NativeClient, NativeClientStatus, NativeClosedFailure, NativeCommandAttachment, NativeCommandDescriptor, NativeCommandExecution, NativeCommandInput, NativeCommandOutcome, NativeCommandResult, NativeConfigurationMutationFailure, NativeConfigurationMutationResult, NativeConfigurationUnknownFailure, NativeContextPressure, NativeCreateResult, NativeDarwinKernelIdentity, NativeFailure, NativeFileAttachmentRef, NativeFileBytes, type NativeFileDirectoryEntry, type NativeFileDirectoryListing, type NativeFileListInput, NativeFileReadInput, type NativeForkResult, type NativeForkSessionOptions, type NativeForkSessionValue, NativeHistoryOptions, NativeHistoryPage, NativeHostIdentity, NativeHostKernelIdentity, NativeImageAttachmentRef, type NativeInteractionMode, type NativeInteractionRef, type NativeInteractionRespondResult, NativeJob, NativeJobChunk, NativeJobFollowFrame, NativeJsonValue, type NativeLiveApprovalDecision, NativeLiveChunkEvent, NativeLocalizedText, type NativeMcpAuthorizationReason, type NativeMcpCloseResult, type NativeMcpProbeFailure, type NativeMcpProbeResult, type NativeMcpProbeSuccess, type NativeMcpRestartResult, type NativeMcpServerStatus, type NativeMcpServerView, NativeModelCatalog, NativeModelSelection, NativeModelSelectionProjection, NativeMutationFailure, NativeMutationResult, NativeNotDispatchedFailure, type NativeObservedApproval, type NativeObservedInteraction, type NativeObservedInteractionsSnapshot, type NativeObservedQuestion, NativeOpenResult, NativeOpenSessionOptions, NativePendingSubmission, NativePermissionCatalog, NativePermissionSelection, NativePlanProjection, NativePolicySide, NativePresetRoster, NativePromptFailure, NativePromptInput, NativePromptPart, NativePromptResolution, NativePromptResolutionOptions, NativePromptResolutionResult, NativePromptResult, NativeQuestionAnswer, NativeQuestionIntent, NativeQuestionItem, NativeQuestionOption, NativeQuestionRequest, NativeQueueAction, NativeReadFailure, NativeReadOptions, type NativeReadPendingInteractionsOptions, NativeReadResult, NativeRejectedFailure, type NativeRespondInteractionOptions, NativeRootHistoryOptions, type NativeScheduleAtInput, type NativeScheduleCatalogEntry, type NativeScheduleCreateInput, type NativeScheduleCreateResult, type NativeScheduleCronInput, type NativeScheduleDailyInput, type NativeScheduleDeliveryLimits, type NativeScheduleDeliveryReceipt, type NativeScheduleDeliveryRecord, type NativeScheduleDeliveryRetentionBounds, type NativeScheduleEditInput, type NativeScheduleEditResult, type NativeScheduleHistoryInput, type NativeScheduleHistoryPage, type NativeScheduleListInput, type NativeScheduleListResult, type NativeScheduleLocalAtInput, type NativeSchedulePatch, type NativeScheduleRecord, type NativeScheduleRunResult, type NativeScheduleSessionCreateSpec, type NativeScheduleTarget, type NativeScheduleTargetRequest, type NativeScheduleTiming, type NativeScheduleWeeklyInput, type NativeScopedMcpEntry, type NativeScopedMcpServer, NativeSession, NativeSessionArchiveResult, NativeSessionChange, NativeSessionConfiguration, NativeSessionEvent, NativeSessionEventEntry, NativeSessionHistoryWindow, NativeSessionInfo, NativeSessionPolicyRead, NativeSessionProjections, NativeSessionQueuedItem, NativeSessionSearchResult, NativeSessionSnapshot, NativeSessionState, NativeSessionSummary, NativeSessionView, NativeSessionWaitResult, NativeSkillDescriptor, NativeStaleFailure, NativeStoredImage, NativeSubagentAllowedModelRoute, NativeSubagentEntry, NativeSubagentModelSelection, NativeSubagentModelSettings, NativeSubagentModelSettingsExpected, NativeSubagentModelSettingsInput, NativeSubagentModelSettingsMutationResult, NativeSubagentSnapshot, NativeTokenUsage, NativeUnavailableFailure, NativeUnknownFailure, NativeUnknownRequestedFailure, NativeUnsupportedFailure, NativeUserQuestionProjection, NativeWaitOptions, NativeWorkspace, NativeWorkspaceCreateResult, NativeWorkspaceRoster, NativeWorkspaceSummary, attachNativeClient };

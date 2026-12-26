@@ -171,7 +171,7 @@ dsh-pi-ctl session list
 of Native/Host readiness. It does not select or save a Profile, contact the
 network or start a Host. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
 `incompatible` (base SDK contract refusal), or `not-verified`; its
-`features["session.search.content"]` is `sdk-present`, `sdk-missing`, or
+`features["session.search.content"]` and `features["session.fork"]` are `sdk-present`, `sdk-missing`, or
 `not-verified`. Method presence is not proof of index or Host business
 availability; a disconnected carrier still exits 4. Use the actual operation result.
 `doctor --online` explicitly checks release
@@ -183,6 +183,7 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | --- | --- |
 | `session list` | Sessions in Host order; filter by `--workspace ID`, `--running` / `--idle`, `--archived` / `--unarchived` |
 | `session search <query> [--content\|--all]` | Metadata search without a content index; optionally search content or both |
+| `session fork <id> [--at-seq <n>]` | Official `forkSession` from the latest or an explicit non-negative source cut; does not open or activate the new target |
 | `session info <id>` | Passive Session metadata |
 | `session status <id>` | Passive active/running/queue/cursor/pendingInput |
 | `session snapshot <id>` | Open/retain one Session, read its complete current snapshot, then release; projections may be unavailable |
@@ -286,6 +287,17 @@ the committed Workspace result in `workspace`; an unresolved Workspace
 roll back a Workspace commit.
 `workspace list` returns the official registry, membership and global
 archive/pin sets; `workspace create /host/path` creates or reuses a Workspace.
+
+`session fork <id> [--at-seq <n>]` calls the official `forkSession` to create a new
+Session from the source Session's latest cut or an explicit non-negative source
+sequence cut; `--at-seq` must be a non-negative safe integer or the command fails
+with exit 2 before attach. The Host validates the source cut, migration and
+constraints; the CLI does not open or activate the new target, auto-rename it,
+or retry. `committed` returns the actual new `sessionId`; `published-with-error`
+exits 3 and retains `sessionId` and optional `workspaceId`; `unknown` exits 3
+and must not be retried. A missing `forkSession` returns `CTL_SDK_CAPABILITY`
+(exit 4); `doctor --json` reports `features["session.fork"]` as `sdk-present`,
+`sdk-missing`, or `not-verified`.
 
 `session rename ID TITLE`, `session archive ID`, `session unarchive ID`
 and `session cancel ID` use the official management routes. Archive neither

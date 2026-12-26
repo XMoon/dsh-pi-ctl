@@ -80,6 +80,120 @@ test('partial Session publication and unknown create retain identity and never r
   expect(operations()).toEqual(Array(2).fill({ method: 'createSession', args: [{ sessionId: 'requested' }] }))
 })
 
+test('Session fork forwards the exact source id, optional cut and AbortSignal without opening either Session', () => {
+  for (const [flags, options] of [
+    [[], {}],
+    [['--at-seq', '0'], { atSeq: 0 }],
+    [['--at-seq', '12'], { atSeq: 12 }],
+  ]) {
+    const result = run(['session', 'fork', 'one', ...flags])
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(body(result)).toEqual({ kind: 'committed', value: { sessionId: 'forked' } })
+    expect(operations().at(-1)).toEqual({ method: 'forkSession', args: ['one', options, true] })
+  }
+  expect(operations()).toEqual([
+    { method: 'forkSession', args: ['one', {}, true] },
+    { method: 'forkSession', args: ['one', { atSeq: 0 }, true] },
+    { method: 'forkSession', args: ['one', { atSeq: 12 }, true] },
+  ])
+  expect(scene.calls().filter(row => ['openSession', 'listWorkspaces'].includes(row.method))).toEqual([])
+})
+
+test('Session fork validates its source id and sequence before attaching', () => {
+  for (const args of [
+    ['session', 'fork', ' '],
+    ['session', 'fork', 'one', '--at-seq', '-1'],
+    ['session', 'fork', 'one', '--at-seq', '1.5'],
+    ['session', 'fork', 'one', '--at-seq', 'abc'],
+  ]) {
+    const result = run(args)
+    expect(result.status, args.join(' ') + result.stdout + result.stderr).toBe(2)
+    expect(body(result)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('a missing forkSession returns CTL_SDK_CAPABILITY without disturbing existing Session routes', () => {
+  const fork = run(['session', 'fork', 'one'], { FIXTURE_FORK: 'missing' })
+  expect(fork.status, fork.stdout + fork.stderr).toBe(4)
+  expect(body(fork)).toEqual({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: 'Installed Native Client does not support forkSession' })
+  const list = run(['session', 'list'], { FIXTURE_FORK: 'missing' })
+  expect(list.status, list.stdout + list.stderr).toBe(0)
+  expect(body(list)).toMatchObject({ kind: 'ok', value: [{ sessionId: 'one' }] })
+  expect(operations()).toEqual([{ method: 'listSessions', args: [] }])
+  expect(scene.calls().filter(row => row.method === 'attach')).toHaveLength(2)
+})
+
+test('fork preserves partial, unknown and rejected outcomes without retry or Session open', () => {
+  for (const [mode, exit, receipt] of [
+    ['partial', 3, { kind: 'published-with-error', sessionId: 'forked-partial', workspaceId: 'ws-partial', code: 'session/fork-workspace-attach-failed', message: 'Forked Session published without a Workspace attachment' }],
+    ['unknown', 3, { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }],
+    ['rejected', 1, { kind: 'rejected', code: 'session/not-found', message: 'Not found' }],
+  ]) {
+    const result = run(['session', 'fork', 'one'], { FIXTURE_FORK: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result)).toEqual(receipt)
+  }
+  expect(operations()).toEqual(Array(3).fill({ method: 'forkSession', args: ['one', {}, true] }))
+  expect(scene.calls().filter(row => ['openSession', 'listWorkspaces'].includes(row.method))).toEqual([])
+})
+
+test('stdout EPIPE after fork preserves the complete committed or partial receipt', async () => {
+  for (const [env, exit, receipt] of [
+    [{ FIXTURE_FORK: 'wait-input' }, 0, { kind: 'committed', value: { sessionId: 'forked' } }],
+    [{ FIXTURE_FORK: 'wait-input', FIXTURE_FORK_RESULT: 'partial' }, 3, { kind: 'published-with-error', sessionId: 'forked-partial', workspaceId: 'ws-partial', code: 'session/fork-workspace-attach-failed', message: 'Forked Session published without a Workspace attachment' }],
+  ]) {
+    const start = scene.calls().length
+    const child = scene.start(['--config', scene.config, '--json', 'session', 'fork', 'one'], env)
+    const exited = once(child, 'close')
+    let stderr = ''
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    try {
+      const deadline = Date.now() + 3000
+      while (!scene.calls().slice(start).some(row => row.method === 'forkSession')) {
+        if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('fork not reached: ' + stderr)
+        await delay(10)
+      }
+      child.stdout.destroy()
+      child.stdin.end('release')
+      const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('fork not settled: ' + stderr) })])
+      expect(code, stderr).toBe(exit)
+      expect(signal).toBeNull()
+      expect(stderr).toContain('EPIPE')
+      expect(stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse)).toContainEqual(receipt)
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exited
+    }
+  }
+}, 8000)
+
+test('SIGINT during fork propagates the AbortSignal and preserves unknown over the signal exit', async () => {
+  const start = scene.calls().length
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'fork', 'one'], { FIXTURE_FORK: 'wait-abort' })
+  const exited = once(child, 'close')
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!scene.calls().slice(start).some(row => row.method === 'forkSession')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('fork not reached: ' + stderr)
+      await delay(10)
+    }
+    scene.interrupt(child)
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('fork not settled: ' + stderr) })])
+    expect(code, stdout + stderr).toBe(3)
+    expect(signal).toBeNull()
+    expect(JSON.parse(stdout)).toMatchObject({ kind: 'unknown' })
+    expect(scene.calls().slice(start).map(row => row.method)).toEqual(['attach', 'forkSession', 'fork.aborted', 'close'])
+    expect(scene.calls().slice(start)[1].args).toEqual(['one', {}, true])
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
+
 test('a rejected Session after Workspace commit retains the complete Workspace receipt on stdout EPIPE', async () => {
   const path = '/host/project'
   const child = scene.start(['--config', scene.config, '--json', 'session', 'create', '--cwd', path, '--id', 'requested'], { FIXTURE_CREATE: 'rejected-after-input' })
