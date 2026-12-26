@@ -130,3 +130,49 @@ test('subagent list and follow retain whole official descendant snapshots and re
   ])
   expect(operations().map(row => row.method)).toEqual(Array(2).fill(['openSession', 'observeSubagents', 'subagents.unsubscribe', 'session.close']).flat())
 })
+
+test('subagent list --running keeps running children and diagnostics across parent availability and failures', () => {
+  const full = run(['subagent', 'list', 'one'], { FIXTURE_SUBAGENTS: 'mixed' })
+  expect(full.status, full.stdout + full.stderr).toBe(0)
+  expect(body(full)).toEqual({ kind: 'ok', value: {
+    parentSessionId: 'one', parentAvailable: true,
+    descendants: [
+      { kind: 'child', id: 'running-child', mode: 'continuable', activity: 'running', hasChildren: false, parentId: 'one', depth: 1 },
+      { kind: 'child', id: 'inactive-child', mode: 'continuable', activity: 'inactive', hasChildren: false, parentId: 'one', depth: 1 },
+      { kind: 'diagnostic', id: 'diagnostic-child', reason: 'unavailable', parentId: 'one', depth: 1 },
+    ],
+  } })
+  const filtered = run(['subagent', 'list', 'one', '--running'], { FIXTURE_SUBAGENTS: 'mixed' })
+  expect(filtered.status, filtered.stdout + filtered.stderr).toBe(0)
+  expect(body(filtered)).toEqual({ kind: 'ok', value: {
+    parentSessionId: 'one', parentAvailable: true,
+    descendants: [
+      { kind: 'child', id: 'running-child', mode: 'continuable', activity: 'running', hasChildren: false, parentId: 'one', depth: 1 },
+      { kind: 'diagnostic', id: 'diagnostic-child', reason: 'unavailable', parentId: 'one', depth: 1 },
+    ],
+  } })
+  const unavailableParent = run(['subagent', 'list', 'one', '--running'], { FIXTURE_SUBAGENTS: 'parent-unavailable' })
+  expect(unavailableParent.status).toBe(0)
+  expect(body(unavailableParent).value.parentAvailable).toBe(false)
+  expect(body(unavailableParent).value.descendants.map(row => row.id)).toEqual(['running-child', 'diagnostic-child'])
+  const failed = run(['subagent', 'list', 'one', '--running'], { FIXTURE_SUBAGENTS: 'stale' })
+  expect(failed.status, failed.stdout + failed.stderr).toBe(4)
+  expect(body(failed)).toEqual({ kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Lost generation' })
+  expect(operations().filter(row => row.method === 'observeSubagents')).toHaveLength(4)
+  expect(operations().filter(row => row.method === 'subagents.unsubscribe')).toHaveLength(4)
+  expect(operations().filter(row => row.method === 'session.close')).toHaveLength(4)
+})
+
+test('subagent follow does not accept --running and keeps its full snapshot stream', () => {
+  const rejected = run(['subagent', 'follow', 'one', '--running'])
+  expect(rejected.status, rejected.stdout + rejected.stderr).toBe(2)
+  expect(body(rejected)).toMatchObject({ kind: 'error', code: 'commander.unknownOption' })
+  expect(scene.calls()).toEqual([])
+  const follow = run(['subagent', 'follow', 'one'], { FIXTURE_SUBAGENTS: 'follow' })
+  expect(follow.status).toBe(4)
+  expect(frames(follow)).toMatchObject([
+    { type: 'snapshot', value: { descendants: [{ id: 'child', activity: 'running' }] } },
+    { type: 'snapshot', value: { descendants: [{ id: 'child', activity: 'inactive' }] } },
+    { type: 'error', result: { kind: 'stale' } },
+  ])
+})

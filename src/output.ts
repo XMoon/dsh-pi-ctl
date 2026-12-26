@@ -8,13 +8,18 @@ export type Result = {
   readonly requestId?: string
   readonly result?: { readonly kind: string }
   readonly workspace?: unknown
+  readonly phase?: string
+  readonly sessionId?: string
+  readonly creation?: { readonly kind: string }
 }
 
 export function isWriteReceipt(result: Result | undefined): boolean {
-  return result !== undefined && (result.workspace !== undefined || [
-    'accepted', 'committed', 'confirmed', 'completed', 'published-with-error',
-    'accepted-unverified', 'acknowledged-unconfirmed', 'unknown',
-  ].includes(result.kind))
+  return result !== undefined && (result.workspace !== undefined
+    || (result.phase === 'rename' && result.creation?.kind === 'committed')
+    || [
+      'accepted', 'committed', 'confirmed', 'completed', 'published-with-error',
+      'accepted-unverified', 'acknowledged-unconfirmed', 'unknown',
+    ].includes(result.kind))
 }
 
 export function exitFor(result: Result): number {

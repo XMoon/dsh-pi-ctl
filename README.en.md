@@ -169,12 +169,11 @@ dsh-pi-ctl session list
 
 `doctor` reports local runtime and Profile installation facts independently
 of Native/Host readiness. It does not select or save a Profile, contact the
-network or start a Host. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
+network, start a Host, or open a Session. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
 `incompatible` (base SDK contract refusal), or `not-verified`; its
-`features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]`, `features["mcp.manager"]` and `features["schedule"]` are `sdk-present`, `sdk-missing`, or
+`features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]`, `features["mcp.manager"]` and `features["schedule"]` are 5 root feature probes, each `sdk-present`, `sdk-missing`, or
 `not-verified`. `mcp.manager` is `sdk-present` only when all three root
-methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions; `schedule` requires all eight Schedule root methods. Method presence is not proof of index or Host business
-availability; a disconnected carrier still exits 4. Use the actual operation result.
+methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions; `schedule` requires all eight Schedule root methods. These probes only check SDK method presence (`sdk-present`), not Host readiness or business/index availability. Owned-handle capabilities such as live-query interaction methods are not probed by `doctor`; the actual invocation adjudicates them and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. A disconnected carrier still exits 4. Use the actual operation result. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and a member Session.
 `doctor --online` explicitly checks release
 compatibility; `host status` returns authenticated Host identity and carrier state.
 
@@ -365,16 +364,35 @@ and do not support X1-C cross-process continued Question responses.
 
 ## Session and Workspace management
 
-`session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID]`
+`session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID] [--title TEXT]`
 creates a Session. With `--cwd`, the Host canonicalizes the path and creates
 or reuses its Workspace, then creates a member Session. Host paths are passed
 verbatim, not resolved against the CLI filesystem. Without a location, the Host
 chooses its default without a membership guarantee. The cwd JSON result retains
 the committed Workspace result in `workspace`; an unresolved Workspace
 (`phase: "workspace"`) prevents Session creation. Session failure does not
-roll back a Workspace commit.
-`workspace list` returns the official registry, membership and global
-archive/pin sets; `workspace create /host/path` creates or reuses a Workspace.
+roll back a Workspace commit. `--title` is validated as nonempty before attach;
+only after the original create returns `committed` does the same Client call one
+owned rename for the actual `sessionId` (which may differ from `--id`): archive
+admission still applies, only that actual Session is opened, and there is no
+retry or rollback. A committed rename returns `value: { sessionId, title, seq }`
+(Host-normalized title/seq) and optional `workspace`; any non-committed rename
+retains its original kind/code/message plus `phase: "rename"`, `sessionId`,
+`creation` (the original committed create receipt) and optional `workspace`,
+with that rename result's exit code (`unknown` 3 takes precedence over a signal).
+A phase-2 throw also retains `phase`/`sessionId`/`creation` and optional
+`workspace`, using the original `errorExit` classification. Omitting `--title`
+leaves the route, RPC count and receipt shape unchanged. On stdout EPIPE, a
+`phase: "rename"` result with `creation.kind === "committed"` is treated as a
+write receipt on stderr.
+`workspace list [--path <host-path>] [--no-sessions]` returns the official
+registry, membership and global archive/pin sets. `--path` is validated before
+attach as an absolute Host path (no resolve, case-fold, stat or normalization)
+and matched as an exact string against the official `item.path`; no match yields
+`items: []`. `--no-sessions` projects each item to
+`{ workspaceId, path, title, sessionCount }` (`item.sessionIds.length`). Global
+`archivedSessionIds` / `pinnedSessionIds` stay verbatim and are never filtered.
+`workspace create /host/path` creates or reuses a Workspace.
 
 `session fork <id> [--at-seq <n>]` calls the official `forkSession` to create a new
 Session from the source Session's latest cut or an explicit non-negative source
@@ -417,9 +435,13 @@ bytes; not an exact truncation). Both retain absolute UTF-8 offsets, next,
 lossy and gapBefore; neither auto-resumes. Terminal status is the official
 projection, not proof of lossless output or OS resource exit.
 `job stop ID JOB` requests kill, not confirmed termination.
-`subagent list ID` and `subagent follow ID` retain the parent Session for
-whole descendant snapshots; follow emits NDJSON until interruption or
-terminal failure. Child control requires the explicit parent address described above. Closing observations does not
+`subagent list ID [--running]` filters descendants only after the first snapshot
+is `ok`, keeping `entry.kind === "diagnostic"` or `entry.activity === "running"`
+and preserving `parentSessionId`, `parentAvailable` and non-`ok` failures. A
+diagnostic row or `parentAvailable: false` does not mean not running, and
+`--running` is not completion evidence. `subagent follow ID` has no such flag
+and still streams whole descendant snapshots, retaining the parent Session;
+follow emits NDJSON until interruption or terminal failure. Child control requires the explicit parent address described above. Closing observations does not
 stop Host work.
 
 ## Host MCP manager

@@ -328,3 +328,291 @@ test('signal during an unsignalled SDK write closes the owned root, preserving u
     await exited
   }
 }, 8000)
+
+test('workspace list filters exact Host paths and projects session counts while preserving global sets', () => {
+  const exact = run(['workspace', 'list', '--path', '/host/project'])
+  expect(exact.status, exact.stdout + exact.stderr).toBe(0)
+  expect(body(exact)).toEqual({ kind: 'ok', value: {
+    items: [{ workspaceId: 'ws', path: '/host/project', title: 'Project', sessionIds: ['one'] }],
+    archivedSessionIds: ['old'], pinnedSessionIds: ['one'],
+  } })
+  for (const path of ['/host/PROJECT', '/host/project/', '/host/project/../project']) {
+    const miss = run(['workspace', 'list', '--path', path])
+    expect(miss.status, miss.stdout + miss.stderr).toBe(0)
+    expect(body(miss)).toEqual({ kind: 'ok', value: { items: [], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] } })
+  }
+  const projected = run(['workspace', 'list', '--no-sessions'])
+  expect(projected.status, projected.stdout + projected.stderr).toBe(0)
+  expect(body(projected)).toEqual({ kind: 'ok', value: {
+    items: [{ workspaceId: 'ws', path: '/host/project', title: 'Project', sessionCount: 1 }],
+    archivedSessionIds: ['old'], pinnedSessionIds: ['one'],
+  } })
+  expect(body(run(['workspace', 'list', '--path', '/host/project', '--no-sessions']))).toEqual(body(projected))
+  expect(body(run(['workspace', 'list', '--path', '/host/missing', '--no-sessions']))).toEqual({
+    kind: 'ok', value: { items: [], archivedSessionIds: ['old'], pinnedSessionIds: ['one'] },
+  })
+  expect(body(run(['workspace', 'list', '--no-sessions'], { FIXTURE_OBSERVATION: '1' })).value.items).toEqual([
+    { workspaceId: 'ws', path: '/host/project', title: 'Project', sessionCount: 3 },
+  ])
+  expect(operations()).toEqual(Array(8).fill({ method: 'listWorkspaces', args: [] }))
+  const before = scene.calls().length
+  for (const path of ['relative', '']) {
+    const invalid = run(['workspace', 'list', '--path', path])
+    expect(invalid.status, invalid.stdout + invalid.stderr).toBe(2)
+    expect(body(invalid)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  }
+  expect(scene.calls()).toHaveLength(before)
+})
+
+test('session create --title renames the actual committed Session with Host-normalized fields', () => {
+  const result = run(['session', 'create', '--title', '  raw title  ', '--id', 'requested'], { FIXTURE_CREATE_ID: 'reused-blank', FIXTURE_RENAME: 'normalize' })
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(body(result)).toEqual({ kind: 'committed', value: { sessionId: 'reused-blank', title: 'Normalized title', seq: 9 } })
+  expect(operations()).toEqual([
+    { method: 'createSession', args: [{ sessionId: 'requested' }] },
+    { method: 'listWorkspaces', args: [] },
+    { method: 'openSession', args: ['reused-blank'] },
+    { method: 'rename', args: ['  raw title  '] },
+    { method: 'session.close', args: [] },
+  ])
+})
+
+test('session create --cwd --title keeps the workspace receipt and renames only after commit', () => {
+  const path = '/host/project'
+  const result = run(['session', 'create', '--cwd', path, '--title', 'titled', '--id', 'requested'], {
+    FIXTURE_WORKSPACE: 'existing', FIXTURE_CREATE_ID: 'actual-id', FIXTURE_RENAME: 'normalize',
+  })
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(body(result)).toEqual({
+    kind: 'committed', value: { sessionId: 'actual-id', title: 'Normalized title', seq: 9 },
+    workspace: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: false },
+  })
+  expect(operations()).toEqual([
+    { method: 'createWorkspace', args: [path] },
+    { method: 'createSession', args: [{ workspaceId: 'ws', sessionId: 'requested' }] },
+    { method: 'listWorkspaces', args: [] },
+    { method: 'openSession', args: ['actual-id'] },
+    { method: 'rename', args: ['titled'] },
+    { method: 'session.close', args: [] },
+  ])
+})
+
+test('session create --title rejects a blank title before attach', () => {
+  for (const title of ['', '   ', '\t\n']) {
+    const result = run(['session', 'create', '--title', title])
+    expect(result.status, result.stdout + result.stderr).toBe(2)
+    expect(body(result)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('session create --title never renames after a non-committed create', () => {
+  for (const [mode, exit, kind] of [['rejected', 1, 'rejected'], ['partial', 3, 'published-with-error'], ['unknown', 3, 'unknown']]) {
+    const result = run(['session', 'create', '--title', 'titled', '--id', 'requested'], { FIXTURE_CREATE: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    const output = body(result)
+    expect(output.kind).toBe(kind)
+    expect(output).not.toHaveProperty('phase')
+    expect(output).not.toHaveProperty('creation')
+  }
+  const withCwd = run(['session', 'create', '--cwd', '/host/project', '--title', 'titled'], { FIXTURE_CREATE: 'partial' })
+  expect(withCwd.status).toBe(3)
+  expect(body(withCwd)).toMatchObject({
+    kind: 'published-with-error', workspace: { workspace: { workspaceId: 'ws' }, created: true },
+  })
+  expect(body(withCwd)).not.toHaveProperty('phase')
+  expect(operations().filter(row => ['listWorkspaces', 'openSession', 'rename'].includes(row.method))).toEqual([])
+  expect(operations().filter(row => row.method === 'createSession')).toHaveLength(4)
+})
+
+test('session create --title keeps the creation receipt when archive admission refuses rename', () => {
+  const denied = run(['session', 'create', '--title', 'titled'], { FIXTURE_ARCHIVED_CREATE: 'created' })
+  expect(denied.status, denied.stdout + denied.stderr).toBe(1)
+  expect(body(denied)).toEqual({
+    kind: 'rejected', code: 'CTL_SESSION_ARCHIVED', message: 'Session is archived; unarchive it before writing.',
+    phase: 'rename', sessionId: 'created', creation: { kind: 'committed', value: { sessionId: 'created' } },
+  })
+  const unavailable = run(['session', 'create', '--title', 'titled'], { FIXTURE_WORKSPACES: 'unavailable' })
+  expect(unavailable.status, unavailable.stdout + unavailable.stderr).toBe(4)
+  expect(body(unavailable)).toEqual({
+    kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'No current registry',
+    phase: 'rename', sessionId: 'created', creation: { kind: 'committed', value: { sessionId: 'created' } },
+  })
+  expect(operations()).toEqual([
+    { method: 'createSession', args: [{}] },
+    { method: 'listWorkspaces', args: [] },
+    { method: 'createSession', args: [{}] },
+    { method: 'listWorkspaces', args: [] },
+  ])
+})
+
+test('session create --title returns rename failures with phase and the original creation receipt', () => {
+  for (const [mode, exit, receipt] of [
+    ['rejected', 1, { kind: 'rejected', code: 'session/not-found', message: 'Not found' }],
+    ['unavailable', 4, { kind: 'unavailable', code: 'NATIVE_SESSION_UNAVAILABLE', message: 'Rename unavailable' }],
+    ['unknown', 3, { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }],
+  ]) {
+    const result = run(['session', 'create', '--title', 'titled'], { FIXTURE_RENAME: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result)).toEqual({
+      ...receipt, phase: 'rename', sessionId: 'created',
+      creation: { kind: 'committed', value: { sessionId: 'created' } },
+    })
+    expect(operations().slice(-3)).toEqual([
+      { method: 'openSession', args: ['created'] },
+      { method: 'rename', args: ['titled'] },
+      { method: 'session.close', args: [] },
+    ])
+  }
+  const withCwd = run(['session', 'create', '--cwd', '/host/project', '--title', 'titled'], { FIXTURE_RENAME: 'rejected' })
+  expect(body(withCwd)).toEqual({
+    kind: 'rejected', code: 'session/not-found', message: 'Not found',
+    phase: 'rename', sessionId: 'created',
+    creation: { kind: 'committed', value: { sessionId: 'created' } },
+    workspace: { workspace: { workspaceId: 'ws', path: '/host/project', title: 'Project' }, created: true },
+  })
+})
+
+test('session create --title uses errorExit for a thrown rename without duplicating the cwd receipt', () => {
+  const plain = run(['session', 'create', '--title', 'titled'], { FIXTURE_RENAME: 'throw' })
+  expect(plain.status, plain.stdout + plain.stderr).toBe(4)
+  expect(body(plain)).toEqual({
+    kind: 'error', code: 'CTL_FAILED', message: 'Rename failed',
+    phase: 'rename', sessionId: 'created', creation: { kind: 'committed', value: { sessionId: 'created' } },
+  })
+  const withCwd = run(['session', 'create', '--cwd', '/host/project', '--title', 'titled'], { FIXTURE_RENAME: 'throw' })
+  expect(withCwd.status, withCwd.stdout + withCwd.stderr).toBe(4)
+  expect(withCwd.stderr).toBe('')
+  expect(body(withCwd)).toEqual({
+    kind: 'error', code: 'CTL_FAILED', message: 'Rename failed',
+    phase: 'rename', sessionId: 'created',
+    creation: { kind: 'committed', value: { sessionId: 'created' } },
+    workspace: { workspace: { workspaceId: 'ws', path: '/host/project', title: 'Project' }, created: true },
+  })
+})
+
+test('session create --cwd still emits the committed workspace receipt when Session creation throws', () => {
+  const result = run(['session', 'create', '--cwd', '/host/project', '--title', 'titled'], { FIXTURE_CREATE: 'throw' })
+  expect(result.status, result.stdout + result.stderr).toBe(4)
+  expect(body(result)).toEqual({ kind: 'error', code: 'CTL_FAILED', message: 'Session creation failed' })
+  const dumped = result.stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse)
+  expect(dumped).toEqual([{
+    kind: 'committed',
+    value: { workspace: { workspaceId: 'ws', path: '/host/project', title: 'Project' }, created: true },
+  }])
+  expect(operations()).toEqual([
+    { method: 'createWorkspace', args: ['/host/project'] },
+    { method: 'createSession', args: [{ workspaceId: 'ws' }] },
+  ])
+})
+
+test('session create --title keeps rename unknown exit 3 over SIGINT and retains creation', async () => {
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'create', '--title', 'new title'], { FIXTURE_RENAME: 'pending' })
+  const exited = once(child, 'close')
+  let stdout = '', stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!operations().some(row => row.method === 'rename')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('rename not reached: ' + stderr)
+      await delay(10)
+    }
+    scene.interrupt(child)
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('rename not settled: ' + stderr) })])
+    expect(code, stdout + stderr).toBe(3)
+    expect(signal).toBeNull()
+    expect(JSON.parse(stdout)).toEqual({
+      kind: 'unknown', code: 'gateway/internal', message: 'Reply lost',
+      phase: 'rename', sessionId: 'created', creation: { kind: 'committed', value: { sessionId: 'created' } },
+    })
+    expect(scene.calls().map(row => row.method)).toEqual(['attach', 'createSession', 'listWorkspaces', 'openSession', 'rename', 'close', 'rename.settled', 'session.close'])
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
+
+test('stdout EPIPE after session create --title preserves a rejected rename creation receipt without --cwd', async () => {
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'create', '--title', 'new title'], { FIXTURE_RENAME: 'wait-input', FIXTURE_RENAME_RESULT: 'rejected' })
+  const exited = once(child, 'close')
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!operations().some(row => row.method === 'rename')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('rename not reached: ' + stderr)
+      await delay(10)
+    }
+    child.stdout.destroy()
+    child.stdin.end('release')
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('create --title not settled: ' + stderr) })])
+    expect(code, stderr).toBe(1)
+    expect(signal).toBeNull()
+    expect(stderr).toContain('EPIPE')
+    expect(stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse)).toContainEqual({
+      kind: 'rejected', code: 'session/not-found', message: 'Not found',
+      phase: 'rename', sessionId: 'created', creation: { kind: 'committed', value: { sessionId: 'created' } },
+    })
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
+
+test('stdout EPIPE after a thrown rename keeps creation receipt and errorExit without --cwd', async () => {
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'create', '--title', 'new title'], { FIXTURE_RENAME: 'wait-input', FIXTURE_RENAME_RESULT: 'throw' })
+  const exited = once(child, 'close')
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!operations().some(row => row.method === 'rename')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('rename not reached: ' + stderr)
+      await delay(10)
+    }
+    child.stdout.destroy()
+    child.stdin.end('release')
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('thrown rename not settled: ' + stderr) })])
+    expect(code, stderr).toBe(4)
+    expect(signal).toBeNull()
+    expect(stderr).toContain('EPIPE')
+    expect(stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse)).toContainEqual({
+      kind: 'error', code: 'CTL_FAILED', message: 'Rename failed',
+      phase: 'rename', sessionId: 'created', creation: { kind: 'committed', value: { sessionId: 'created' } },
+    })
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)
+
+test('stdout EPIPE after session create --cwd --title preserves the workspace and creation receipt', async () => {
+  const path = '/host/project'
+  const child = scene.start(['--config', scene.config, '--json', 'session', 'create', '--cwd', path, '--title', 'new title'], { FIXTURE_RENAME: 'wait-input', FIXTURE_RENAME_RESULT: 'rejected' })
+  const exited = once(child, 'close')
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  try {
+    const deadline = Date.now() + 3000
+    while (!operations().some(row => row.method === 'rename')) {
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) throw Error('rename not reached: ' + stderr)
+      await delay(10)
+    }
+    child.stdout.destroy()
+    child.stdin.end('release')
+    const [code, signal] = await Promise.race([exited, delay(3000, undefined, { ref: false }).then(() => { throw Error('cwd create --title not settled: ' + stderr) })])
+    expect(code, stderr).toBe(1)
+    expect(signal).toBeNull()
+    expect(stderr).toContain('EPIPE')
+    expect(stderr.split('\n').filter(line => line.startsWith('{')).map(JSON.parse)).toContainEqual({
+      kind: 'rejected', code: 'session/not-found', message: 'Not found',
+      phase: 'rename', sessionId: 'created',
+      creation: { kind: 'committed', value: { sessionId: 'created' } },
+      workspace: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: true },
+    })
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  }
+}, 8000)

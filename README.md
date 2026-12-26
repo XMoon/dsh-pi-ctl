@@ -144,12 +144,15 @@ dsh-pi-ctl session list
 ```
 
 `doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
-也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host。
+也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host，也不打开 Session。
 `doctor --json` 的 `value.nativeCapabilities.baseline` 为 `admitted`、`incompatible`（基础 SDK 合同拒绝）或
 `not-verified`；`features["session.search.content"]`、`features["session.fork"]`、`features["file.list"]`、`features["mcp.manager"]`
-与 `features["schedule"]` 均为 `sdk-present`、`sdk-missing` 或 `not-verified`；`mcp.manager` 仅在 `listMcpServers`、`probeMcpServer`
+与 `features["schedule"]` 这 5 组 root feature probe 均为 `sdk-present`、`sdk-missing` 或 `not-verified`；`mcp.manager` 仅在 `listMcpServers`、`probeMcpServer`
 与 `restartMcpServer` 三个根方法都是函数时为 `sdk-present`，`schedule` 仅在 8 个 Schedule 根方法都是函数时为 `sdk-present`。
-方法存在不代表内容索引已启用或 Host 业务可用；非 connected 仍退出 4，以实际业务结果为准。
+这些 probe 只检查所选 SDK 的根方法存在（`sdk-present`），不是 Host readiness，也不表示内容索引已启用或 Host 业务可用；
+owned-handle 能力（如 live-query 的 interaction 方法）不在 `doctor` 中探测，只能由实际调用在缺少方法时按
+`CTL_SDK_CAPABILITY`（退出 4）判定。非 connected 仍退出 4，以实际业务结果为准。
+已知绝对 Host 路径时，可直接用 `session create --cwd` 创建或复用 Workspace 并创建成员 Session。
 `doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
 ## Session 命令
@@ -309,13 +312,26 @@ X1-C 跨进程 continued Question 答复。
 
 ## Session 与 Workspace 管理
 
-`session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID]`
+`session create [--workspace ID | --cwd /host/path] [--preset ID] [--id ID] [--title TEXT]`
 创建会话；`--cwd` 由 Host 规范化路径并创建或复用 Workspace，再创建其成员 Session。
 Host 路径原样传递，不解析为本机路径。不指定位置则使用 Host 默认，不保证 Workspace 归属。
 `--cwd` 的 JSON 结果保留官方 Workspace 提交结果（`workspace` 字段）及 Session 结果；
 Workspace 未确定时不创建 Session（`phase: "workspace"`），Session 创建失败时不回滚 Workspace。
-`workspace list` 返回官方 Workspace roster、成员关系及全局 archive/pin 集合；
-`workspace create /host/path` 创建或复用 Workspace。
+`--title` 在 attach 前以 `nonempty` 校验；仅在原 create 以 `committed` 返回后，才在同一 Client
+中用实际 `sessionId`（可能不同于 `--id`）经既有 owned 写入路径执行一次 `rename`：仍先做
+archive 准入、只打开该实际 Session，不重试、不回滚。rename `committed` 返回
+`value: { sessionId, title, seq }`（Host 归一后的 title/seq）及可选 `workspace`；
+rename 任意非 `committed` 结果保留其原 kind/code/message，并附加 `phase: "rename"`、
+`sessionId`、`creation`（原 create `committed` 回执）及可选 `workspace`，退出码沿用该 rename
+结果（`unknown` 3 优先于信号）；第二阶段抛异常同样保留 `phase`/`sessionId`/`creation` 与
+可选 `workspace`，退出码沿用原 `errorExit` 分类。未传 `--title` 时路由、RPC 次数与回执形状完全不变。
+stdout EPIPE 时，`phase: "rename"` 且 `creation.kind === "committed"` 的结果按写回执写入 stderr。
+`workspace list [--path <host-path>] [--no-sessions]` 返回官方 Workspace roster、成员关系及全局
+archive/pin 集合；`--path` 在 attach 前按 Host 绝对路径校验（不 resolve、不 case-fold、不 stat、
+不规范化），只对官方 `item.path` 做精确字符串匹配，未命中返回 `items: []`；`--no-sessions`
+仅把每项投影为 `{ workspaceId, path, title, sessionCount }`（`sessionCount = item.sessionIds.length`）。
+全局 `archivedSessionIds` / `pinnedSessionIds` 始终原样保留，不随过滤改变。`workspace create /host/path`
+创建或复用 Workspace。
 
 `session fork <id> [--at-seq <n>]` 通过官方 `forkSession` 从源 Session 的最新 cut
 或指定的非负源序列 cut 创建新 Session；`--at-seq` 必须是非负安全整数，否则在 attach
@@ -350,6 +366,10 @@ UTF-8 offset、next、lossy/gapBefore；不会自动续订。status 是官方终
 不证明无丢失或 OS 资源已退出。`job stop ID JOB` 只请求 kill，不保证已停止。
 `subagent list ID` 及 `subagent follow ID` 持有父 Session 观察，返回
 完整 descendants snapshot；后者持续 NDJSON，直到中断或终态错误。
+`subagent list ID --running` 仅在首次 snapshot `ok` 后过滤 descendants，只保留
+`entry.kind === "diagnostic"` 或 `entry.activity === "running"` 的条目，保留
+`parentSessionId` / `parentAvailable` 和非 `ok` 失败；`diagnostic` 与 `parentAvailable: false`
+不等于非运行，`--running` 也不是后台完成证据。`subagent follow` 没有该选项且保持全量。
 子 Agent 控制限于上述显式父地址入口。停止观察不影响 Host 工作。
 
 ## Host MCP 管理
