@@ -20,6 +20,7 @@ import { readContributionOptions, type ContributionFiles } from './contributions
 import { observeJob, observeSnapshots } from './observations.js'
 import { collectAttachment, imageRef, jsonInput, readAttachments } from './attachments.js'
 import { manageSkills, showSkill, type SkillOptions } from './skills.js'
+import { readDeliverables } from './deliverables.js'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string
 const program = new Command()
@@ -799,6 +800,19 @@ session.command('read <id>').description('Read a passive history page')
     const options: NativeHistoryOptions = { ...page, ...(minMessages === undefined || minTurns === undefined ? {} : { turnWindow: { minMessages, minTurns } }) }
     await runCommand(client => addressedRead(client, id, parent, async () => {
       return client.readSession(id, readOptions(options))
+    }))
+  })
+session.command('deliverables <id>').description('Read canonical deliverables/presented history declarations across a fixed cut')
+  .option('--parent <id>', parentOption)
+  .option('--before-seq <n>', 'Exclusive earlier sequence', integer(0))
+  .option('--through-seq <n>', 'Fixed inclusive history cut', integer(-1))
+  .option('--max-messages <n>', 'Per-page message bound', integer(1))
+  .option('--page-limit <n>', 'Maximum history pages (default 10)', integer(1))
+  .action(async (id: string, opts: { parent?: string; beforeSeq?: number; throughSeq?: number; maxMessages?: number; pageLimit?: number }) => {
+    validateParent(id, opts.parent)
+    const { parent, ...read } = opts
+    await runCommand(client => addressedRead(client, id, parent, async () => {
+      return readDeliverables(client, id, { ...read, pageLimit: read.pageLimit ?? 10, signal })
     }))
   })
 session.command('wait <id>').description('Wait for Session idle, input required, or timeout (not prompt completion)')

@@ -114,6 +114,79 @@ export function consumer() {
       const capture = { opaque: 'not-output-data' }
       const settings = { effective: { enabled: false, allowedModels: [] }, inherited: { enabled: false, allowedModels: [] }, writable: true, revision: 2, expected: capture }
       const parts = content => content.map(part => part.type === 'text' ? part : { ...part, bytes: Array.from(part.bytes) })
+      const presented = (seq, turn, callId, files) => ({ type: 'event', event: {
+        type: 'deliverables/presented', seq, time: seq * 10, data: { turn, callId, files },
+      } })
+      const message = (seq, text) => ({ type: 'event', event: { type: 'message', seq, time: seq * 10, data: { role: 'assistant', text } } })
+      const pageResult = (cursor, hasMore, records) => ({ kind: 'ok', value: { cursor, hasMore, records } })
+      async function deliverableResponse(opts, signal) {
+        const mode = process.env.FIXTURE_DELIVERABLES
+        const firstPage = opts.beforeSeq === undefined && opts.throughSeq === undefined
+        const first = [
+          message(15, 'Wrote /host/out/report.md and /host/out/chart.png'),
+          presented(18, 3, 'present-18', [
+            { path: '/host/out/report.md', description: 'Summary report' },
+            { path: '/host/out/chart.png' },
+          ]),
+          message(19, 'Presented two files.'),
+        ]
+        if (mode === 'multi') return firstPage ? pageResult(20, true, first) :
+          pageResult(20, false, [presented(5, 1, 'present-5', [{ path: '/host/out/notes.txt', description: 'Earlier notes' }])])
+        if (mode === 'explicit') {
+          if (opts.beforeSeq === 10 && opts.throughSeq === 12 && opts.maxMessages === 20) {
+            return pageResult(12, true, [presented(8, 2, 'present-8', [{ path: '/host/out/explicit.txt' }])])
+          }
+          if (opts.beforeSeq === 8 && opts.throughSeq === 12 && opts.maxMessages === 20) {
+            return pageResult(12, false, [presented(3, 1, 'present-3', [{ path: '/host/out/explicit-old.txt' }])])
+          }
+          return pageResult(12, false, [])
+        }
+        if (mode === 'empty-more') return pageResult(20, true, [])
+        if (mode === 'zero-seq') return pageResult(20, true, [message(0, 'seq zero is not an older page')])
+        if (mode === 'non-progress') return pageResult(20, true, [presented(18, 3, 'present-18', [{ path: '/host/out/loop.txt' }])])
+        if (mode === 'overlap') {
+          const same = [presented(18, 3, 'present-18', [
+            { path: '/host/out/report.md', description: 'Summary report' },
+            { path: '/host/out/chart.png' },
+          ])]
+          return pageResult(20, firstPage, same)
+        }
+        if (mode === 'malformed') {
+          return pageResult(20, false, [
+            { type: 'event', event: { type: 'deliverables/presented', seq: 4, time: 40, data: null } },
+            { type: 'event', event: { type: 'deliverables/presented', seq: 5, time: 50, data: { turn: '1', callId: 'bad-turn', files: [] } } },
+            { type: 'event', event: { type: 'deliverables/presented', seq: 6, time: 60, data: { turn: 1, callId: 'bad-files', files: {} } } },
+            { type: 'event', event: { type: 'deliverables/presented', seq: 7, time: 70, data: { turn: 2, callId: 'present-7', files: [
+              { path: '/host/out/keep.txt', description: 'Kept' },
+              { path: '' },
+              { path: 42 },
+              { description: 'missing path' },
+              null,
+              { path: '/host/out/bad-description.txt', description: 9 },
+              { path: '/host/out/keep-2.txt', description: 'Kept second' },
+            ] } } },
+            message(8, 'Also try /host/out/text-only.md'),
+          ])
+        }
+        if (mode === 'page1-stale') return { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Deliverables history is stale.' }
+        if (mode === 'page2-stale' || mode === 'page2-unavailable') {
+          if (firstPage) return pageResult(20, true, first)
+          return mode === 'page2-stale'
+            ? { kind: 'stale', code: 'NATIVE_GENERATION_STALE', message: 'Deliverables history is stale.' }
+            : { kind: 'unavailable', code: 'NATIVE_HISTORY_UNAVAILABLE', message: 'Deliverables history is unavailable.' }
+        }
+        if (mode === 'wait-page2') {
+          if (firstPage) return pageResult(20, true, first)
+          record('deliverables.waiting')
+          process.stdin.resume()
+          try {
+            if (!signal.aborted) await once(signal, 'abort')
+            record('deliverables.aborted')
+            return { kind: 'unavailable', code: 'NATIVE_READ_CANCELLED', message: 'The deliverables read was cancelled.' }
+          } finally { process.stdin.pause() }
+        }
+        return pageResult(0, false, [])
+      }
       return {
         status() {
           if (process.env.FIXTURE_STATUS === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_CLIENT_FATAL', message: 'The authenticated Native Client transport failed.' }
@@ -261,7 +334,14 @@ export function consumer() {
           record('stopJob', [id, jobId])
           return { kind: 'accepted', value: { outcome: 'requested' } }
         },
-        async readSession(id, { signal, ...opts }) { return readChild('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true }) },
+        async readSession(id, { signal, ...opts }) {
+          if (process.env.FIXTURE_DELIVERABLES) {
+            if (childCase) advance('read')
+            record('readSession', [id, opts, signal instanceof AbortSignal])
+            return await deliverableResponse(opts, signal)
+          }
+          return readChild('readSession', [id, opts, signal instanceof AbortSignal], { cursor: 12, records: [], hasMore: true })
+        },
         async waitSession(id, { signal, ...opts }) { return success('waitSession', [id, opts, signal instanceof AbortSignal], { reason: process.env.FIXTURE_WAIT ?? 'idle', state: { active: true, running: true, queue: [], cursor: 12 }, output: { records: [], truncated: true } }) },
         async resolvePrompt(id, requestId, { signal, ...opts }) {
           record('resolvePrompt', [id, requestId, opts, signal instanceof AbortSignal])
