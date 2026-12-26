@@ -34,6 +34,12 @@ export function consumer() {
     import { appendFileSync } from 'node:fs'
     import { once } from 'node:events'
     if (process.env.FIXTURE_BEFORE_ATTACH === 'pending') {
+      // Discovery precedes attachNativeClient on Windows; forward its IPC signals once here.
+      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
+        globalThis.__dshPiCtlFixtureIpcSignals = true
+        process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
+        process.channel.unref()
+      }
       const note = method => appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, args: [] }) + '\\n')
       note('beforeAttach.waiting')
       process.once('SIGINT', () => note('beforeAttach.signal'))
@@ -159,7 +165,9 @@ export function consumer() {
       // Windows child.kill is termination, not a catchable console event.
       // Exercise the CLI's JS cancellation/receipt contract here; real
       // console delivery is qualified separately on the installed candidate.
-      if (process.channel) {
+      // The before-attach discovery path may already own the single IPC forwarder.
+      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
+        globalThis.__dshPiCtlFixtureIpcSignals = true
         process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
         process.channel.unref()
       }
