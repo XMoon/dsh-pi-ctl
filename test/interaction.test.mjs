@@ -250,7 +250,7 @@ test('doctor keeps its error envelope and local facts when interrupted during pe
   expect(JSON.parse(lines[0])).toMatchObject({
     kind: 'error', code: 'NATIVE_CLIENT_CLOSED', message: 'Attach aborted',
     value: {
-      configPath: scene.config, profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, apiVersion: 1,
+      configPath: scene.config, profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, apiVersion: 2,
       nativeCapabilities: { baseline: 'not-verified' },
     },
   })

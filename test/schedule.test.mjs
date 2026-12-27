@@ -116,7 +116,9 @@ test('schedule create validates and forwards every timing and target variant, in
     { kind: 'new_once' },
     { kind: 'new_once', create: {} },
     { kind: 'new_once', create: { cwd: '/host/project' } },
+    { kind: 'new_once', create: { workspaceId: 'ws-1', agentPreset: 'standard' } },
     { kind: 'new', create: { cwd: '/host/project', agentPreset: 'standard' } },
+    { kind: 'new', create: { workspaceId: 'ws-1', agentPreset: 'standard' } },
     { kind: 'new' },
   ]
   for (const target of targets) {
@@ -171,6 +173,12 @@ test('schedule edit forwards partial patches, explicit CAS tokens and preserves 
     [['--prompt', 'New prompt'], { patch: { prompt: 'New prompt' } }],
     [['--timing', JSON.stringify(timing)], { patch: { timing } }],
     [['--target', JSON.stringify(target)], { patch: { target } }],
+    [['--target', JSON.stringify({ kind: 'new_once', create: { workspaceId: 'ws-1', agentPreset: 'standard' } })], {
+      patch: { target: { kind: 'new_once', create: { workspaceId: 'ws-1', agentPreset: 'standard' } } },
+    }],
+    [['--target', JSON.stringify({ kind: 'new', create: { workspaceId: 'ws-1', agentPreset: 'standard' } })], {
+      patch: { target: { kind: 'new', create: { workspaceId: 'ws-1', agentPreset: 'standard' } } },
+    }],
     [['--active', 'true'], { patch: { active: true } }],
     [['--active', 'false'], { patch: { active: false } }],
     [['--title', 'New title', '--active', 'false'], { patch: { title: 'New title', active: false } }],
@@ -284,6 +292,8 @@ test('schedule invalid CLI input fails with exit 2 before attach', () => {
     ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', JSON.stringify({ kind: 'weekly', weekly: { time: '09:00', time_zone: 'UTC', weekdays: [0] } })],
     ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', 'not json'],
     ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'new', create: { cwd: 'relative/path' } })],
+    ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'new_once', create: { workspaceId: 'ws-1', cwd: '/host/project' } })],
+    ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'new', create: { workspaceId: '   ' } })],
     ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'nope' })],
     ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'session', sessionId: '' })],
     ['schedule', 'create', '--title', ' ', '--prompt', 'P', '--timing', timing],
@@ -292,6 +302,8 @@ test('schedule invalid CLI input fails with exit 2 before attach', () => {
     ['schedule', 'edit', 'sched-1', '--expected-updated-at', 'token'],
     ['schedule', 'edit', 'sched-1', '--active', 'yes'],
     ['schedule', 'edit', 'sched-1', '--title', ' '],
+    ['schedule', 'edit', 'sched-1', '--target', JSON.stringify({ kind: 'new', create: { workspaceId: 'ws-1', cwd: '/host/project' } })],
+    ['schedule', 'edit', 'sched-1', '--target', JSON.stringify({ kind: 'new_once', create: { workspaceId: '' } })],
     ['schedule', 'edit', 'sched-1', '--expected-updated-at', '   ', '--title', 'T'],
   ]) {
     const result = run(args)
@@ -308,6 +320,50 @@ test('schedule invalid CLI input fails with exit 2 before attach', () => {
   }
   expect(scene.calls()).toEqual([])
 }, 30_000)
+
+test('schedule target workspaceId and cwd are mutually exclusive and workspaceId must be nonempty', () => {
+  const timing = JSON.stringify({ kind: 'after', after_seconds: 60 })
+  for (const args of [
+    ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'new_once', create: { workspaceId: 'ws-1', cwd: '/host/project' } })],
+    ['schedule', 'edit', 'sched-1', '--target', JSON.stringify({ kind: 'new', create: { workspaceId: 'ws-1', cwd: '/host/project' } })],
+  ]) {
+    const result = run(args)
+    expect(result.status, result.stdout + result.stderr).toBe(2)
+    expect(body(result)).toMatchObject({
+      kind: 'error', code: 'CTL_INVALID_INPUT',
+      message: 'target.create.workspaceId and target.create.cwd are mutually exclusive',
+    })
+  }
+  for (const args of [
+    ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'new', create: { workspaceId: '' } })],
+    ['schedule', 'edit', 'sched-1', '--target', JSON.stringify({ kind: 'new_once', create: { workspaceId: '   ' } })],
+  ]) {
+    const result = run(args)
+    expect(result.status, result.stdout + result.stderr).toBe(2)
+    expect(body(result)).toMatchObject({
+      kind: 'error', code: 'CTL_INVALID_INPUT',
+      message: 'target.create.workspaceId must be a non-empty string',
+    })
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('API 1 refuses schedule target.create.workspaceId before createSchedule and editSchedule', () => {
+  const timing = JSON.stringify({ kind: 'after', after_seconds: 60 })
+  for (const args of [
+    ['schedule', 'create', '--title', 'T', '--prompt', 'P', '--timing', timing, '--target', JSON.stringify({ kind: 'new_once', create: { workspaceId: 'ws-1', agentPreset: 'standard' } })],
+    ['schedule', 'edit', 'sched-1', '--target', JSON.stringify({ kind: 'new', create: { workspaceId: 'ws-1', agentPreset: 'standard' } })],
+  ]) {
+    const result = run(args, { FIXTURE_API_VERSION: '1' })
+    expect(result.status, result.stdout + result.stderr).toBe(4)
+    expect(body(result)).toEqual({
+      kind: 'unsupported',
+      code: 'CTL_SDK_CAPABILITY',
+      message: 'Installed Native Client API 1 does not support schedule target.create.workspaceId; Native API 2 is required.',
+    })
+  }
+  expect(operations()).toEqual([])
+})
 
 test('missing Schedule SDK methods return CTL_SDK_CAPABILITY for all eight subcommands', () => {
   const timing = JSON.stringify({ kind: 'after', after_seconds: 60 })

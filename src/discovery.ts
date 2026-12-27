@@ -233,7 +233,7 @@ export interface Discovery {
   dshVersion: string
   sdkEntry: string
   sdkVersion: string
-  apiVersion: number
+  apiVersion: 1 | 2
   sdk: typeof NativeSdk
 }
 
@@ -254,8 +254,14 @@ export async function discover(config: SelectedConfig, inspected?: ReturnType<ty
     const path = relative(dirname(sdkManifest), sdkEntry)
     if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Native Client entry is outside its installed package')
     const sdk: typeof NativeSdk = await import(pathToFileURL(sdkEntry).href)
-    if (sdk.NATIVE_CLIENT_API_VERSION !== 1 || typeof sdk.attachNativeClient !== 'function') throw new CliError('CTL_SDK_INCOMPATIBLE', 'Native commands require Native Client API 1 and attachNativeClient in the selected Profile')
-    return { profile: config.profile, dshHome, profileDir, dshAnchor, dshVersion, sdkEntry, sdkVersion, apiVersion: sdk.NATIVE_CLIENT_API_VERSION, sdk }
+    const apiVersion: unknown = sdk.NATIVE_CLIENT_API_VERSION
+    if ((apiVersion !== 1 && apiVersion !== 2) || typeof sdk.attachNativeClient !== 'function') {
+      throw new CliError(
+        'CTL_SDK_INCOMPATIBLE',
+        'Native commands require Native Client API 1 or 2 and attachNativeClient in the selected Profile',
+      )
+    }
+    return { profile: config.profile, dshHome, profileDir, dshAnchor, dshVersion, sdkEntry, sdkVersion, apiVersion, sdk }
   } catch (error) {
     if (error instanceof CliError) throw error
     throw new CliError('CTL_DISCOVERY_FAILED', messageOf(error))

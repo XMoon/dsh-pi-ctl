@@ -95,10 +95,14 @@ export function scheduleTiming(raw: string): NativeScheduleTiming {
   throw inputError('timing.kind must be one of after, at, every, daily, weekly, cron, rrule')
 }
 
-function scheduleCreateSpec(value: unknown, hostPath: HostPath): { cwd?: string; agentPreset?: string } {
+function scheduleCreateSpec(value: unknown, hostPath: HostPath): { workspaceId?: string; cwd?: string; agentPreset?: string } {
   const create = scheduleObject(value, 'target.create')
-  scheduleKeys(create, 'target.create', ['cwd', 'agentPreset'], [])
+  scheduleKeys(create, 'target.create', ['workspaceId', 'cwd', 'agentPreset'], [])
+  if (create.workspaceId !== undefined && create.cwd !== undefined) {
+    throw inputError('target.create.workspaceId and target.create.cwd are mutually exclusive')
+  }
   return {
+    ...(create.workspaceId === undefined ? {} : { workspaceId: scheduleText(create.workspaceId, 'target.create.workspaceId') }),
     ...(create.cwd === undefined ? {} : { cwd: hostPath(scheduleText(create.cwd, 'target.create.cwd')) }),
     ...(create.agentPreset === undefined ? {} : { agentPreset: scheduleText(create.agentPreset, 'target.create.agentPreset') }),
   }

@@ -75,6 +75,8 @@ test('completion follows registered commands and options without crossing delega
     ['sh', ['skills', '--agent', 'session'], 'show'],
     ['--att', ['session', 'send', 'id'], '--attachment'],
     ['--att', ['session', 'send', 'id', '--attachment', '{"path":"a b"}'], '--attachment'],
+    ['--ho', ['file', 'read', 'id', 'path'], '--host-id'],
+    ['--ho', ['file', 'list', 'id', 'path'], '--host-id'],
     ['fo', ['session'], 'fork'],
     ['--at', ['session', 'fork', 'id'], '--at-seq'],
     ['li', ['file'], 'list'],
@@ -186,7 +188,7 @@ test('the selected TOML profile owns the SDK and doctor closes the authenticated
     const result = scene.run(['--config', scene.config, 'doctor', '--json'], { FIXTURE_SEARCH: search, FIXTURE_FORK: fork, FIXTURE_FILE_LIST: fileList, FIXTURE_MCP: mcp, FIXTURE_SCHEDULE: schedule })
     expect(result.status, result.stderr + result.stdout).toBe(0)
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'ok', value: {
-      profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, sdkVersion: '0.6.0', apiVersion: 1,
+      profile: scene.profile, dshHome: scene.dshHome, dshAnchor: scene.anchor, sdkVersion: '0.6.0', apiVersion: 2,
       host: { identity: { hostPid: 123 } },
       nativeCapabilities: { baseline: 'admitted', features },
     } })
@@ -283,27 +285,39 @@ test.skipIf(process.platform === 'win32')('a public Native entry must resolve in
   expect(scene.calls()).toEqual([])
 })
 
-test('Native admission requires a stable semantic baseline, API 1 and a callable attach export', () => {
+test('Native admission requires a stable semantic baseline, API 1 or 2 and a callable attach export', () => {
   const path = join(scene.sdkDir, 'package.json')
   const pkg = JSON.parse(readFileSync(path, 'utf8'))
   const entry = join(scene.sdkDir, 'index.mjs')
   const source = readFileSync(entry, 'utf8')
-  for (const [version, module] of [
-    ['0.5.9', source],
-    ['0.6.1-rc.1', source],
-    ['1.0.0', source.replace('NATIVE_CLIENT_API_VERSION = 1', 'NATIVE_CLIENT_API_VERSION = 2')],
-    ['1.0.0', source.replace('export async function attachNativeClient', 'async function attachNativeClient')],
+  for (const [apiVersion, version] of [[1, '0.7.1'], [2, '0.8.0']]) {
+    writeFileSync(path, JSON.stringify({ ...pkg, version }))
+    writeFileSync(entry, source)
+    const result = scene.run(['--config', scene.config, '--json', 'doctor'], { FIXTURE_API_VERSION: String(apiVersion) })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'ok', value: {
+      sdkVersion: version, apiVersion, nativeCapabilities: { baseline: 'admitted' },
+    } })
+  }
+  const start = scene.calls().length
+  for (const [version, env, module] of [
+    ['0.8.0', { FIXTURE_API_VERSION: '3' }, source],
+    ['0.8.0', { FIXTURE_API_VERSION: '0' }, source],
+    ['0.8.0', { FIXTURE_API_VERSION: 'api-two' }, source],
+    ['0.5.9', {}, source],
+    ['0.6.1-rc.1', {}, source],
+    ['0.8.0', {}, source.replace('export async function attachNativeClient', 'async function attachNativeClient')],
   ]) {
     writeFileSync(path, JSON.stringify({ ...pkg, version }))
     writeFileSync(entry, module)
-    const result = scene.run(['--config', scene.config, '--json', 'doctor'])
+    const result = scene.run(['--config', scene.config, '--json', 'doctor'], env)
     expect(result.status, result.stdout + result.stderr).toBe(4)
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_SDK_INCOMPATIBLE', value: {
       sdkVersion: version,
       nativeCapabilities: { baseline: 'incompatible', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
     } })
-    expect(scene.calls()).toEqual([])
   }
+  expect(scene.calls().slice(start)).toEqual([])
 })
 
 test.skipIf(process.platform === 'win32')('a real package-bin symlink is accepted but a nearby unrelated executable is not', () => {
@@ -346,7 +360,7 @@ test('doctor preserves the SDK host and wire refusal without observing capabilit
     const result = scene.run(['--config', scene.config, '--json', 'doctor'], env)
     expect(result.status).toBe(4)
     expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code, value: {
-      apiVersion: 1,
+      apiVersion: 2,
       nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
     } })
     expect(scene.calls().slice(start).map(row => row.method)).toEqual(['attach'])

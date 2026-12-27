@@ -106,6 +106,68 @@ test('Host directory listing forwards the literal Host path with an AbortSignal 
   expect(operations().filter(row => ['openSession', 'listWorkspaces'].includes(row.method))).toEqual([])
 })
 
+test('file read and list forward absolute Host paths and optional --host-id without inventing absent keys', () => {
+  const read = run(['file', 'read', 'one', '/host/project/data.bin', '--host-id', 'host-b', '--offset', '6', '--length', '4'])
+  expect(read.status, read.stdout + read.stderr).toBe(0)
+  expect(body(read)).toMatchObject({ kind: 'ok', value: { absolutePath: '/host/data.bin', offset: 6, encoding: 'base64' } })
+  const list = run(['file', 'list', 'one', '/host/project', '--host-id', 'host-b'])
+  expect(list.status, list.stdout + list.stderr).toBe(0)
+  expect(body(list)).toMatchObject({ kind: 'ok', value: { path: '/host/project', truncated: false } })
+  const plainRead = run(['file', 'read', 'one', '/host/project/data.bin'])
+  expect(plainRead.status, plainRead.stdout + plainRead.stderr).toBe(0)
+  const plainList = run(['file', 'list', 'one', '/host/project'])
+  expect(plainList.status, plainList.stdout + plainList.stderr).toBe(0)
+  expect(operations()).toEqual([
+    { method: 'readFile', args: ['one', { path: '/host/project/data.bin', hostId: 'host-b', range: { offset: 6, length: 4 } }, true] },
+    { method: 'listFiles', args: ['one', { path: '/host/project', hostId: 'host-b' }, true] },
+    { method: 'readFile', args: ['one', { path: '/host/project/data.bin' }, true] },
+    { method: 'listFiles', args: ['one', { path: '/host/project' }, true] },
+  ])
+  for (const payload of [operations()[2].args[1], operations()[3].args[1]]) {
+    expect(payload).not.toHaveProperty('hostId')
+  }
+})
+
+test('API 1 refuses --host-id before RPC while plain file read and list keep working', () => {
+  for (const [args, method] of [
+    [['file', 'read', 'one', 'host.bin', '--host-id', 'host-b'], 'readFile'],
+    [['file', 'list', 'one', '.', '--host-id', 'host-b'], 'listFiles'],
+  ]) {
+    const start = scene.calls().length
+    const result = run(args, { FIXTURE_API_VERSION: '1' })
+    expect(result.status, result.stdout + result.stderr).toBe(4)
+    expect(body(result)).toEqual({
+      kind: 'unsupported',
+      code: 'CTL_SDK_CAPABILITY',
+      message: 'Installed Native Client API 1 does not support --host-id; Native API 2 is required.',
+    })
+    expect(scene.calls().slice(start).map(row => row.method)).toEqual(['attach', 'close'])
+    expect(scene.calls().slice(start).filter(row => row.method === method)).toEqual([])
+  }
+  const read = run(['file', 'read', 'one', 'host.bin'], { FIXTURE_API_VERSION: '1' })
+  expect(read.status, read.stdout + read.stderr).toBe(0)
+  const list = run(['file', 'list', 'one', '.'], { FIXTURE_API_VERSION: '1' })
+  expect(list.status, list.stdout + list.stderr).toBe(0)
+  expect(operations()).toEqual([
+    { method: 'readFile', args: ['one', { path: 'host.bin' }, true] },
+    { method: 'listFiles', args: ['one', { path: '.' }, true] },
+  ])
+})
+
+test('empty --host-id fails with exit 2 before Host attach for file read and list', () => {
+  for (const args of [
+    ['file', 'read', 'one', '/host/project/data.bin', '--host-id', ''],
+    ['file', 'read', 'one', '/host/project/data.bin', '--host-id', '   '],
+    ['file', 'list', 'one', '/host/project', '--host-id', ''],
+    ['file', 'list', 'one', '/host/project', '--host-id', '   '],
+  ]) {
+    const result = run(args)
+    expect(result.status, args.join(' ') + '\n' + result.stdout + result.stderr).toBe(2)
+    expect(body(result)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  }
+  expect(scene.calls()).toEqual([])
+})
+
 test('file list preserves SDK rejection and availability failure kinds with exact exit codes', () => {
   for (const [mode, exit, expected] of [
     ['rejected', 1, { kind: 'rejected', code: 'workspace/path-outside', message: 'Path is outside the Host workspace' }],

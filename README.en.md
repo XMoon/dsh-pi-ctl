@@ -15,16 +15,21 @@ Host startup, or private Session storage access.
   installed and enabled. Use `install` below for first-time setup; launch
   respects PiTUI's backend configuration.
 - Native commands additionally require stable PiTUI (>=0.6.0) with Native API 1
-  installed in the selected Profile, and an existing same-user daemon.
+  (PiTUI 0.6.0–0.7.x) or Native API 2 (PiTUI 0.8.0+) installed in the selected
+  Profile, and an existing same-user daemon.
   The installed [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/native-client.md)
   decides DSH runtime and Host wire compatibility; failures retain their actual
   error and nonzero exit. Official launch, management and installation checks
   remain available for older versions independently of Native admission.
-  The 0.1.3 `session fork`, `file list`, `interaction`, Schedule/MCP capabilities
+  The 0.2.0 `session fork`, `file list`, `interaction`, Schedule/MCP capabilities
   and long-wait behavior require PiTUI 0.7.1; an old SDK missing a method returns
-  `CTL_SDK_CAPABILITY` (exit 4).
+  `CTL_SDK_CAPABILITY` (exit 4). API-2-only parameters (`file read` / `file list`
+  `--host-id` and schedule `target.create.workspaceId`) are refused with
+  `CTL_SDK_CAPABILITY` (exit 4) before RPC on an API 1 Profile.
 
-Recommended pairing for 0.1.3: PiTUI 0.7.1 + DSH `0.3.0-rc.5`.
+Recommended pairing for 0.2.0: PiTUI 0.8.0 + DSH `0.4.0-rc.1` on Native API 2;
+API 1 Profiles on PiTUI 0.6.0–0.7.x remain supported, including PiTUI 0.7.1 +
+DSH `0.3.0-rc.5`.
 
 ## Installation
 
@@ -185,7 +190,7 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | Command | Meaning |
 | --- | --- |
 | `session list` | Sessions in Host order; filter by `--workspace ID`, `--running` / `--idle`, `--archived` / `--unarchived` |
-| `session search <query> [--content\|--all]` | Metadata search without a content index; optionally search content or both |
+| `session search <query> [--content\|--all]` | Metadata search without a content index; optionally search content or both; API 2 preserves `available`/`complete` and maps `available: false` to unavailable |
 | `session fork <id> [--at-seq <n>]` | Official `forkSession` from the latest or an explicit non-negative source cut; does not open or activate the new target |
 | `session info <id>` | Passive Session metadata |
 | `session status <id>` | Passive active/running/queue/cursor/pendingInput |
@@ -431,7 +436,9 @@ nonqueued, missing or unreadable items are refused. The check uses an official
 pre-write snapshot, not a concurrent CAS.
 
 `job list ID` obtains one official whole-set roster of Session-owned and
-unowned Jobs. `job follow ID JOB [--from BYTE]` emits opened/output/status
+unowned Jobs. Under DSH `0.4.0-rc.1` (Native API 2), `observeJobs` lists only
+non-attached (detached) Session-owned and unowned jobs; attached foreground
+jobs are omitted until detach. `job follow ID JOB [--from BYTE]` emits opened/output/status
 NDJSON. `job logs ID JOB [--from BYTE]` releases observation once it reaches
 the opening output.total, preserving whole frames (which may include later
 bytes; not an exact truncation). Both retain absolute UTF-8 offsets, next,
@@ -488,8 +495,11 @@ shapes `{"kind":"after","after_seconds":60}`, `{"kind":"at","at":"2026-12-31T00:
 `{"kind":"weekly","weekly":{"time":"09:00","time_zone":"UTC","weekdays":[1,3,5]}}`,
 `{"kind":"cron","cron":{"expression":"0 9 * * *","time_zone":"UTC"}}` or `{"kind":"rrule","rrule":"FREQ=DAILY;BYHOUR=9"}`.
 `--target` is `{"kind":"session","sessionId":"..."}`, `{"kind":"new_once","create"?:{...}}` or
-`{"kind":"new","create"?:{...}}`; `create.cwd` must be an absolute Host path. Unknown fields or invalid
-shapes exit 2 before attach. `edit` needs at least one patch field and sends only the supplied fields;
+`{"kind":"new","create"?:{...}}`; `create` accepts optional `workspaceId`, absolute Host `cwd`, or
+`agentPreset`. `create.workspaceId` and `create.cwd` are mutually exclusive, and `workspaceId` must be
+a non-empty string. Unknown fields, invalid shapes, both `workspaceId` and `cwd`, or an empty
+`workspaceId` exit 2 before attach. On an API 1 Profile, `create.workspaceId` returns
+`CTL_SDK_CAPABILITY` (exit 4) before sending the write. `edit` needs at least one patch field and sends only the supplied fields;
 the CLI never guesses or synthesizes `expectedUpdatedAt`. CAS uses an `updatedAt` from a real prior
 `read`/`list`/`catalog` (`--expected-updated-at null` sends null); conflicts stay `rejected` (exit 1)
 without retry, and `unknown` exits 3 without retry.
@@ -548,21 +558,31 @@ dsh-pi-ctl --json session send "$SID" "Inspect these" \
   --attachment '{"type":"file","path":"report.bin","name":"report.bin"}'
 dsh-pi-ctl --json command run "$SID" '/inspect' \
   --attachment '{"type":"file","path":"report.bin"}'
-dsh-pi-ctl --json file list "$SID" '.'
-dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --offset 0 --length 4096
+dsh-pi-ctl --json file list "$SID" '/host/project'
+dsh-pi-ctl --json file list "$SID" '/host/project' --host-id 'host-b'
+dsh-pi-ctl --json file read "$SID" '/host/project/reports/data.bin' --offset 0 --length 4096
+dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --base-file '/host/project/README.md' --offset 0 --length 4096
 dsh-pi-ctl --json attachment read "$SID" "$IMAGE_REF_JSON"
 ```
 
-`file list ID HOST_PATH` passively lists direct children of a Host directory
-and returns the official `{ path, entries, truncated }`. `HOST_PATH` is a Host
-path and is not resolved against the Client cwd; pass explicit `"."` for the
-workspace root. `truncated: true` means the listing is incomplete. Entry
+`file list ID HOST_PATH [--host-id ID]` passively lists direct children of a
+Host directory and returns the official `{ path, entries, truncated }`. On
+Native API 2, `HOST_PATH` is an absolute Host directory path and `--host-id`
+selects a non-local execution Host (omit it for the local Host); the Host
+adjudicates path syntax and permissions, and the CLI does not resolve or reject
+Host paths against Client cwd. On Native API 1, existing path behavior remains
+(explicit `"."` is the workspace root) and `--host-id` returns
+`CTL_SDK_CAPABILITY` (exit 4) before any RPC. `truncated: true` means the listing is incomplete. Entry
 `type` is `file`, `directory`, or `other`; symlink/`other` types do not imply
 `file read` permission. There is no recursive, search, stat, watch, or bulk
 listing.
 
-`file read ID HOST_PATH [--base-file PATH --offset N --length N]` delegates
-paths and ranges to the Host; `attachment read ID REF_JSON` accepts the full
+`file read ID HOST_PATH [--host-id ID --base-file PATH --offset N --length N]`
+delegates paths and ranges to the Host. On Native API 2, `HOST_PATH` is an
+absolute Host file path, or a relative path resolved from an explicit absolute
+`--base-file`; `--host-id` selects a non-local execution Host (refused with
+`CTL_SDK_CAPABILITY`, exit 4, before RPC on Native API 1), and Host paths are not
+validated against Client-OS absolute rules. `attachment read ID REF_JSON` accepts the full
 official image reference, not just an id. Both are passive and emit base64
 data with encoding: base64 and SDK metadata. Neither auto-pages nor overwrites
 local files. Not-dispatched proves the business call was not sent, not that
@@ -616,9 +636,13 @@ preserves reason/state/output/truncated.
 Default search matches Session ID, title, cwd, and the official member
 Workspace name or path by case-insensitive substring, returning
 `value.items`. `--content` uses the official message index and preserves
-snippets and hasMore; an unavailable index is an explicit failure.
-`--all` retains the independent result envelopes in `value.metadata`
-and `value.content`; either failure returns a nonzero exit, not an empty list.
+snippets and hasMore; on Native API 2 it also passes through `available` and
+`complete`, and `available: false` maps to `unavailable` /
+`CTL_SEARCH_UNAVAILABLE` (exit 4), never an empty result. API 1 results without
+those fields stay unchanged. `--all` retains the independent result envelopes
+in `value.metadata` and `value.content`; either failure returns a nonzero exit,
+not an empty list, and an unavailable content result keeps the successful
+`value.metadata` envelope.
 
 Follow always emits NDJSON, one typed frame per line:
 
