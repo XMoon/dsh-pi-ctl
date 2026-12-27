@@ -218,6 +218,54 @@ test('disabled search is not a successful empty roster', () => {
   expect(body(result)).toMatchObject({ kind: 'unavailable', code: 'gateway/internal' })
 })
 
+test('API 2 content search preserves available and complete and maps unavailable answers to unavailable', () => {
+  for (const [mode, complete] of [[undefined, true], ['incomplete', false]]) {
+    const env = mode === undefined ? {} : { FIXTURE_SEARCH: mode }
+    const content = run(['search', 'marker', '--content'], env)
+    expect(content.status, content.stdout + content.stderr).toBe(0)
+    expect(body(content)).toEqual({ kind: 'ok', value: {
+      items: [{ sessionId: 'one', snippet: 'marker' }], hasMore: false, available: true, complete,
+    } })
+    const all = run(['search', ' BUILD ', '--all'], { FIXTURE_SEARCH_ROSTER: 'metadata', ...env })
+    expect(all.status, all.stdout + all.stderr).toBe(0)
+    expect(body(all)).toMatchObject({ kind: 'ok', value: {
+      metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+      content: { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: ' BUILD ' }], hasMore: false, available: true, complete } },
+    } })
+  }
+  const contentUnavailable = run(['search', 'marker', '--content'], { FIXTURE_SEARCH: 'unavailable-flag' })
+  expect(contentUnavailable.status, contentUnavailable.stdout + contentUnavailable.stderr).toBe(4)
+  expect(body(contentUnavailable)).toEqual({
+    kind: 'unavailable', code: 'CTL_SEARCH_UNAVAILABLE', message: 'Host content search is unavailable.',
+    value: { items: [], hasMore: false, available: false, complete: true },
+  })
+  const allUnavailable = run(['search', ' BUILD ', '--all'], { FIXTURE_SEARCH_ROSTER: 'metadata', FIXTURE_SEARCH: 'unavailable-flag' })
+  expect(allUnavailable.status, allUnavailable.stdout + allUnavailable.stderr).toBe(4)
+  expect(body(allUnavailable)).toMatchObject({
+    kind: 'unavailable', code: 'CTL_SEARCH_UNAVAILABLE', message: 'Host content search is unavailable.',
+    value: {
+      metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+      content: {
+        kind: 'unavailable', code: 'CTL_SEARCH_UNAVAILABLE', message: 'Host content search is unavailable.',
+        value: { items: [], hasMore: false, available: false, complete: true },
+      },
+    },
+  })
+  const api1Content = run(['search', 'marker', '--content'], { FIXTURE_API_VERSION: '1' })
+  expect(api1Content.status, api1Content.stdout + api1Content.stderr).toBe(0)
+  expect(body(api1Content)).toEqual({ kind: 'ok', value: { items: [{ sessionId: 'one', snippet: 'marker' }], hasMore: false } })
+  expect(body(api1Content).value).not.toHaveProperty('available')
+  expect(body(api1Content).value).not.toHaveProperty('complete')
+  const api1All = run(['search', ' BUILD ', '--all'], { FIXTURE_API_VERSION: '1', FIXTURE_SEARCH_ROSTER: 'metadata' })
+  expect(api1All.status, api1All.stdout + api1All.stderr).toBe(0)
+  expect(body(api1All)).toMatchObject({ kind: 'ok', value: {
+    metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+    content: { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: ' BUILD ' }], hasMore: false } },
+  } })
+  expect(body(api1All).value.content.value).not.toHaveProperty('available')
+  expect(body(api1All).value.content.value).not.toHaveProperty('complete')
+})
+
 test('default search uses only official roster metadata and Workspace membership even with a disabled content index', () => {
   const env = { FIXTURE_SEARCH_ROSTER: 'metadata', FIXTURE_SEARCH: 'disabled' }
   for (const [query, ids] of [

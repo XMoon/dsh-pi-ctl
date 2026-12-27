@@ -11,14 +11,18 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
 - Node.js `^24.22.3` 或 `>=26.13.1`，Linux、macOS 或 Windows x64，已安装 DSH。Windows Native 命令限同用户、本地固定 NTFS Profile。
 - 启动需要已安装并启用 [PiTUI](https://github.com/XMoon/dsh-pi-tui) 的 Profile，
   TUI 遵循 PiTUI 的 backend 配置。首次安装可使用下方 `install` 命令。
-- Native 业务命令另需所选 Profile 实际安装的稳定版 PiTUI（>=0.6.0）及其 Native API 1，
-  以及同用户运行的 Daemon。由该 [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/native-client.md)
+- Native 业务命令另需所选 Profile 实际安装的稳定版 PiTUI（>=0.6.0）及其 Native API 1
+  （PiTUI 0.6.0–0.7.x）或 Native API 2（PiTUI 0.8.0+），以及同用户运行的 Daemon。
+  由该 [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/native-client.md)
   判定 DSH Runtime 与 Host wire 兼容性；不兼容时保留实际错误及非零退出。
   旧版仍可使用官方启动、管理及安装检查入口，不受 Native 准入限制。
-  0.1.3 的 `session fork`、`file list`、`interaction`、Schedule/MCP 等能力以及长等待行为需要 PiTUI 0.7.1；
-  旧 SDK 缺少对应方法时返回 `CTL_SDK_CAPABILITY`（退出 4）。
+  0.2.0 的 `session fork`、`file list`、`interaction`、Schedule/MCP 等能力以及长等待行为需要 PiTUI 0.7.1；
+  旧 SDK 缺少对应方法时返回 `CTL_SDK_CAPABILITY`（退出 4）。仅 API 2 支持的参数
+  （`file read` / `file list` 的 `--host-id` 与 schedule 的 `target.create.workspaceId`）
+  在 API 1 Profile 上发 RPC 前返回 `CTL_SDK_CAPABILITY`（退出 4），不会静默忽略。
 
-0.1.3 推荐配对：PiTUI 0.7.1 + DSH `0.3.0-rc.5`。
+0.2.0 推荐配对：PiTUI 0.8.0 + DSH `0.4.0-rc.1`（Native API 2）；
+PiTUI 0.6.0–0.7.x 的 API 1 Profile 继续受支持（包括 PiTUI 0.7.1 + DSH `0.3.0-rc.5`）。
 
 ## 安装
 
@@ -162,7 +166,7 @@ owned-handle 能力（如 live-query 的 interaction 方法）不在 `doctor` �
 | 命令 | 语义 |
 | --- | --- |
 | `session list` | Host 顺序的会话列表，可按 `--workspace ID`、`--running` / `--idle`、`--archived` / `--unarchived` 筛选 |
-| `session search <query> [--content\|--all]` | 默认搜索会话元数据，无需内容索引；可选内容搜索或两者 |
+| `session search <query> [--content\|--all]` | 默认搜索会话元数据，无需内容索引；可选内容搜索或两者；API 2 透传 `available`/`complete`，`available: false` 视为不可用 |
 | `session fork <id> [--at-seq <n>]` | 通过官方 `forkSession`，从最新或指定非负源序列 cut 创建新 Session；不打开或激活新目标 |
 | `session info <id>` | 被动读取会话元数据 |
 | `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
@@ -361,6 +365,8 @@ edit 仅允许当前 queued 的纯文本条目；附件、其他 placement、缺
 不会被替换。此检查基于写入前的官方快照，不是并发 CAS。
 
 `job list ID` 返回该 Session 自有及 unowned Job 的一次 whole-set roster。
+在 DSH `0.4.0-rc.1`（Native API 2）下，`observeJobs` 仅列出非 attached（detached）的
+Session-owned 与 unowned jobs；attached foreground job 在 detach 前省略。
 `job follow ID JOB [--from BYTE]` 输出 NDJSON 的 opened/output/status；
 `job logs ID JOB [--from BYTE]` 在达到打开时的 output.total 后释放观察
 （保留完整原始帧，可能包含稍后的字节，不保证精确截断）。两者保留 absolute
@@ -411,7 +417,10 @@ dsh-pi-ctl --json mcp restart 'local-tools'
 `{"kind":"weekly","weekly":{"time":"09:00","time_zone":"UTC","weekdays":[1,3,5]}}`、
 `{"kind":"cron","cron":{"expression":"0 9 * * *","time_zone":"UTC"}}` 或 `{"kind":"rrule","rrule":"FREQ=DAILY;BYHOUR=9"}`。
 `--target` 是 `{"kind":"session","sessionId":"..."}`、`{"kind":"new_once","create"?:{...}}` 或
-`{"kind":"new","create"?:{...}}`；`create.cwd` 必须是绝对 Host 路径。未知字段或无效 shape 在 attach 前退出 2。
+`{"kind":"new","create"?:{...}}`；`create` 可选 `workspaceId`、绝对 Host 路径 `cwd` 或 `agentPreset`。
+`create.workspaceId` 与 `create.cwd` 互斥，`workspaceId` 必须是非空字符串。未知字段、无效 shape、
+同时提供 `workspaceId` 与 `cwd`、或空 `workspaceId` 均在 attach 前退出 2。API 1 Profile 上
+`create.workspaceId` 在发出写请求前返回 `CTL_SDK_CAPABILITY`（退出 4）。
 `edit` 至少需要一个 patch 字段，且只发送实际提供的字段；CLI 不猜测或补写 `expectedUpdatedAt`。
 CAS 使用上一次真实 `read`/`list`/`catalog` 的 `updatedAt`（`null` 传 `--expected-updated-at null`）；
 冲突保持 `rejected`（退出 1）且不自动重试，`unknown` 退出 3 也不重试。
@@ -463,19 +472,27 @@ dsh-pi-ctl --json session send "$SID" "Inspect these" \
   --attachment '{"type":"file","path":"report.bin","name":"report.bin"}'
 dsh-pi-ctl --json command run "$SID" '/inspect' \
   --attachment '{"type":"file","path":"report.bin"}'
-dsh-pi-ctl --json file list "$SID" '.'
-dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --offset 0 --length 4096
+dsh-pi-ctl --json file list "$SID" '/host/project'
+dsh-pi-ctl --json file list "$SID" '/host/project' --host-id 'host-b'
+dsh-pi-ctl --json file read "$SID" '/host/project/reports/data.bin' --offset 0 --length 4096
+dsh-pi-ctl --json file read "$SID" 'reports/data.bin' --base-file '/host/project/README.md' --offset 0 --length 4096
 dsh-pi-ctl --json attachment read "$SID" "$IMAGE_REF_JSON"
 ```
 
-`file list ID HOST_PATH` 被动读取 Host 目录的直接子项，返回官方
-`{ path, entries, truncated }`；`HOST_PATH` 是 Host 路径，原样交给 Host，
-不按 Client cwd 解析，工作区根目录请显式传 `"."`。`truncated: true` 表示
+`file list ID HOST_PATH [--host-id ID]` 被动读取 Host 目录的直接子项，返回官方
+`{ path, entries, truncated }`。Native API 2 下 `HOST_PATH` 是绝对 Host 目录路径，
+`--host-id` 用于选择非本地执行 Host（本地 Host 省略）；路径语法与权限由 Host 裁决，
+CLI 不按 Client cwd 解析，也不在本地以本机路径规则拒绝。Native API 1 保留既有路径行为
+（显式 `"."` 表示工作区根），传 `--host-id` 会在发 RPC 前返回 `CTL_SDK_CAPABILITY`（退出 4）。
+`truncated: true` 表示
 列表不完整。entry 的 `type` 为 `file`、`directory` 或 `other`；符号链接等
 `other` 类型不意味着 `file read` 权限。没有递归、搜索、stat、watch 或批量入口。
 
-`file read ID HOST_PATH [--base-file PATH --offset N --length N]` 的路径、范围
-由 Host 解析；`attachment read ID REF_JSON` 接受完整官方图片引用（不只是 ID）。
+`file read ID HOST_PATH [--host-id ID --base-file PATH --offset N --length N]` 的路径、范围
+由 Host 解析。Native API 2 下 `HOST_PATH` 是绝对 Host 文件路径，相对路径仅在显式绝对
+`--base-file` 下从其目录解析；`--host-id` 选择非本地执行 Host（Native API 1 会在发 RPC 前
+以 `CTL_SDK_CAPABILITY` 退出 4 拒绝），CLI 不用本机 OS 的绝对路径规则校验 Host 路径。
+`attachment read ID REF_JSON` 接受完整官方图片引用（不只是 ID）。
 两者被动读取，data 为 base64，encoding 为 base64，保留 SDK 元数据，
 不自动翻页或覆盖本地文件。not-dispatched 只证明业务未发出，不保证
 已 staging 的文件即时删除。
@@ -520,9 +537,11 @@ hasMore，wait 保留实际 reason/state/output/truncated。
 
 默认 search 在官方会话列表和 Workspace 成员关系中，按 ID、标题、cwd、
 Workspace 名称或路径进行不区分大小写的子串匹配，返回 `value.items`。
-`--content` 使用官方消息内容索引，保留命中片段及 hasMore；索引不可用时
-明确失败。`--all` 在 `value.metadata` 和 `value.content` 中分别保留两种
-完整结果，任一失败均返回非零退出码，不将 unavailable 当作空列表。
+`--content` 使用官方消息内容索引，保留命中片段及 hasMore；Native API 2 还原样透传
+`available` 与 `complete`，`available: false` 映射为 `unavailable` /
+`CTL_SEARCH_UNAVAILABLE`（退出 4），绝不当作空结果；无这些字段的 API 1 结果保持不变。
+`--all` 在 `value.metadata` 和 `value.content` 中分别保留两种完整结果，任一失败均返回
+非零退出码，内容不可用时仍保留成功的 `value.metadata` 结果，不将 unavailable 当作空列表。
 
 follow 始终输出 NDJSON，每行一个类型化帧：
 

@@ -65,15 +65,19 @@ dsh-pi-ctl --json mcp list
 ```
 
 Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
-and the 5 root feature probes `features["session.search.content"]` / `features["session.fork"]` /
+and `apiVersion` (`1` or `2`; Native API 1 for PiTUI 0.6.0–0.7.x, Native API 2 for
+PiTUI 0.8.0+), plus the 5 root feature probes `features["session.search.content"]` / `features["session.fork"]` /
 `features["file.list"]` / `features["mcp.manager"]` / `features["schedule"]`. `sdk-present` only means the root method
 exists (for `mcp.manager`, all three root MCP methods; for `schedule`, all eight Schedule root methods); it is not Host readiness or proof that the index or a Host operation is available. `doctor` does not open a Session and does not probe owned-handle capabilities such as live-query interaction methods; the actual invocation adjudicates those and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. Respect the actual operation result; `sdk-missing` or `not-verified` is not authorization to install, upgrade, or substitute a different operation. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and create a member Session.
 
 Default search matches Session ID/title/cwd and member Workspace name/path
 without the content index. Use `--content` for indexed message content;
 `--all` returns separate result envelopes at `value.metadata` and
-`value.content`, with a nonzero exit if either fails. Keep successful
-metadata results even if content search is unavailable.
+`value.content`, with a nonzero exit if either fails. On Native API 2,
+`--content` passes through `available` and `complete`, and `available: false`
+maps to `unavailable` / `CTL_SEARCH_UNAVAILABLE` (exit 4), never an empty
+result; `--all` keeps a successful `value.metadata` envelope when content is
+unavailable, and API 1 results without those fields stay unchanged.
 
 ### Choose the right observation
 
@@ -349,7 +353,11 @@ unsupported or stale results stay failures, never empty lists. `schedule create`
 (`at` string or `{date,time,time_zone}`), `every` (`every_seconds`), `daily`
 (`{time,time_zone}`), `weekly` (`{time,time_zone,weekdays}`), `cron`
 (`{expression,time_zone}`) or `rrule` (`rrule`); `--target` is `session` (`sessionId`),
-`new_once` or `new` (optional `create` with absolute Host `cwd` / `agentPreset`).
+`new_once` or `new` (optional `create` with non-empty `workspaceId` or absolute
+Host `cwd`, plus `agentPreset`). `workspaceId` and `cwd` are mutually exclusive;
+both together or an empty `workspaceId` exit 2 before attach. On an API 1 Profile,
+`target.create.workspaceId` returns `CTL_SDK_CAPABILITY` (exit 4) before sending
+the write.
 `--prompt` and `--stdin` are mutually exclusive. `edit` needs at least one patch field
 and only sends supplied fields. `--expected-updated-at` must come from a real prior
 read's `updatedAt` (or literal `null`); never guess or synthesize it, never retry a CAS
@@ -406,7 +414,10 @@ Use `queue list ID` for passive queue state, then edit/remove/steer by actual
 queue item id, not rpcId. Recheck state after admission.
 Edit only currently queued text-only items; refuse attachment-bearing,
 nonqueued, missing or unreadable items. This is not a CAS.
-`job list ID` includes Session-owned and unowned jobs only.
+`job list ID` includes Session-owned and unowned jobs only. Under DSH
+`0.4.0-rc.1` / Native API 2, `observeJobs` omits attached foreground jobs and
+lists only non-attached (detached) Session-owned and unowned jobs; attached
+jobs appear only after detach.
 `job follow ID JOB --from BYTE` streams authoritative frames; `job logs ID
 JOB --from BYTE` stops at the opening output high-water target (whole frames).
 Preserve next/lossy/gapBefore. Stop requests (`job stop ID JOB`) are not
@@ -477,8 +488,16 @@ Local paths are not Host paths; parts preserve order. Do not bypass SDK staging
 or file-bearing child refusal. `file read ID HOST_PATH --offset N --length N`,
 `file list ID HOST_PATH` and `attachment read ID REF_JSON` are passive reads,
 never local files. `file list` returns `{ path, entries, truncated }` for direct
-Host directory children; pass explicit `"."` for the workspace root and never
-resolve the Host path against Client cwd. Keep `truncated`; entry `type` is
+Host directory children. On Native API 2, `file list` takes an absolute Host
+directory path and `file read` takes an absolute Host file path (a relative
+path is valid only with an explicit absolute `--base-file`); both accept
+optional `--host-id` to select a non-local execution Host, omit it for the
+local Host. The Host adjudicates path syntax and permissions; do not locally
+rewrite or reject Host paths with Client-OS rules, and never resolve them
+against Client cwd. On Native API 1, existing paths (including explicit `"."`
+for the workspace root) keep working, but `--host-id` returns
+`CTL_SDK_CAPABILITY` (exit 4) before any RPC; never silently drop it. Keep
+`truncated`; entry `type` is
 `file`, `directory`, or `other`. Symlink/`other` types do not imply `file read`
 permission. There is no recursive, search, stat, watch, or bulk listing.
 `file read` and `attachment read` return base64 data and official metadata.

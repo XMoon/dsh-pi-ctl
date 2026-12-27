@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions, NativeWorkspaceRoster } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions, NativeWorkspaceRoster, NativeScheduleTargetRequest } from '@xmoon76/dsh-pi-tui/native-client'
 import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
@@ -339,6 +339,7 @@ mcp.command('restart <name>').description('Request one Host MCP manager remount 
   })
 
 const schedule = program.command('schedule').description('Read or manage official Host Schedules')
+const usesScheduleWorkspaceId = (target: NativeScheduleTargetRequest | undefined): boolean => target !== undefined && target.kind !== 'session' && target.create?.workspaceId !== undefined
 schedule.command('limits').description('Read official Schedule delivery limits')
   .action(async () => runCommand(async client => {
     if (typeof client.readScheduleDeliveryLimits !== 'function') return unsupportedCapability('readScheduleDeliveryLimits')
@@ -398,8 +399,15 @@ schedule.command('create').description('Create one Schedule')
     nonempty(prompt, 'prompt')
     const timing = scheduleTiming(opts.timing)
     const target = opts.target === undefined ? undefined : scheduleTarget(opts.target, hostPath)
-    await runCommand(async client => {
+    await runCommand(async (client, _status, discovery) => {
       if (typeof client.createSchedule !== 'function') return unsupportedCapability('createSchedule')
+      if (discovery.apiVersion < 2 && usesScheduleWorkspaceId(target)) {
+        return {
+          kind: 'unsupported',
+          code: 'CTL_SDK_CAPABILITY',
+          message: 'Installed Native Client API 1 does not support schedule target.create.workspaceId; Native API 2 is required.',
+        }
+      }
       return client.createSchedule({ title: opts.title, prompt, timing, ...(target === undefined ? {} : { target }), signal })
     }, !opts.stdin)
   })
@@ -418,8 +426,15 @@ schedule.command('edit <id>').description('Patch one Schedule; pass --expected-u
     const prompt = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : opts.prompt
     const patch = schedulePatch({ title: opts.title, prompt, timing: opts.timing, target: opts.target, active: opts.active }, hostPath)
     const expectedUpdatedAt = scheduleExpectedUpdatedAt(opts.expectedUpdatedAt)
-    await runCommand(async client => {
+    await runCommand(async (client, _status, discovery) => {
       if (typeof client.editSchedule !== 'function') return unsupportedCapability('editSchedule')
+      if (discovery.apiVersion < 2 && usesScheduleWorkspaceId(patch.target)) {
+        return {
+          kind: 'unsupported',
+          code: 'CTL_SDK_CAPABILITY',
+          message: 'Installed Native Client API 1 does not support schedule target.create.workspaceId; Native API 2 is required.',
+        }
+      }
       return client.editSchedule(id, { patch, ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }), signal })
     }, !opts.stdin)
   })
@@ -692,7 +707,16 @@ function unsupportedLiveInteraction(): Result {
 }
 async function searchContent(client: NativeClient, query: string): Promise<Result> {
   if (typeof client.searchSessions !== 'function') return unsupportedCapability('searchSessions')
-  return client.searchSessions(query, { signal })
+  const result = await client.searchSessions(query, { signal })
+  if (result.kind === 'ok' && result.value.available === false) {
+    return {
+      kind: 'unavailable',
+      code: 'CTL_SEARCH_UNAVAILABLE',
+      message: 'Host content search is unavailable.',
+      value: result.value,
+    }
+  }
+  return result
 }
 
 session.command('search <query>').description('Search Session metadata (no content index required)')
@@ -1311,25 +1335,54 @@ program.command('skill').description('Inspect official human-invocable skills')
   })
 
 const file = program.command('file').description('Inspect or read Host workspace files')
-file.command('read <id> <path>').description('Read one Host byte range as base64 JSON')
-  .option('--base-file <path>', 'Host base file')
+file.command('read <id> <path>').description('Read one Host byte range as base64 JSON (API 2: absolute Host path, or relative to --base-file)')
+  .option('--host-id <id>', 'Non-local execution Host id (Native API 2; omit for local Host)')
+  .option('--base-file <path>', 'Explicit absolute Host base file; a relative path resolves from its directory')
   .option('--offset <n>', 'Byte offset', integer(0))
   .option('--length <n>', 'Byte length', integer(0))
-  .action(async (id: string, path: string, opts: { baseFile?: string; offset?: number; length?: number }) => {
+  .action(async (id: string, path: string, opts: { hostId?: string; baseFile?: string; offset?: number; length?: number }) => {
     nonempty(id, 'Session id'); nonempty(path, 'Host path')
+    if (opts.hostId !== undefined) nonempty(opts.hostId, 'Host id')
     if (opts.baseFile !== undefined) nonempty(opts.baseFile, 'Host base file')
-    await runCommand(async client => {
-      const result = await client.readFile(id, { path, baseFile: opts.baseFile, range: opts.offset === undefined && opts.length === undefined ? undefined : { offset: opts.offset, length: opts.length }, signal })
+    await runCommand(async (client, _status, discovery) => {
+      if (opts.hostId !== undefined && discovery.apiVersion < 2) {
+        return {
+          kind: 'unsupported',
+          code: 'CTL_SDK_CAPABILITY',
+          message: 'Installed Native Client API 1 does not support --host-id; Native API 2 is required.',
+        }
+      }
+      const result = await client.readFile(id, {
+        path,
+        ...(opts.hostId === undefined ? {} : { hostId: opts.hostId }),
+        ...(opts.baseFile === undefined ? {} : { baseFile: opts.baseFile }),
+        ...(opts.offset === undefined && opts.length === undefined ? {} : {
+          range: {
+            ...(opts.offset === undefined ? {} : { offset: opts.offset }),
+            ...(opts.length === undefined ? {} : { length: opts.length }),
+          },
+        }),
+        signal,
+      })
       if (result.kind !== 'ok') return result
       return { kind: 'ok', value: { ...result.value, data: Buffer.from(result.value.data).toString('base64'), encoding: 'base64' } }
     })
   })
-file.command('list <id> <path>').description('List direct children of one Host workspace directory')
-  .action(async (id: string, path: string) => {
+file.command('list <id> <path>').description('List direct children of one Host workspace directory (API 2: absolute Host path)')
+  .option('--host-id <id>', 'Non-local execution Host id (Native API 2; omit for local Host)')
+  .action(async (id: string, path: string, opts: { hostId?: string }) => {
     nonempty(id, 'Session id'); nonempty(path, 'Host path')
-    await runCommand(async client => {
+    if (opts.hostId !== undefined) nonempty(opts.hostId, 'Host id')
+    await runCommand(async (client, _status, discovery) => {
       if (typeof client.listFiles !== 'function') return unsupportedCapability('listFiles')
-      return client.listFiles(id, { path, signal })
+      if (opts.hostId !== undefined && discovery.apiVersion < 2) {
+        return {
+          kind: 'unsupported',
+          code: 'CTL_SDK_CAPABILITY',
+          message: 'Installed Native Client API 1 does not support --host-id; Native API 2 is required.',
+        }
+      }
+      return client.listFiles(id, { path, ...(opts.hostId === undefined ? {} : { hostId: opts.hostId }), signal })
     })
   })
 program.command('attachment').description('Read a complete official stored image reference')

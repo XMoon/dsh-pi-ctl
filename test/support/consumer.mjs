@@ -160,7 +160,13 @@ export function consumer() {
       if (option.failure) return waitFailure(option.failure)
       return waitOk(option.reason ?? 'idle')
     }
-    export const NATIVE_CLIENT_API_VERSION = 1
+    const fixtureApiVersion = (() => {
+      const raw = process.env.FIXTURE_API_VERSION
+      if (raw === undefined) return 2
+      const numeric = Number(raw)
+      return raw.trim() !== '' && Number.isFinite(numeric) ? numeric : raw
+    })()
+    export const NATIVE_CLIENT_API_VERSION = fixtureApiVersion
     export async function attachNativeClient(opts) {
       // Windows child.kill is termination, not a catchable console event.
       // Exercise the CLI's JS cancellation/receipt contract here; real
@@ -402,7 +408,9 @@ export function consumer() {
         searchSessions: process.env.FIXTURE_SEARCH === 'missing' ? undefined : async function(query) {
           record('searchSessions', [query])
           if (process.env.FIXTURE_SEARCH === 'disabled') return { kind: 'unavailable', code: 'gateway/internal', message: 'Index disabled' }
-          return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
+          if (fixtureApiVersion === 1) return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
+          if (process.env.FIXTURE_SEARCH === 'unavailable-flag') return { kind: 'ok', value: { items: [], hasMore: false, available: false, complete: true } }
+          return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false, available: true, complete: process.env.FIXTURE_SEARCH !== 'incomplete' } }
         },
         async readSessionInfo(id, options) { return readChild('readSessionInfo', childCase ? [id, options?.signal instanceof AbortSignal] : [id], { sessionId: id }) },
         async readFile(id, { signal, ...input }) {

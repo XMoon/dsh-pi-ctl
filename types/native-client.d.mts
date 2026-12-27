@@ -72,8 +72,11 @@ type NativeForkResult = {
 } | NativeNotDispatchedFailure | NativeRejectedFailure | NativeUnsupportedFailure | NativeUnavailableFailure | NativeClosedFailure | NativeUnknownFailure;
 //#endregion
 //#region src/app/remote-process/native-client-files.d.ts
-/** One Host workspace directory path, never resolved against Client cwd. */
+/** One Host workspace location, never resolved against Client cwd. */
 interface NativeFileListInput {
+  /** Non-local execution host identifier; omit for the local filesystem. */
+  readonly hostId?: string;
+  /** Absolute Host directory path. */
   readonly path: string;
   readonly signal?: AbortSignal;
 }
@@ -136,6 +139,7 @@ type NativeScheduleTiming = {
   readonly rrule: string;
 };
 interface NativeScheduleSessionCreateSpec {
+  readonly workspaceId?: string;
   readonly cwd?: string;
   readonly agentPreset?: string;
 }
@@ -363,7 +367,7 @@ type NativeScopedMcpServer = {
 };
 //#endregion
 //#region src/app/remote-process/native-client.d.ts
-declare const NATIVE_CLIENT_API_VERSION: 1;
+declare const NATIVE_CLIENT_API_VERSION: 2;
 type NativeJsonValue = null | boolean | number | string | readonly NativeJsonValue[] | {
   readonly [key: string]: NativeJsonValue;
 };
@@ -719,6 +723,8 @@ interface NativeSessionSearchResult {
     readonly snippet: string;
   }[];
   readonly hasMore: boolean;
+  readonly available: boolean;
+  readonly complete: boolean;
 }
 interface NativeSessionQueuedItem {
   readonly id: string;
@@ -1092,7 +1098,11 @@ type NativeSubagentModelSettingsMutationResult = {
   readonly kind: 'accepted-unverified';
 } & NativeFailure) | NativeMutationFailure;
 interface NativeFileReadInput {
+  /** Non-local execution host identifier; omit for the local filesystem. */
+  readonly hostId?: string;
+  /** Absolute Host file path, or relative to `baseFile` when supplied. */
   readonly path: string;
+  /** Absolute Host base file; a relative `path` resolves from its directory. */
   readonly baseFile?: string;
   readonly range?: {
     readonly offset?: number;
