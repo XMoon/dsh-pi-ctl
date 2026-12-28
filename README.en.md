@@ -268,9 +268,9 @@ dsh-pi-ctl session list
 of Native/Host readiness. It does not select or save a Profile, contact the
 network, start a Host, or open a Session. `doctor --json` reports `value.nativeCapabilities.baseline` as `admitted`,
 `incompatible` (base SDK contract refusal), or `not-verified`; its
-`features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]`, `features["mcp.manager"]` and `features["schedule"]` are 5 root feature probes, each `sdk-present`, `sdk-missing`, or
+`features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]`, `features["mcp.manager"]`, `features["schedule"]` and `features["workspace.environment"]` are 6 root feature probes, each `sdk-present`, `sdk-missing`, or
 `not-verified`. `mcp.manager` is `sdk-present` only when all three root
-methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions; `schedule` requires all eight Schedule root methods. These probes only check SDK method presence (`sdk-present`), not Host readiness or business/index availability. Owned-handle capabilities such as live-query interaction methods are not probed by `doctor`; the actual invocation adjudicates them and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. A disconnected carrier still exits 4. Use the actual operation result. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and a member Session.
+methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions; `schedule` requires all eight Schedule root methods; `workspace.environment` requires `apiVersion >= 2` and both `updateWorkspaceEnvironment` and `checkWorkspaceEnvironmentResources` root methods. These probes only check SDK method presence (`sdk-present`), not Host readiness or business/index availability. Owned-handle capabilities such as live-query interaction methods and `queue resume`'s `resumeQueue` are not probed by `doctor`; the actual invocation adjudicates them and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. A disconnected carrier still exits 4. Use the actual operation result. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and a member Session.
 `value.nativeCapabilities.remoteAttach` independently reports `sdk-present`,
 `sdk-missing` or `not-verified` for the `attachRemoteNativeClient` Remote
 export; `value.hostTarget` shows the resolved `local` or Remote target.
@@ -288,7 +288,7 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | Command | Meaning |
 | --- | --- |
 | `session list` | Sessions in Host order; filter by `--workspace ID`, `--running` / `--idle`, `--archived` / `--unarchived` |
-| `session search <query> [--content\|--all]` | Metadata search without a content index; optionally search content or both; API 2 preserves `available`/`complete` and maps `available: false` to unavailable |
+| `session search <query> [--content\|--all]` | Metadata search without a content index; `--content`/`--all` optionally take API 2 `--archived <exclude\|include\|only>`, `--expanded`, repeatable `--seen <id>` and `--continuation`; API 2 preserves `available`/`complete`/`progressState` and maps `available: false` to unavailable |
 | `session fork <id> [--at-seq <n>]` | Official `forkSession` from the latest or an explicit non-negative source cut; does not open or activate the new target |
 | `session info <id>` | Passive Session metadata |
 | `session status <id>` | Passive active/running/queue/cursor/pendingInput |
@@ -496,9 +496,26 @@ registry, membership and global archive/pin sets. `--path` is validated before
 attach as an absolute Host path (no resolve, case-fold, stat or normalization)
 and matched as an exact string against the official `item.path`; no match yields
 `items: []`. `--no-sessions` projects each item to
-`{ workspaceId, path, title, sessionCount }` (`item.sessionIds.length`). Global
+`{ workspaceId, path, title, sessionCount }` (`item.sessionIds.length`), preserving optional
+`environmentId` and `additionalPaths` when supplied by the Host (both keys stay absent when
+omitted). Global
 `archivedSessionIds` / `pinnedSessionIds` stay verbatim and are never filtered.
-`workspace create /host/path` creates or reuses a Workspace.
+`workspace create /host/path` creates or reuses a Workspace and preserves optional
+`environmentId` when supplied by the Host.
+
+`workspace env update <environment-id> <paths...>` replaces the saved environment directory
+list through the official `updateWorkspaceEnvironment` (the first path is the main directory);
+the environment id and paths must be nonempty, and paths are never stat'ed, resolved or
+deduplicated on the Client. Local and Remote targets validate paths under the Workspace
+Host-path rules before attach / after authenticated selection respectively (Windows Hosts
+require fully qualified drive or UNC paths); API 1 or a missing method returns
+`CTL_SDK_CAPABILITY` (exit 4) without a write RPC; `committed` exits 0, `rejected` exits 1,
+and `unknown` exits 3 without retry. `workspace env check [paths...]` passively checks
+unavailable candidate directory paths through the official
+`checkWorkspaceEnvironmentResources`; it accepts an empty list (`resources: []` sent verbatim
+to the Host) and relative candidate paths such as `.`, with no local/Remote absolute-path
+rejection, returning `value.unavailable` verbatim; API 1 or a missing method returns
+`CTL_SDK_CAPABILITY` (exit 4).
 
 `session fork <id> [--at-seq <n>]` calls the official `forkSession` to create a new
 Session from the source Session's latest cut or an explicit non-negative source
@@ -532,6 +549,11 @@ state for the actual result.
 Edit only replaces a currently queued text-only item. Attachment-bearing,
 nonqueued, missing or unreadable items are refused. The check uses an official
 pre-write snapshot, not a concurrent CAS.
+`queue resume ID` resumes a stopped pending inbox through the official `resumeQueue`
+(admission only, not completion) as an archive-gated owned-handle write: it reads the
+archive set before opening, refuses archived Sessions (`CTL_SESSION_ARCHIVED`, exit 1), returns
+`CTL_SDK_CAPABILITY` (exit 4) on API 1 or a missing `resumeQueue`, and never retries
+`unknown` (exit 3). It adds no `--parent` option.
 
 `job list ID` obtains one official whole-set roster of Session-owned and
 unowned Jobs. Under DSH `0.4.0-rc.1` (Native API 2), `observeJobs` lists only
@@ -740,12 +762,19 @@ Default search matches Session ID, title, cwd, and the official member
 Workspace name or path by case-insensitive substring, returning
 `value.items`. `--content` uses the official message index and preserves
 snippets and hasMore; on Native API 2 it also passes through `available` and
-`complete`, and `available: false` maps to `unavailable` /
+`complete` plus `progressState` (omitted when absent), and `available: false` maps to `unavailable` /
 `CTL_SEARCH_UNAVAILABLE` (exit 4), never an empty result. API 1 results without
 those fields stay unchanged. `--all` retains the independent result envelopes
 in `value.metadata` and `value.content`; either failure returns a nonzero exit,
 not an empty list, and an unavailable content result keeps the successful
 `value.metadata` envelope.
+`--archived <exclude|include|only>`, `--expanded`, repeatable `--seen <id>` and
+`--continuation` apply only to content search and require `--content` or `--all`
+(otherwise exit 2 before attach); under `--all` they affect only the content leg and leave
+metadata search unchanged. On API 1 any new option returns `unsupported` /
+`CTL_SDK_CAPABILITY` (exit 4) without calling `searchSessions`, while `--all` still preserves
+the successful `value.metadata`; `--content`/`--all` without new options stay unchanged on
+both API 1 and API 2.
 
 Follow always emits NDJSON, one typed frame per line:
 

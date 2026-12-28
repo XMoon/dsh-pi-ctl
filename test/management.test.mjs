@@ -1,6 +1,9 @@
 import { beforeEach, afterEach, expect, test } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { consumer } from './support/consumer.mjs'
 
 let scene
@@ -362,6 +365,142 @@ test('workspace list filters exact Host paths and projects session counts while 
     expect(body(invalid)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
   }
   expect(scene.calls()).toHaveLength(before)
+})
+
+test('workspace list and create preserve optional environment metadata when supplied and omit it otherwise', () => {
+  const plainProjected = run(['workspace', 'list', '--no-sessions'])
+  expect(plainProjected.status, plainProjected.stdout + plainProjected.stderr).toBe(0)
+  expect(body(plainProjected).value.items[0]).not.toHaveProperty('environmentId')
+  expect(body(plainProjected).value.items[0]).not.toHaveProperty('additionalPaths')
+  const envList = run(['workspace', 'list'], { FIXTURE_WORKSPACE_ENV: '1' })
+  expect(envList.status, envList.stdout + envList.stderr).toBe(0)
+  expect(body(envList)).toEqual({ kind: 'ok', value: {
+    items: [{
+      workspaceId: 'ws', path: '/host/project', title: 'Project', sessionIds: ['one'],
+      environmentId: 'env-ws', additionalPaths: ['/host/extra-a', '/host/extra-b'],
+    }],
+    archivedSessionIds: ['old'], pinnedSessionIds: ['one'],
+  } })
+  const envProjected = run(['workspace', 'list', '--no-sessions'], { FIXTURE_WORKSPACE_ENV: '1' })
+  expect(envProjected.status, envProjected.stdout + envProjected.stderr).toBe(0)
+  expect(body(envProjected)).toEqual({ kind: 'ok', value: {
+    items: [{
+      workspaceId: 'ws', path: '/host/project', title: 'Project',
+      environmentId: 'env-ws', additionalPaths: ['/host/extra-a', '/host/extra-b'], sessionCount: 1,
+    }],
+    archivedSessionIds: ['old'], pinnedSessionIds: ['one'],
+  } })
+  expect(body(run(['workspace', 'list', '--path', '/host/project', '--no-sessions'], { FIXTURE_WORKSPACE_ENV: '1' }))).toEqual(body(envProjected))
+  const plainCreated = run(['workspace', 'create', '/host/new'])
+  expect(body(plainCreated)).toEqual({ kind: 'committed', value: {
+    workspace: { workspaceId: 'ws', path: '/host/new', title: 'Project' }, created: true,
+  } })
+  const envCreated = run(['workspace', 'create', '/host/new'], { FIXTURE_WORKSPACE_ENV: '1' })
+  expect(body(envCreated)).toEqual({ kind: 'committed', value: {
+    workspace: { workspaceId: 'ws', path: '/host/new', title: 'Project', environmentId: 'env-ws' }, created: true,
+  } })
+})
+
+test('workspace env update replaces the saved directory list with verbatim ordered paths', () => {
+  const resources = paths => paths.map(path => ({ kind: 'dir', path }))
+  const updated = run(['workspace', 'env', 'update', 'env-ws', '/host/main', '/host/extra'])
+  expect(updated.status, updated.stdout + updated.stderr).toBe(0)
+  expect(body(updated)).toEqual({ kind: 'committed', value: {
+    environmentId: 'env-ws', resources: resources(['/host/main', '/host/extra']),
+  } })
+  expect(operations()).toEqual([{
+    method: 'updateWorkspaceEnvironment',
+    args: ['env-ws', resources(['/host/main', '/host/extra'])],
+  }])
+  const start = scene.calls().length
+  const literal = run(['workspace', 'env', 'update', 'env-ws', '/host/a', '/host/../b', '/host/a'])
+  expect(literal.status, literal.stdout + literal.stderr).toBe(0)
+  expect(body(literal)).toEqual({ kind: 'committed', value: {
+    environmentId: 'env-ws', resources: resources(['/host/a', '/host/../b', '/host/a']),
+  } })
+  expect(scene.calls().slice(start).filter(row => row.method === 'updateWorkspaceEnvironment').map(row => row.args))
+    .toEqual([['env-ws', resources(['/host/a', '/host/../b', '/host/a'])]])
+})
+
+test('workspace env update preserves rejected, unknown and unavailable receipts without retry', () => {
+  for (const [mode, exit] of [['rejected', 1], ['unknown', 3], ['unavailable', 4]]) {
+    const start = scene.calls().length
+    const result = run(['workspace', 'env', 'update', 'env-ws', '/host/main'], { FIXTURE_WORKSPACE_ENV_RESULT: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result).kind).toBe(mode)
+    expect(scene.calls().slice(start).map(row => row.method))
+      .toEqual(['attach', 'updateWorkspaceEnvironment', 'close'])
+  }
+})
+
+test('workspace env check forwards candidate paths and AbortSignal to the Host without local absolute-path filtering', () => {
+  const checked = run(['workspace', 'env', 'check', '/host/main', '/host/missing', '.'])
+  expect(checked.status, checked.stdout + checked.stderr).toBe(0)
+  expect(body(checked)).toEqual({ kind: 'ok', value: {
+    unavailable: [{ kind: 'dir', path: '/host/missing' }, { kind: 'dir', path: '.' }],
+  } })
+  const resources = [
+    { kind: 'dir', path: '/host/main' }, { kind: 'dir', path: '/host/missing' }, { kind: 'dir', path: '.' },
+  ]
+  expect(operations()).toEqual([{ method: 'checkWorkspaceEnvironmentResources', args: [resources, true] }])
+  const start = scene.calls().length
+  const empty = run(['workspace', 'env', 'check'])
+  expect(empty.status, empty.stdout + empty.stderr).toBe(0)
+  expect(body(empty)).toEqual({ kind: 'ok', value: { unavailable: [] } })
+  expect(scene.calls().slice(start).map(row => row.method))
+    .toEqual(['attach', 'checkWorkspaceEnvironmentResources', 'close'])
+  expect(scene.calls().slice(start).find(row => row.method === 'checkWorkspaceEnvironmentResources').args)
+    .toEqual([[], true])
+})
+
+test('workspace env rejects blank ids and paths or local relative paths before attach', () => {
+  for (const args of [
+    ['workspace', 'env', 'update', '', '/host/main'],
+    ['workspace', 'env', 'update', '   ', '/host/main'],
+    ['workspace', 'env', 'update', 'env-ws', ''],
+    ['workspace', 'env', 'update', 'env-ws', '   '],
+    ['workspace', 'env', 'update', 'env-ws', '/host/main', ''],
+    ['workspace', 'env', 'update', 'env-ws', 'relative'],
+    ['workspace', 'env', 'check', ''],
+    ['workspace', 'env', 'check', '   '],
+    ['workspace', 'env', 'check', '/host/main', ''],
+  ]) {
+    const result = run(args)
+    expect(result.status, args.join(' ')).toBe(2)
+    expect(body(result)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('workspace env rejects a NUL directory path before attach', () => {
+  const cli = resolve('dist/cli.js')
+  const badPath = '/host/bad\u0000path'
+  const source = `process.argv = [process.argv[0], ${JSON.stringify(cli)}, '--config', ${JSON.stringify(scene.config)}, '--json', 'workspace', 'env', 'check', ${JSON.stringify(badPath)}]; await import(${JSON.stringify(pathToFileURL(cli).href)})`
+  const env = Object.fromEntries(Object.entries(scene.env).filter(([, value]) => value !== undefined))
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], { env, encoding: 'utf8', timeout: 15_000 })
+  expect(result.error).toBeUndefined()
+  expect(result.status, result.stdout + result.stderr).toBe(2)
+  expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  expect(scene.calls()).toEqual([])
+})
+
+test('workspace env capabilities fail closed on API 1 and missing SDK methods without business RPC', () => {
+  for (const [args, env] of [
+    [['workspace', 'env', 'update', 'env-ws', '/host/main'], { FIXTURE_API_VERSION: '1' }],
+    [['workspace', 'env', 'check', '/host/main'], { FIXTURE_API_VERSION: '1' }],
+    [['workspace', 'env', 'update', 'env-ws', '/host/main'], { FIXTURE_WORKSPACE_ENV_METHODS: 'missing-update' }],
+    [['workspace', 'env', 'check', '/host/main'], { FIXTURE_WORKSPACE_ENV_METHODS: 'missing-check' }],
+    [['workspace', 'env', 'update', 'env-ws', '/host/main'], { FIXTURE_WORKSPACE_ENV_METHODS: 'missing' }],
+    [['workspace', 'env', 'check', '/host/main'], { FIXTURE_WORKSPACE_ENV_METHODS: 'missing' }],
+  ]) {
+    const start = scene.calls().length
+    const result = run(args, env)
+    expect(result.status, result.stdout + result.stderr).toBe(4)
+    expect(body(result)).toMatchObject({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY' })
+    const calls = scene.calls().slice(start)
+    expect(calls.map(row => row.method)).toEqual(['attach', 'close'])
+    expect(calls.some(row => ['updateWorkspaceEnvironment', 'checkWorkspaceEnvironmentResources'].includes(row.method))).toBe(false)
+  }
 })
 
 test('session create --title renames the actual committed Session with Host-normalized fields', () => {

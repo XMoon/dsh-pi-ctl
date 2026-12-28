@@ -2,6 +2,7 @@ import { beforeEach, afterEach, expect, test } from 'vitest'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { consumer } from './support/consumer.mjs'
+import { formatResult } from '../dist/output.js'
 
 let scene
 beforeEach(() => { scene = consumer() })
@@ -48,6 +49,55 @@ test('queue edit refuses attachment-bearing, nonqueued, absent or unreadable ori
     expect(operations().slice(-4).map(row => row.method)).toEqual(['listWorkspaces', 'openSession', 'readSessionState', 'session.close'])
   }
   expect(operations().filter(row => row.method === 'updateQueue')).toEqual([])
+})
+
+test('queue resume is one archive-gated owned admission and closes its Session handle', () => {
+  const resumed = run(['queue', 'resume', 'one'])
+  expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0)
+  expect(body(resumed)).toEqual({ kind: 'accepted' })
+  expect(formatResult(body(resumed), false)).toContain('(acceptance only)')
+  expect(operations()).toEqual([
+    { method: 'listWorkspaces', args: [] },
+    { method: 'openSession', args: ['one'] },
+    { method: 'resumeQueue', args: [] },
+    { method: 'session.close', args: [] },
+  ])
+})
+
+test('queue resume preserves rejected and unknown receipts without retry and refuses archived Sessions before open', () => {
+  for (const [mode, exit] of [['rejected', 1], ['unknown', 3]]) {
+    const start = scene.calls().length
+    const result = run(['queue', 'resume', 'one'], { FIXTURE_RESUME_QUEUE: mode })
+    expect(result.status, result.stdout + result.stderr).toBe(exit)
+    expect(body(result)).toMatchObject({ kind: mode })
+    expect(scene.calls().slice(start).map(row => row.method))
+      .toEqual(['attach', 'listWorkspaces', 'openSession', 'resumeQueue', 'session.close', 'close'])
+  }
+  const start = scene.calls().length
+  const archived = run(['queue', 'resume', 'one'], { FIXTURE_ARCHIVED_CREATE: 'one' })
+  expect(archived.status, archived.stdout + archived.stderr).toBe(1)
+  expect(body(archived)).toMatchObject({ kind: 'rejected', code: 'CTL_SESSION_ARCHIVED' })
+  expect(scene.calls().slice(start).map(row => row.method)).toEqual(['attach', 'listWorkspaces', 'close'])
+})
+
+test('queue resume rejects an empty Session id before attach and gates API 1 or missing SDK methods without retry', () => {
+  for (const id of ['', '   ']) {
+    const invalid = run(['queue', 'resume', id])
+    expect(invalid.status, invalid.stdout + invalid.stderr).toBe(2)
+    expect(body(invalid)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  }
+  expect(scene.calls()).toEqual([])
+  const startApi1 = scene.calls().length
+  const api1 = run(['queue', 'resume', 'one'], { FIXTURE_API_VERSION: '1' })
+  expect(api1.status, api1.stdout + api1.stderr).toBe(4)
+  expect(body(api1)).toMatchObject({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY' })
+  expect(scene.calls().slice(startApi1).map(row => row.method)).toEqual(['attach', 'close'])
+  const startMissing = scene.calls().length
+  const missing = run(['queue', 'resume', 'one'], { FIXTURE_RESUME_QUEUE: 'missing' })
+  expect(missing.status, missing.stdout + missing.stderr).toBe(4)
+  expect(body(missing)).toMatchObject({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY' })
+  expect(scene.calls().slice(startMissing).map(row => row.method))
+    .toEqual(['attach', 'listWorkspaces', 'openSession', 'session.close', 'close'])
 })
 
 test('Job list reads one whole-set snapshot and releases the root subscription even on a synchronous stale result', () => {

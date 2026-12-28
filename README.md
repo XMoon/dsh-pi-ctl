@@ -220,11 +220,12 @@ dsh-pi-ctl session list
 `doctor` 分别诊断本地 Runtime、Profile 安装和 Native/Host 状态，即使未运行 Host
 也保留已确认的安装事实。它不自动选择或保存 Profile、不联网、不启动 Host，也不打开 Session。
 `doctor --json` 的 `value.nativeCapabilities.baseline` 为 `admitted`、`incompatible`（基础 SDK 合同拒绝）或
-`not-verified`；`features["session.search.content"]`、`features["session.fork"]`、`features["file.list"]`、`features["mcp.manager"]`
-与 `features["schedule"]` 这 5 组 root feature probe 均为 `sdk-present`、`sdk-missing` 或 `not-verified`；`mcp.manager` 仅在 `listMcpServers`、`probeMcpServer`
-与 `restartMcpServer` 三个根方法都是函数时为 `sdk-present`，`schedule` 仅在 8 个 Schedule 根方法都是函数时为 `sdk-present`。
+`not-verified`；`features["session.search.content"]`、`features["session.fork"]`、`features["file.list"]`、`features["mcp.manager"]`、`features["schedule"]`
+与 `features["workspace.environment"]` 这 6 组 root feature probe 均为 `sdk-present`、`sdk-missing` 或 `not-verified`；`mcp.manager` 仅在 `listMcpServers`、`probeMcpServer`
+与 `restartMcpServer` 三个根方法都是函数时为 `sdk-present`，`schedule` 仅在 8 个 Schedule 根方法都是函数时为 `sdk-present`，`workspace.environment` 仅在 `apiVersion >= 2` 且
+`updateWorkspaceEnvironment` 与 `checkWorkspaceEnvironmentResources` 两个根方法都是函数时为 `sdk-present`。
 这些 probe 只检查所选 SDK 的根方法存在（`sdk-present`），不是 Host readiness，也不表示内容索引已启用或 Host 业务可用；
-owned-handle 能力（如 live-query 的 interaction 方法）不在 `doctor` 中探测，只能由实际调用在缺少方法时按
+owned-handle 能力（如 live-query 的 interaction 方法、`queue resume` 的 `resumeQueue`）不在 `doctor` 中探测，只能由实际调用在缺少方法时按
 `CTL_SDK_CAPABILITY`（退出 4）判定。非 connected 仍退出 4，以实际业务结果为准。
 已知绝对 Host 路径时，可直接用 `session create --cwd` 创建或复用 Workspace 并创建成员 Session。
 `value.nativeCapabilities.remoteAttach` 独立报告 `attachRemoteNativeClient` 导出的
@@ -240,7 +241,7 @@ Remote 失败不建议启动本地 daemon。
 | 命令 | 语义 |
 | --- | --- |
 | `session list` | Host 顺序的会话列表，可按 `--workspace ID`、`--running` / `--idle`、`--archived` / `--unarchived` 筛选 |
-| `session search <query> [--content\|--all]` | 默认搜索会话元数据，无需内容索引；可选内容搜索或两者；API 2 透传 `available`/`complete`，`available: false` 视为不可用 |
+| `session search <query> [--content\|--all]` | 默认搜索会话元数据，无需内容索引；`--content`/`--all` 可选 API 2 参数 `--archived <exclude\|include\|only>`、`--expanded`、可重复 `--seen <id>`、`--continuation`；API 2 透传 `available`/`complete`/`progressState`，`available: false` 视为不可用 |
 | `session fork <id> [--at-seq <n>]` | 通过官方 `forkSession`，从最新或指定非负源序列 cut 创建新 Session；不打开或激活新目标 |
 | `session info <id>` | 被动读取会话元数据 |
 | `session status <id>` | 被动读取 active/running/queue/cursor/pendingInput |
@@ -409,9 +410,19 @@ stdout EPIPE 时，`phase: "rename"` 且 `creation.kind === "committed"` 的结�
 `workspace list [--path <host-path>] [--no-sessions]` 返回官方 Workspace roster、成员关系及全局
 archive/pin 集合；`--path` 在 attach 前按 Host 绝对路径校验（不 resolve、不 case-fold、不 stat、
 不规范化），只对官方 `item.path` 做精确字符串匹配，未命中返回 `items: []`；`--no-sessions`
-仅把每项投影为 `{ workspaceId, path, title, sessionCount }`（`sessionCount = item.sessionIds.length`）。
+仅把每项投影为 `{ workspaceId, path, title, sessionCount }`（`sessionCount = item.sessionIds.length`），
+并在 Host 提供时保留可选的 `environmentId` 与 `additionalPaths`（未提供时两键均省略）。
 全局 `archivedSessionIds` / `pinnedSessionIds` 始终原样保留，不随过滤改变。`workspace create /host/path`
-创建或复用 Workspace。
+创建或复用 Workspace，并在 Host 提供时保留可选的 `environmentId`。
+
+`workspace env update <environment-id> <paths...>` 通过官方 `updateWorkspaceEnvironment` 完整替换
+已保存的环境目录列表（首个路径为主目录）；`<environment-id>` 与路径均为必填且非空，路径不在 Client
+端 stat、resolve 或去重。Local 与 Remote 分别在 attach 前 / 认证 Host 后按 Workspace Host 路径规则校验
+（Windows Host 要求盘符或 UNC 完全限定路径）；API 1 或缺少方法返回 `CTL_SDK_CAPABILITY`（退出 4）
+且不发写 RPC；`committed` 退出 0，`rejected` 退出 1，`unknown` 退出 3 且绝不重试。
+`workspace env check [paths...]` 通过官方 `checkWorkspaceEnvironmentResources` 被动检查当前不可用的候选
+目录路径；允许空列表（`resources: []` 原样下发 Host）与相对候选路径（如 `.`），不做本地/远程绝对路径拦截；
+结果 `value.unavailable` 原样返回，API 1 或缺少方法返回 `CTL_SDK_CAPABILITY`（退出 4）。
 
 `session fork <id> [--at-seq <n>]` 通过官方 `forkSession` 从源 Session 的最新 cut
 或指定的非负源序列 cut 创建新 Session；`--at-seq` 必须是非负安全整数，否则在 attach
@@ -437,6 +448,10 @@ cancel 的 accepted 只表示请求获准。create 的 published-with-error 保�
 以 queue item 的 id（非 rpcId）操作，accepted 仅表示准入，需重读状态。
 edit 仅允许当前 queued 的纯文本条目；附件、其他 placement、缺失或不可读条目
 不会被替换。此检查基于写入前的官方快照，不是并发 CAS。
+`queue resume ID` 通过官方 `resumeQueue` 继续已停止的 pending inbox（仅准入，非完成），是
+archive-gated 的 owned-handle 写：打开前读取归档集，已归档会话拒绝（`CTL_SESSION_ARCHIVED`，退出 1），
+API 1 或缺少 `resumeQueue` 返回 `CTL_SDK_CAPABILITY`（退出 4），`unknown` 退出 3 且绝不重试；
+不添加 `--parent`。
 
 `job list ID` 返回该 Session 自有及 unowned Job 的一次 whole-set roster。
 在 DSH `0.4.0-rc.1`（Native API 2）下，`observeJobs` 仅列出非 attached（detached）的
@@ -615,10 +630,14 @@ hasMore，wait 保留实际 reason/state/output/truncated。
 默认 search 在官方会话列表和 Workspace 成员关系中，按 ID、标题、cwd、
 Workspace 名称或路径进行不区分大小写的子串匹配，返回 `value.items`。
 `--content` 使用官方消息内容索引，保留命中片段及 hasMore；Native API 2 还原样透传
-`available` 与 `complete`，`available: false` 映射为 `unavailable` /
+`available`、`complete` 与 `progressState`（缺失时省略），`available: false` 映射为 `unavailable` /
 `CTL_SEARCH_UNAVAILABLE`（退出 4），绝不当作空结果；无这些字段的 API 1 结果保持不变。
 `--all` 在 `value.metadata` 和 `value.content` 中分别保留两种完整结果，任一失败均返回
 非零退出码，内容不可用时仍保留成功的 `value.metadata` 结果，不将 unavailable 当作空列表。
+`--archived <exclude|include|only>`、`--expanded`、可重复 `--seen <id>` 与 `--continuation` 仅用于内容搜索，
+必须搭配 `--content` 或 `--all`（否则在 attach 前退出 2）；`--all` 时它们只作用于内容分支，元数据搜索不变。
+API 1 上带任一新参数返回 `unsupported` / `CTL_SDK_CAPABILITY`（退出 4）且不调用 `searchSessions`，
+在 `--all` 下仍保留成功的 `value.metadata`；不带新参数的 `--content`/`--all` 在 API 1 与 API 2 上行为不变。
 
 follow 始终输出 NDJSON，每行一个类型化帧：
 
