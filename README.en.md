@@ -735,11 +735,12 @@ dsh-pi-ctl skills show
 dsh-pi-ctl skills show --files
 ```
 
-`skills show <relative-file>` reads a listed bundled resource (currently only
-`SKILL.md`) as UTF-8 text; explicit `--json` returns `{ path, encoding: 'utf8',
-data }`. Install and update manage this single-file skill and its lightweight
-installation marker from the current CLI package, offline and without DSH.
-They do not promise live reload by a running agent.
+`skills show --files` lists `SKILL.md` and `references/*.md`; `skills show <relative-file>`
+reads any listed relative file (defaulting to `SKILL.md`) as UTF-8 text; explicit `--json`
+returns `{ path, encoding: 'utf8', data }`. Install and update manage this multi-file skill
+directory and its `files` installation marker from the current CLI package, migrate existing
+single-file installations smoothly via `skills update`, offline and without DSH. They do not
+promise live reload by a running agent.
 User scope defaults to `~/.agents/skills` (Universal) or `~/.claude/skills`
 (Claude Code). Repeat `--agent` to select both, use `--scope project` for the
 corresponding Git project directory, or specify `--dir <skills-root>` (repeat

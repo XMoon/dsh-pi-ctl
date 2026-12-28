@@ -249,7 +249,7 @@ const skills = program.command('skills').description('Manage the local bundled A
   .option('--dir <skills-root>', 'Custom skills root instead of --agent/--scope')
 skills.action(async (options: SkillOptions) => output(await manageSkills('status', options, version, false, controller.signal)))
 skills.command('show [relative-file]')
-  .description('Read bundled SKILL.md as UTF-8 text (even in pipes); use global --json for a JSON result')
+  .description('Read a bundled skill file (default SKILL.md) as UTF-8 text (even in pipes); use global --json for a JSON result')
   .option('--files', 'List all bundled relative file paths instead of reading a file')
   .action((path: string | undefined, options: { files?: boolean }) => {
     const json = Boolean(program.opts<GlobalOptions>().json)

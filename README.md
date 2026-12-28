@@ -609,10 +609,11 @@ dsh-pi-ctl skills show
 dsh-pi-ctl skills show --files
 ```
 
-`skills show <relative-file>` 读取已打包的相对资源（当前仅 `SKILL.md`），统一按
-UTF-8 文本输出；显式 `--json` 返回 `{ path, encoding: 'utf8', data }`。安装和更新
-管理该单文件 Skill 及轻量安装标记，使用当前 CLI 自带的内容，不联网、不依赖 DSH，
-也不保证运行中的 Agent 自动加载。
+`skills show --files` 列出 `SKILL.md` 与 `references/*.md`；`skills show <relative-file>`
+可读取任意已列出的相对文件（省略参数默认 `SKILL.md`），统一按 UTF-8 文本输出；显式
+`--json` 返回 `{ path, encoding: 'utf8', data }`。安装和更新管理该多文件 Skill 目录及
+`files` 安装标记，支持从既有单文件安装通过 `skills update` 平滑迁移，使用当前 CLI
+自带的内容，不联网、不依赖 DSH，也不保证运行中的 Agent 自动加载。
 默认用户级根目录为 `~/.agents/skills`（Universal）或 `~/.claude/skills`（Claude Code）；
 可重复 `--agent` 同时选择两种，使用 `--scope project` 安装到当前 Git 项目对应目录，
 或用 `--dir <skills-root>` 指定自定义根（后续管理须再次指定）。

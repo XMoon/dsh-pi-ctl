@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 const bundled = resolve('skills/dsh-pi-ctl')
 const marker = '.dsh-pi-ctl-install.json'
 const actualVersion = JSON.parse(readFileSync('package.json', 'utf8')).version
+const expectedFiles = ['SKILL.md', 'references/files-and-runtime.md', 'references/interaction.md', 'references/management.md']
 let root, home, cwd, universal, claude, cli, env
 
 function write(path, bytes, mode) {
@@ -15,6 +16,8 @@ function write(path, bytes, mode) {
   writeFileSync(path, bytes)
   if (mode !== undefined) chmodSync(path, mode)
 }
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 
 function run(args, status = 0, dir = cwd) {
   const result = spawnSync(process.execPath, [cli, ...args], { env, cwd: dir, timeout: 15_000 })
@@ -38,8 +41,31 @@ function contents(dir, prefix = '') {
   })
 }
 
-function copiedPackage() {
-  const pkg = join(root, 'candidate')
+// Snapshot a tree without following symlinks, including the marker.
+function tree(dir, prefix = '') {
+  return readdirSync(dir).sort().flatMap(name => {
+    const path = join(dir, name)
+    const rel = prefix ? `${prefix}/${name}` : name
+    const stat = lstatSync(path)
+    if (stat.isSymbolicLink()) return [[rel, 'symlink']]
+    if (stat.isDirectory()) return [[rel, 'directory'], ...tree(path, rel)]
+    if (stat.isFile()) return [[rel, 'file', readFileSync(path).toString('base64')]]
+    return [[rel, 'other']]
+  })
+}
+
+function inodes(dir, prefix = '') {
+  return readdirSync(dir).sort().flatMap(name => {
+    const path = join(dir, name)
+    const rel = prefix ? `${prefix}/${name}` : name
+    const stat = lstatSync(path)
+    const own = [[rel, stat.ino]]
+    return stat.isDirectory() ? [...own, ...inodes(path, rel)] : own
+  })
+}
+
+function copiedPackage(label = 'candidate') {
+  const pkg = join(root, label)
   mkdirSync(pkg)
   for (const path of ['dist', 'skills', 'package.json']) cpSync(resolve(path), join(pkg, path), { recursive: true })
   symlinkSync(resolve('node_modules'), join(pkg, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
@@ -60,7 +86,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-test('bundled skill help and raw entry are available without DSH or valid CLI configuration', () => {
+test('bundled skill help, raw entry, sorted file listing and reference reads work offline', () => {
   const help = run(['skills', '--help']).stdout.toString()
   for (const text of ['universal', 'claude-code', '--scope', '--dir', 'update']) expect(help).toContain(text)
   expect(run(['skills', 'show', '--help']).stdout.toString()).toContain('--files')
@@ -68,91 +94,270 @@ test('bundled skill help and raw entry are available without DSH or valid CLI co
   expect(run(['--config', join(root, 'missing.toml'), 'skills', 'show']).stdout).toEqual(entry)
   expect(run(['skills', 'show', 'SKILL.md']).stdout).toEqual(entry)
   expect(result(['show']).value).toEqual({ path: 'SKILL.md', encoding: 'utf8', data: entry.toString() })
-  expect(JSON.parse(run(['skills', 'show', '--files']).stdout.toString()).value.files).toContain('SKILL.md')
-  expect(result([]).value.items.map(i => i.state)).toEqual(['not-installed', 'not-installed'])
-  expect(readdirSync(home)).toEqual(['.config'])
-})
-
-test('shows, installs and synchronizes the bundled skill and skips unchanged updates', () => {
-  const { pkg, skill } = copiedPackage()
-  const entry = join(skill, 'SKILL.md')
-  const original = readFileSync(entry)
-  expect(result(['show', '--files']).value.files).toEqual(['SKILL.md'])
-  expect(run(['skills', 'show']).stdout).toEqual(original)
-  expect(run(['skills', 'show', 'SKILL.md']).stdout).toEqual(original)
-  expect(result(['show']).value).toEqual({ path: 'SKILL.md', encoding: 'utf8', data: original.toString() })
+  expect(result(['show', '--files']).value).toEqual({ name: 'dsh-pi-ctl', files: expectedFiles })
+  expect(JSON.parse(run(['skills', 'show', '--files']).stdout.toString()).value.files).toEqual(expectedFiles)
+  for (const file of expectedFiles) {
+    const bytes = readFileSync(join(bundled, file))
+    expect(run(['skills', 'show', file]).stdout).toEqual(bytes)
+    expect(result(['show', file]).value).toEqual({ path: file, encoding: 'utf8', data: bytes.toString() })
+  }
   const outside = join(root, 'outside-secret')
   write(outside, 'not a bundled file')
-  for (const path of [outside, '../package.json', './SKILL.md', 'references/../SKILL.md', 'references\\nested\\guide.md', 'references', 'missing.md', '']) {
+  for (const path of [outside, '../package.json', './SKILL.md', 'references/../SKILL.md', 'references\\nested\\guide.md', 'references', 'references/', 'missing.md', '', '/SKILL.md']) {
     const read = run(['skills', 'show', path], 2)
     expect(read.stdout.length).toBe(0)
     expect(read.stderr.length).toBeGreaterThan(0)
   }
   result(['show', 'SKILL.md', '--files'], 2)
   result(['show', '--agent', 'universal'], 2)
-  rmSync(entry)
-  result(['show', '--files'], 4)
-  result(['install', '--dir', dirname(skill)], 4)
-  write(entry, original)
-  result(['install', '--dir', dirname(skill)], 4)
-  expect(result(['install', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'up-to-date', action: 'installed', installedVersion: actualVersion })
-  expect(readFileSync(join(universal, 'SKILL.md'))).toEqual(original)
-
-  // Simulate a different installed CTL package with changed bundled content.
-  const manifest = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'))
-  const otherVersion = '0.0.9'
-  write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: otherVersion }))
-  const updatedEntry = Buffer.concat([original, Buffer.from('\nUpdated guide\n')])
-  write(entry, updatedEntry)
-  expect(result([]).value.items[0].state).toBe('outdated')
-  expect(result(['install', '--agent', 'universal'], 1).value.items[0].state).toBe('outdated')
-  const updated = result(['update']).value.items
-  expect(updated[0]).toMatchObject({ state: 'up-to-date', action: 'updated', previousVersion: actualVersion, installedVersion: otherVersion })
-  expect(updated[1]).toMatchObject({ state: 'not-installed', action: 'skipped' })
-  expect(readFileSync(join(universal, 'SKILL.md'))).toEqual(updatedEntry)
-  expect(existsSync(claude)).toBe(false)
-  const before = readFileSync(join(universal, marker))
-  const ino = statSync(universal).ino
-  const fileIno = statSync(join(universal, 'SKILL.md')).ino
-  write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: '9.0.0' }))
-  expect(result(['update']).value.items[0]).toMatchObject({ action: 'unchanged', state: 'up-to-date', installedVersion: otherVersion })
-  expect(readFileSync(join(universal, marker))).toEqual(before)
-  expect(statSync(universal).ino).toBe(ino)
-  expect(statSync(join(universal, 'SKILL.md')).ino).toBe(fileIno)
+  expect(result([]).value.items.map(i => i.state)).toEqual(['not-installed', 'not-installed'])
+  expect(readdirSync(home)).toEqual(['.config'])
 })
 
-test('accepts legacy v0.1.1 single-file markers and migrates them on update or uninstall', () => {
-  const { pkg, skill } = copiedPackage()
-  const entry = join(skill, 'SKILL.md')
-  const original = readFileSync(entry)
-  const legacy = JSON.stringify({
-    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: '0.1.1',
-    digest: createHash('sha256').update(JSON.stringify([['SKILL.md', false, createHash('sha256').update(original).digest('hex')]])).digest('hex'),
-  }) + '\n'
-  result(['install', '--agent', 'universal'])
-  writeFileSync(join(universal, marker), legacy)
-  expect(result([]).value.items[0]).toMatchObject({ state: 'up-to-date', installedVersion: '0.1.1' })
-  expect(result(['update']).value.items[0]).toMatchObject({ state: 'up-to-date', action: 'unchanged', installedVersion: '0.1.1' })
-  expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'not-installed', action: 'uninstalled' })
+test('SKILL.md stays concise and explicitly indexes every bundled reference', () => {
+  const files = result(['show', '--files']).value.files
+  const entry = readFileSync(join(bundled, 'SKILL.md'))
+  const text = entry.toString('utf8')
+  expect(entry.length).toBeLessThanOrEqual(12 * 1024)
+  expect(text.trimEnd().split('\n').length).toBeLessThanOrEqual(190)
+  expect(text).toContain('## References')
+  expect(text).toContain('skills show --files')
+  expect(text).toContain('skills show <relative-file>')
+  expect(text).toContain('skills show references/<file>')
+  const references = files.filter(file => file.startsWith('references/'))
+  expect(references).toEqual(['references/files-and-runtime.md', 'references/interaction.md', 'references/management.md'])
+  for (const reference of references) {
+    expect(text).toContain(reference)
+    expect(readFileSync(join(bundled, reference)).length).toBeGreaterThan(0)
+  }
+})
 
-  result(['install', '--agent', 'universal'])
-  writeFileSync(join(universal, marker), legacy)
-  const updatedEntry = Buffer.concat([original, Buffer.from('\nUpdated after legacy\n')])
-  write(entry, updatedEntry)
+test('installs, skips unchanged updates, updates and uninstalls the multi-file tree safely', () => {
+  const { pkg, skill } = copiedPackage()
   const manifest = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'))
-  write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: '0.2.0' }))
-  expect(result([]).value.items[0].state).toBe('outdated')
-  expect(result(['update']).value.items[0]).toMatchObject({
-    state: 'up-to-date', action: 'updated', previousVersion: '0.1.1', installedVersion: '0.2.0',
+  const installed = result(['install', '--agent', 'universal']).value.items[0]
+  expect(installed).toMatchObject({ state: 'up-to-date', action: 'installed', installedVersion: actualVersion })
+  expect(contents(universal)).toEqual(contents(skill))
+  expect(readFileSync(join(universal, 'SKILL.md'))).toEqual(readFileSync(join(skill, 'SKILL.md')))
+  expect(readFileSync(join(universal, 'references/interaction.md'))).toEqual(readFileSync(join(skill, 'references/interaction.md')))
+  const installedMarker = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
+  expect(installedMarker).toEqual({
+    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion,
+    files: Object.fromEntries(expectedFiles.map(file => [file, hash(readFileSync(join(skill, file)))]))
   })
-  expect(readFileSync(join(universal, 'SKILL.md'))).toEqual(updatedEntry)
-  const migrated = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
-  expect(migrated).toMatchObject({
-    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: '0.2.0',
-    sha256: createHash('sha256').update(updatedEntry).digest('hex'),
+  expect(Object.keys(installedMarker.files)).toEqual(expectedFiles)
+  expect(installedMarker).not.toHaveProperty('digest')
+  expect(installedMarker).not.toHaveProperty('sha256')
+
+  // Simulate a different installed CTL package without changing bundled contents.
+  write(join(pkg, 'package.json'), JSON.stringify({ ...manifest, version: '0.0.9' }))
+  const beforeTree = tree(universal)
+  const beforeInodes = inodes(universal)
+  const beforeDirIno = statSync(universal).ino
+  const beforeMarker = readFileSync(join(universal, marker))
+  const unchanged = result(['update']).value.items
+  expect(unchanged[0]).toMatchObject({ state: 'up-to-date', action: 'unchanged', installedVersion: actualVersion })
+  expect(unchanged[1]).toMatchObject({ state: 'not-installed', action: 'skipped' })
+  expect(readFileSync(join(universal, marker))).toEqual(beforeMarker)
+  expect(tree(universal)).toEqual(beforeTree)
+  expect(statSync(universal).ino).toBe(beforeDirIno)
+  expect(inodes(universal)).toEqual(beforeInodes)
+  expect(result(['install', '--agent', 'universal']).value.items[0]).toMatchObject({ action: 'unchanged', state: 'up-to-date' })
+  expect(inodes(universal)).toEqual(beforeInodes)
+
+  // Update A: modify one reference, add a nested reference, retire management.md.
+  write(join(skill, 'references/interaction.md'), Buffer.concat([readFileSync(join(skill, 'references/interaction.md')), Buffer.from('\nUpdated interaction guide\n')]))
+  write(join(skill, 'references/extra/new-guide.md'), '# New guide\n')
+  rmSync(join(skill, 'references/management.md'))
+  expect(result([]).value.items[0]).toMatchObject({ state: 'outdated', installedVersion: actualVersion })
+  const updatedA = result(['update']).value.items[0]
+  expect(updatedA).toMatchObject({ state: 'up-to-date', action: 'updated', previousVersion: actualVersion, installedVersion: '0.0.9' })
+  expect(readFileSync(join(universal, 'references/interaction.md'))).toEqual(readFileSync(join(skill, 'references/interaction.md')))
+  expect(readFileSync(join(universal, 'references/extra/new-guide.md'), 'utf8')).toBe('# New guide\n')
+  expect(existsSync(join(universal, 'references/management.md'))).toBe(false)
+  const filesA = ['SKILL.md', 'references/extra/new-guide.md', 'references/files-and-runtime.md', 'references/interaction.md']
+  const markerA = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
+  expect(Object.keys(markerA.files)).toEqual(filesA)
+  expect(markerA.files).toEqual(Object.fromEntries(filesA.map(file => [file, hash(readFileSync(join(skill, file)))])))
+
+  // Update B: retire the nested file and its now-empty directory, add a deeper reference.
+  rmSync(join(skill, 'references/extra'), { recursive: true })
+  write(join(skill, 'references/topics/deep/note.md'), '# Nested note\n')
+  const updatedB = result(['update']).value.items[0]
+  expect(updatedB).toMatchObject({ state: 'up-to-date', action: 'updated', previousVersion: '0.0.9', installedVersion: '0.0.9' })
+  expect(existsSync(join(universal, 'references/extra'))).toBe(false)
+  expect(readFileSync(join(universal, 'references/topics/deep/note.md'), 'utf8')).toBe('# Nested note\n')
+  const filesB = ['SKILL.md', 'references/files-and-runtime.md', 'references/interaction.md', 'references/topics/deep/note.md']
+  expect(Object.keys(JSON.parse(readFileSync(join(universal, marker), 'utf8')).files)).toEqual(filesB)
+
+  // Uninstall removes only managed files and empty managed directories, preserving neighbors.
+  const neighbor = join(dirname(universal), 'other/SKILL.md')
+  write(neighbor, 'neighbor')
+  expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({
+    state: 'not-installed', action: 'uninstalled', previousVersion: '0.0.9',
   })
-  expect(migrated).not.toHaveProperty('digest')
-  expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'not-installed', action: 'uninstalled' })
+  expect(existsSync(universal)).toBe(false)
+  expect(readFileSync(neighbor, 'utf8')).toBe('neighbor')
+  expect(readdirSync(dirname(universal))).toEqual(['other'])
+  expect(result(['uninstall', '--agent', 'universal']).value.items[0].action).toBe('unchanged')
+})
+
+test('migrates legacy v0.1.1 digest and v0.1.2+ sha256 single-file installations on update', () => {
+  for (const { kind, version } of [{ kind: 'digest', version: '0.1.1' }, { kind: 'sha256', version: '0.1.3' }]) {
+    const { skill } = copiedPackage(`candidate-${kind}`)
+    const entryBytes = readFileSync(join(skill, 'SKILL.md'))
+    const contentHash = hash(entryBytes)
+    const legacyMarker = kind === 'digest'
+      ? { schema: 1, source: '@xmoon76/dsh-pi-ctl', version, digest: hash(JSON.stringify([['SKILL.md', false, contentHash]])) }
+      : { schema: 1, source: '@xmoon76/dsh-pi-ctl', version, sha256: contentHash }
+    mkdirSync(universal, { recursive: true })
+    writeFileSync(join(universal, 'SKILL.md'), entryBytes)
+    writeFileSync(join(universal, marker), JSON.stringify(legacyMarker) + '\n')
+
+    expect(result([]).value.items[0]).toMatchObject({ state: 'outdated', installedVersion: version })
+    const updated = result(['update']).value.items[0]
+    expect(updated).toMatchObject({ state: 'up-to-date', action: 'updated', previousVersion: version, installedVersion: actualVersion })
+    expect(contents(universal)).toEqual(contents(skill))
+    const migrated = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
+    expect(migrated).toEqual({
+      schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion,
+      files: Object.fromEntries(expectedFiles.map(file => [file, hash(readFileSync(join(skill, file)))]))
+    })
+    expect(Object.keys(migrated.files)).toEqual(expectedFiles)
+    expect(migrated).not.toHaveProperty('digest')
+    expect(migrated).not.toHaveProperty('sha256')
+    expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({
+      state: 'not-installed', action: 'uninstalled', previousVersion: actualVersion,
+    })
+    expect(existsSync(universal)).toBe(false)
+
+    // A modified legacy SKILL.md remains modified and is never overwritten.
+    rmSync(universal, { recursive: true, force: true })
+    mkdirSync(universal, { recursive: true })
+    writeFileSync(join(universal, 'SKILL.md'), Buffer.concat([entryBytes, Buffer.from('\nLocal edit\n')]))
+    writeFileSync(join(universal, marker), JSON.stringify(legacyMarker) + '\n')
+    const before = tree(universal)
+    expect(result([]).value.items[0]).toMatchObject({ state: 'modified', installedVersion: version })
+    for (const operation of ['install', 'update', 'uninstall']) {
+      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({
+        state: 'modified', action: 'failed', code: 'CTL_SKILL_CONFLICT',
+      })
+      expect(tree(universal)).toEqual(before)
+    }
+  }
+})
+
+test('refuses modified references and structurally unmanaged references content', () => {
+  const { skill } = copiedPackage()
+  result(['install', '--agent', 'universal'])
+  const reject = (state, operations = ['install', 'update', 'uninstall']) => {
+    const before = tree(universal)
+    expect(result([]).value.items[0].state).toBe(state)
+    for (const operation of operations) {
+      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({
+        state, action: 'failed', code: 'CTL_SKILL_CONFLICT',
+      })
+      expect(tree(universal)).toEqual(before)
+    }
+  }
+  const reference = join(universal, 'references/interaction.md')
+  const original = readFileSync(reference)
+  writeFileSync(reference, 'user edited reference')
+  reject('modified')
+  expect(readFileSync(reference, 'utf8')).toBe('user edited reference')
+  writeFileSync(reference, original)
+
+  const extra = join(universal, 'references/local-notes.md')
+  write(extra, 'user notes')
+  reject('unmanaged')
+  rmSync(extra)
+
+  const empty = join(universal, 'references/empty')
+  mkdirSync(empty)
+  reject('unmanaged')
+  rmSync(empty, { recursive: true })
+
+  const outsideDir = join(root, 'outside-references-link')
+  mkdirSync(outsideDir)
+  write(join(outsideDir, 'sentinel.txt'), 'external sentinel')
+  const link = join(universal, 'references/linked')
+  symlinkSync(outsideDir, link, process.platform === 'win32' ? 'junction' : 'dir')
+  reject('unmanaged')
+  rmSync(link, { recursive: true, force: true })
+  expect(readFileSync(join(outsideDir, 'sentinel.txt'), 'utf8')).toBe('external sentinel')
+
+  const removed = join(universal, 'references/files-and-runtime.md')
+  rmSync(removed)
+  reject('unmanaged')
+  writeFileSync(removed, readFileSync(join(skill, 'references/files-and-runtime.md')))
+
+  if (process.platform !== 'win32') {
+    chmodSync(join(universal, 'SKILL.md'), 0o755)
+    expect(result([]).value.items[0].state).toBe('up-to-date')
+    chmodSync(join(universal, 'SKILL.md'), 0o644)
+  }
+  expect(result(['update']).value.items[0].action).toBe('unchanged')
+})
+
+test('rejects forged, destructive or ambiguous multi-file markers as unmanaged', () => {
+  const { skill } = copiedPackage()
+  result(['install', '--agent', 'universal'])
+  const valid = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
+  const hashOf = file => hash(readFileSync(join(skill, file)))
+  const sk = hashOf('SKILL.md')
+  const variants = [
+    { ...valid, files: { ...valid.files, '../escape.md': sk } },
+    { ...valid, files: { ...valid.files, '/absolute.md': sk } },
+    { ...valid, files: { ...valid.files, 'references/../escape.md': sk } },
+    { ...valid, files: { ...valid.files, 'references\\nested.md': sk } },
+    { ...valid, files: { ...valid.files, 'references//empty.md': sk } },
+    { ...valid, files: { ...valid.files, 'references/.dsh-pi-ctl-install.json': sk } },
+    { ...valid, files: { ...valid.files, 'references/.hidden': sk } },
+    { ...valid, files: { 'references/interaction.md': valid.files['references/interaction.md'] } },
+    { ...valid, files: { ...valid.files, 'SKILL.md': 'a'.repeat(63) } },
+    { ...valid, files: { ...valid.files, 'references/new.md': 'A'.repeat(64) } },
+    { ...valid, files: {} },
+    { ...valid, files: [] },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, digest: 'a'.repeat(64), sha256: 'a'.repeat(64) },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, sha256: sk },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, digest: 'a'.repeat(64) },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, digest: 'z'.repeat(64) },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, sha256: 'A'.repeat(64) },
+  ]
+  for (const record of variants) {
+    writeFileSync(join(universal, marker), JSON.stringify(record) + '\n')
+    const before = tree(universal)
+    expect(result([]).value.items[0].state).toBe('unmanaged')
+    for (const operation of ['install', 'update', 'uninstall']) {
+      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({
+        state: 'unmanaged', action: 'failed', code: 'CTL_SKILL_CONFLICT',
+      })
+      expect(tree(universal)).toEqual(before)
+    }
+  }
+  writeFileSync(join(universal, marker), Buffer.from([0xff, 0xfe, 0xfd]))
+  expect(result([]).value.items[0].state).toBe('unmanaged')
+})
+
+test('rejects invalid bundled skill trees with CTL_SKILL_BUNDLE', () => {
+  const cases = [
+    ['symlink', (skill, outsideDir) => symlinkSync(outsideDir, join(skill, 'references/link'), process.platform === 'win32' ? 'junction' : 'dir')],
+    ['hidden', skill => write(join(skill, '.hidden'), 'hidden')],
+    ['marker', skill => write(join(skill, marker), '{}')],
+    ['non-utf8', skill => write(join(skill, 'references/bad.md'), Buffer.from([0xff, 0xfe]))],
+    ['missing-skill', skill => rmSync(join(skill, 'SKILL.md'))],
+  ]
+  for (const [index, [name, mutate]] of cases.entries()) {
+    const { skill } = copiedPackage(`candidate-bundle-${index}`)
+    const outsideDir = join(root, `outside-bundle-${index}`)
+    mkdirSync(outsideDir)
+    write(join(outsideDir, 'sentinel.txt'), 'external sentinel')
+    mutate(skill, outsideDir)
+    for (const args of [['show', '--files'], ['install', '--agent', 'universal'], []]) {
+      expect(result(args, 4), name).toMatchObject({ kind: 'error', code: 'CTL_SKILL_BUNDLE' })
+    }
+    expect(readFileSync(join(outsideDir, 'sentinel.txt'), 'utf8')).toBe('external sentinel')
+  }
 })
 
 test('requires explicit mutation targets outside a TTY and isolates user, project and custom scopes', () => {
