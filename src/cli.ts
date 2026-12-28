@@ -161,6 +161,11 @@ async function localDoctor(): Promise<void> {
     output({ kind: 'ok', value: { ...facts, host: status } })
     resultExit = exitFor({ kind: 'ok', value: status })
   } catch (error) {
+    if (target === undefined) {
+      output({ ...errorResult(error), value: facts })
+      resultExit = errorExit(error)
+      return
+    }
     const result = !config.profile && !facts.profiles ? new CliError('CTL_PROFILE_REQUIRED', 'Specify --profile or configure a default Profile. ' + messageOf(error), 2) :
       error instanceof CliError || facts.apiVersion !== undefined || codeOf(error)?.startsWith('NATIVE_') ? error :
       new CliError('CTL_DISCOVERY_FAILED', messageOf(error))

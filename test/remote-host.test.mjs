@@ -327,6 +327,29 @@ test('doctor reports selected Remote status and SDK capability separately withou
   expect(methods(scene.calls().slice(startLocal))).toEqual(['attach', 'close'])
 })
 
+test('doctor preserves Host target errors and skips DSH guidance with or without a profile', () => {
+  const base = `profile = ${JSON.stringify(scene.profile)}\ndsh_home = ${JSON.stringify(scene.dshHome)}\ndsh_anchor = ${JSON.stringify(scene.anchor)}\n`
+  for (const [configText, args, code] of [
+    [base, ['--host', 'missing', 'doctor'], 'CTL_INVALID_INPUT'],
+    [base, ['--host', '', 'doctor'], 'CTL_INVALID_INPUT'],
+    [base + 'default_host = "missing"\n', ['doctor'], 'CTL_CONFIG_FIELD'],
+    [`dsh_home = ${JSON.stringify(scene.dshHome)}\ndsh_anchor = ${JSON.stringify(scene.anchor)}\n`, ['--host', 'missing', 'doctor'], 'CTL_INVALID_INPUT'],
+    [`dsh_home = ${JSON.stringify(scene.dshHome)}\ndsh_anchor = ${JSON.stringify(scene.anchor)}\ndefault_host = "missing"\n`, ['doctor'], 'CTL_CONFIG_FIELD'],
+  ]) {
+    writeFileSync(scene.config, configText)
+    const result = runJson(scene, args)
+    const expected = body(result)
+    expect(result.status, args.join(' ')).toBe(2)
+    expect(expected).toMatchObject({ kind: 'error', code })
+    expect(expected.value.guidance).toBeUndefined()
+    expect(expected.value.dshAnchor).toBeUndefined()
+    expect(expected.value.hostTarget).toBeUndefined()
+    expect(result.stdout + result.stderr).not.toMatch(/Install or repair DSH|Specify --profile/)
+    expect(readFileSync(scene.config, 'utf8')).toBe(configText)
+  }
+  expect(scene.calls()).toEqual([])
+})
+
 test('remote login and logout use explicit positional targets, preserve receipts and capability boundaries', () => {
   writeFileSync(scene.config, `profile = ${JSON.stringify(scene.profile)}\ndsh_home = ${JSON.stringify(scene.dshHome)}\ndsh_anchor = ${JSON.stringify(scene.anchor)}\n[hosts.lab]\nurl = "https://lab.example.invalid/dsh"\n`)
   const login = scene.run(['--config', scene.config, 'remote', 'login', 'lab'])
