@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import type { Command } from 'commander'
-import type { SelectedConfig } from './config.js'
+import type { HostTarget, SelectedConfig } from './config.js'
 import { locateRuntime, windowsNode } from './discovery.js'
 import { CliError, inputError } from './errors.js'
 
@@ -14,9 +14,12 @@ export interface Delegation {
 
 export const tuiShortcuts = ['-c', '--continue', '--session', '--preset']
 
-export function delegationArguments(route: Delegation, profile: string): string[] {
+export function delegationArguments(route: Delegation, profile: string, target: HostTarget = { kind: 'local' }): string[] {
   if (route.entry === 'plugin') return ['plugin', '--profile', profile, '--', ...route.args]
-  return ['--profile', profile, ...(route.entry === 'tui' ? [] : [route.entry]), ...route.args]
+  const entryArgs = route.entry === 'tui'
+    ? target.kind === 'remote' ? ['remote', target.baseUrl] : []
+    : [route.entry]
+  return ['--profile', profile, ...entryArgs, ...route.args]
 }
 
 // Find the ownership boundary, not the upstream grammar. Commander still

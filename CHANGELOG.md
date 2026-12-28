@@ -4,6 +4,7 @@
 
 ### English
 
+- Adds persistent Remote Host routing in `config.toml` with nested `[hosts.<key>].url` entries, built-in `local`, stored `default_host`, global `--host <key|base-url>`, and explicit `remote login`/`remote logout` through the installed Native SDK auth owner. Remote Native commands, Remote TUI delegation and cached credentials never fall back to a Local Host; client-local commands and host administration remain local-only, and Remote capability failures preserve their SDK error codes.
 - Admits Native Client API 1 (PiTUI 0.6.0–0.7.x) and API 2 (PiTUI 0.8.0+) in the selected Profile while keeping API 1 behavior unchanged. Recommended pairing for 0.2.0: PiTUI 0.8.0 + DSH `0.4.0-rc.1` on Native API 2; existing API 1 Profiles (including PiTUI 0.7.1 + DSH `0.3.0-rc.5`) remain supported.
 - `file list` and `file read` follow API 2 absolute Host directory/file paths; `file read` resolves a relative path only from an explicit absolute `--base-file`, and the Host adjudicates path syntax and permissions. Both accept optional `--host-id` for a non-local execution Host on API 2; an API 1 Profile rejects `--host-id` with `CTL_SDK_CAPABILITY` (exit 4) before any RPC instead of silently ignoring it.
 - `session search --content` and `--all` handle API 2 `available` and `complete`: `available: false` maps to `unavailable` / `CTL_SEARCH_UNAVAILABLE` (exit 4) instead of an empty result, `--all` retains the successful `metadata` envelope alongside the content outcome, and `available` / `complete` pass through unchanged when search is available. API 1 results without those fields stay unchanged.
@@ -13,6 +14,7 @@
 
 ### 简体中文
 
+- 在 `config.toml` 中增加持久 Remote Host 路由：嵌套 `[hosts.<key>].url`、内置 `local`、持久 `default_host`、全局 `--host <key|base-url>`，以及通过已安装 Native SDK 认证 owner 的显式 `remote login` / `remote logout`。Remote Native 命令、Remote TUI 委派与凭据缓存绝不回退到 Local Host；客户端本地命令与 Host 管理保持仅限本地，Remote 能力失败保留 SDK 错误码。
 - 同时准入所选 Profile 中的 Native Client API 1（PiTUI 0.6.0–0.7.x）与 API 2（PiTUI 0.8.0+），保持 API 1 行为不变。0.2.0 推荐配对：PiTUI 0.8.0 + DSH `0.4.0-rc.1`（Native API 2）；既有 API 1 Profile（包括 PiTUI 0.7.1 + DSH `0.3.0-rc.5`）继续受支持。
 - `file list` 与 `file read` 遵循 API 2 的绝对 Host 目录/文件路径语义；`file read` 的相对路径仅在显式绝对 `--base-file` 下解析，路径语法与权限由 Host 裁决。两者在 API 2 上支持可选 `--host-id` 以指定非本地执行 Host；API 1 Profile 在发 RPC 前以 `CTL_SDK_CAPABILITY`（退出 4）拒绝 `--host-id`，不会静默忽略。
 - `session search --content` 与 `--all` 适配 API 2 的 `available` 与 `complete`：`available: false` 映射为 `unavailable` / `CTL_SEARCH_UNAVAILABLE`（退出 4）而不是空结果；`--all` 在保留内容结果的同时保留成功的 `metadata`，内容可用时原样透传 `available` / `complete`。没有这些字段的 API 1 结果保持不变。

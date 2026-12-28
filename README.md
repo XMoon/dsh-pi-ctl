@@ -20,6 +20,10 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
   旧 SDK 缺少对应方法时返回 `CTL_SDK_CAPABILITY`（退出 4）。仅 API 2 支持的参数
   （`file read` / `file list` 的 `--host-id` 与 schedule 的 `target.create.workspaceId`）
   在 API 1 Profile 上发 RPC 前返回 `CTL_SDK_CAPABILITY`（退出 4），不会静默忽略。
+  Remote Host 选择要求 Native API 2 及增量的
+  `attachRemoteNativeClient`、`loginNativeRemote`、`logoutNativeRemote` 导出，
+  且 Host 支持所需的 Remote 身份 schema。API 1 Profile 保留本地 Native 能力；
+  缺少 Remote 导出时返回 `CTL_SDK_CAPABILITY`（退出 4），绝不回退到本地。
 
 0.2.0 推荐配对：PiTUI 0.8.0 + DSH `0.4.0-rc.1`（Native API 2）；
 PiTUI 0.6.0–0.7.x 的 API 1 Profile 继续受支持（包括 PiTUI 0.7.1 + DSH `0.3.0-rc.5`）。
@@ -114,6 +118,10 @@ DSH Home 写入配置（临时 Home 覆盖也不自动写回）。
 profile = "pi-tui-dev"
 # dsh_home = "~/.dsh"
 # dsh_anchor = "/absolute/path/to/@deepseek-ai/dsh/package.json"
+default_host = "lab"
+
+[hosts.lab]
+url = "https://lab.example.invalid/dsh/"
 ```
 
 `--profile` > `DSH_PI_CTL_PROFILE` > `profile`；
@@ -128,6 +136,66 @@ Node 执行已校验的包入口，不直接执行 PATH 上的 `.exe` 或 batch 
 Unix 委派替换当前进程，Windows 等待官方子进程退出，原样返回其退出码。
 Windows 控制台 Ctrl+C 由系统传递；强制终止进程不等同于受控中断。
 Windows 的 `workspace create` 和 `session create --cwd` 使用原生绝对 Host 路径（如 `C:/work/project`），不改写路径。
+对 Remote Host，CLI 路径校验在选中 Host 并认证后、首次业务调用前按 Host 平台执行：
+Local 保留当前系统绝对路径规则；Remote 接受 POSIX 绝对路径，Windows Host 的
+Workspace 路径要求带盘符或 UNC 的完全限定路径（拒绝 `\` 或 `/` 根相对路径）；
+Schedule 的 `cwd` 保持 Windows 绝对路径语法。路径保持原字节，不在 Client 解析、规范化或探测。
+
+Host 路由使用同一份 TOML 的 `[hosts.<key>].url` 与 `default_host`。Host key 为
+大小写敏感的 ASCII `[A-Za-z0-9][A-Za-z0-9_-]*`；`local` 始终存在并作为内置默认项
+（可选空 `[hosts.local]` 表，不含 `url`）。Remote URL 必须是绝对 HTTP(S) URL，
+不得含凭据、查询、片段或空白；尾部斜杠规范化并保留代理前缀。每次操作只解析一个
+不可变目标：`--host <key|base-url>`（全局前缀）> 持久 `default_host` > `local`。
+没有环境变量选择器或 Host 发现。未知 key、非法 URL 或悬空 `default_host` 以退出 2
+报错，绝不静默回退 Local；非法配置或目标不会保存 Profile。悬空默认项可离线通过
+`config get default_host` 查看，并通过 unset/set `default_host` 或恢复对应 Host 项修复。
+
+```sh
+dsh-pi-ctl config set hosts.lab.url https://lab.example.invalid/dsh/
+dsh-pi-ctl config get hosts
+dsh-pi-ctl config get hosts.lab.url
+dsh-pi-ctl config set default_host lab
+dsh-pi-ctl config unset default_host
+dsh-pi-ctl --host lab host status
+dsh-pi-ctl --host https://lab.example.invalid/dsh/ host status
+dsh-pi-ctl --host local host status
+```
+
+配置视图保留原有标量字段，并增加 `hosts`（含内置 `local` 的有效清单；有配置时为
+`file` 来源，否则 `default`）与 `default_host`（存储值或 `local`）。`config get`
+接受 `hosts`、`hosts.<key>`、`hosts.<key>.url` 与 `default_host`；`set` 接受标量、
+`default_host`（只能是已注册 key，含 `local`）与 `hosts.<key>.url`；`unset` 接受标量、
+`default_host` 与 `hosts.<key>`。非法 key、URL 或结构以退出 2 拒绝，且不回显凭据或
+TOML 内容。不能设置 `hosts.local.url`，不能删除 `hosts.local`，不能直接 unset
+`hosts.<key>.url`，删除当前默认 Host 前须先重置 default。所有标量写入点（含交互式
+Profile 选择与 install/upgrade 的 Profile 持久化）在提交时重新读取并保留最新 Host
+映射与无关联标量；编辑 Host 映射不读写凭据缓存，也不连接 Host。
+
+客户端本地命令（`config`、`completion`、`__complete`、`skills`、`install`/`upgrade`、
+`doctor --online` 与早期 `plugin` 委派）忽略 `default_host` 并拒绝显式 `--host`。
+`daemon`、`web`、`acp` 仅限本地：有效目标为 Remote 时以可操作的 `--host local` 拒绝；
+显式 `--host local` 在委派前被消费。裸 TUI 与 `tui`/快捷方式在 Profile 选择前解析目标，
+Remote 通过已安装官方 `--profile PROFILE remote CANONICAL_URL ...` 入口启动
+（转发 `--session`、`--preset`、`--relogin`；`-c/--continue` 仍由上游拒绝）。
+Remote 启动、认证或连接失败以非零退出，绝不 ensure/start/重试 Local Host。
+显式 `--host local` 或无远程默认时保持既有 Local 启动。
+
+Remote 凭据仅通过已安装 SDK 的公开认证 owner 管理；CTL 不读写凭据缓存，
+也不从 argv、环境变量或配置接收 token：
+
+```sh
+dsh-pi-ctl remote login lab
+dsh-pi-ctl remote login lab --relogin
+dsh-pi-ctl remote login https://lab.example.invalid/dsh/
+dsh-pi-ctl remote logout lab
+```
+
+两个命令只接受显式位置参数 key 或规范化 HTTP(S) URL，拒绝 `local` 与 `--host`，
+从不读取 `default_host`。`remote login` 使用 SDK 掌管的隐藏 TTY 凭据输入，拒绝
+`--json`，且仅在显式传入时向 SDK 传递 `--relogin`；实际持久化时返回带安全 Remote
+身份的 `committed` 回执，已经认证的缓存返回 `ok`。`remote logout` 不连接 Host，
+缓存删除返回 `committed`，不存在返回 `ok`，可使用 `--json`。SDK 失败码原样保留，
+不输出 token 或缓存路径。业务路由不会自动登录；凭据缺失或过期时须显式 `remote login`。
 
 ```sh
 dsh-pi-ctl config
@@ -159,6 +227,12 @@ dsh-pi-ctl session list
 owned-handle 能力（如 live-query 的 interaction 方法）不在 `doctor` 中探测，只能由实际调用在缺少方法时按
 `CTL_SDK_CAPABILITY`（退出 4）判定。非 connected 仍退出 4，以实际业务结果为准。
 已知绝对 Host 路径时，可直接用 `session create --cwd` 创建或复用 Workspace 并创建成员 Session。
+`value.nativeCapabilities.remoteAttach` 独立报告 `attachRemoteNativeClient` 导出的
+`sdk-present`、`sdk-missing` 或 `not-verified`；`value.hostTarget` 显示解析后的
+`local` 或 Remote 目标。`doctor` 仅在成功 attach 后报告所选目标已认证的 Host 身份。
+Remote 失败保留 SDK 错误码（例如缺少导出为 `CTL_SDK_CAPABILITY`，Host schema 不匹配为
+`REMOTE_NATIVE_UNSUPPORTED`）；仅凭据缺失或过期时追加显式 `remote login` 提示，
+Remote 失败不建议启动本地 daemon。
 `doctor --online` 显式查询发布兼容性；`host status` 返回已认证 Host 的身份及连接状态。
 
 ## Session 命令
@@ -175,7 +249,7 @@ owned-handle 能力（如 live-query 的 interaction 方法）不在 `doctor` �
 | `session read <id>` | 被动读取原始历史分页；`--before-seq`、`--through-seq`、`--max-messages`、成对的 `--min-messages` / `--min-turns`；`--compact` 投影 canonical records |
 | `session deliverables <id>` | 固定 cut 读取 canonical `deliverables/presented` 声明；`--before-seq`、`--through-seq`、`--max-messages`、`--page-limit`（默认 10） |
 | `session wait <id>` | 等待 idle / input-required / timeout；`--timeout-ms`、`--after-seq`、`--max-messages`；`--compact` 或 `--no-output`（互斥） |
-| `session wait-any <ids...>` | 同一 Client 内独立被动等待多个 Session；首个 idle / input-required 获胜；`--timeout-ms`、`--after-seq`、`--max-messages`、`--compact` / `--no-output` |
+| `session wait-any <ids...>` | 同一所选 Host/Client root 内独立被动等待多个 Session；首个 idle / input-required 获胜；`--timeout-ms`、`--after-seq`、`--max-messages`、`--compact` / `--no-output` |
 | `session send <id> [text]` | 一次投递（文本/附件）；默认 queue，`--queue` / `--steer` 互斥，文本参数或 `--stdin` 互斥，支持附件 |
 | `session resolve <id> <request-id>` | 对账原请求的接受证据；`--max-messages`、`--page-limit` |
 | `session follow <id>` | 实时 NDJSON 观察，直到中断或真实终态错误；不是冷会话被动读取 |
@@ -496,6 +570,9 @@ CLI 不按 Client cwd 解析，也不在本地以本机路径规则拒绝。Nati
 两者被动读取，data 为 base64，encoding 为 base64，保留 SDK 元数据，
 不自动翻页或覆盖本地文件。not-dispatched 只证明业务未发出，不保证
 已 staging 的文件即时删除。
+全局 `--host` 选择 DSH 端点（配置别名或 URL），而 `file --host-id` 是传给所选 DSH
+Host 的官方执行 Host id，两者 owner 不同，不能互相替代。附件路径仍是上传前的
+Client 本地文件；Host 文件路径原样透传，由 Host 授权。
 
 `subagent models get` 读取 effective/inherited/writable/revision；
 `subagent models set --enabled true --allowed-models

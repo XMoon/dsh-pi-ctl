@@ -26,6 +26,11 @@ Host startup, or private Session storage access.
   `CTL_SDK_CAPABILITY` (exit 4). API-2-only parameters (`file read` / `file list`
   `--host-id` and schedule `target.create.workspaceId`) are refused with
   `CTL_SDK_CAPABILITY` (exit 4) before RPC on an API 1 Profile.
+  Remote Host selection requires Native API 2 with the additive
+  `attachRemoteNativeClient`, `loginNativeRemote` and `logoutNativeRemote`
+  exports, plus a Host advertising the required Remote identity schema.
+  API 1 Profiles retain their Local Native capabilities; a missing Remote
+  export returns `CTL_SDK_CAPABILITY` (exit 4) and never falls back to Local.
 
 Recommended pairing for 0.2.0: PiTUI 0.8.0 + DSH `0.4.0-rc.1` on Native API 2;
 API 1 Profiles on PiTUI 0.6.0–0.7.x remain supported, including PiTUI 0.7.1 +
@@ -135,6 +140,10 @@ configuration search occurs.
 profile = "pi-tui-dev"
 # dsh_home = "~/.dsh"
 # dsh_anchor = "/absolute/path/to/@deepseek-ai/dsh/package.json"
+default_host = "lab"
+
+[hosts.lab]
+url = "https://lab.example.invalid/dsh/"
 ```
 
 `--profile` > `DSH_PI_CTL_PROFILE` > `profile`;
@@ -153,6 +162,86 @@ its exit code. Windows console Ctrl+C is delivered by the OS; forced process
 termination is not graceful interruption.
 Use native absolute Host paths (e.g. `C:/work/project`) on Windows for
 `workspace create` and `session create --cwd`; paths are passed unchanged.
+For a Remote Host, CLI path validation uses the authenticated Host platform
+after selection and before mutation: Local keeps the current-OS absolute rule;
+Remote accepts POSIX absolute paths, and Workspace paths on a Windows Host
+require a fully qualified drive or UNC path (root-relative `\` or `/` paths are
+rejected). Schedule `cwd` keeps the Windows absolute grammar. Paths are never
+resolved, normalized or probed on the Client.
+
+Host routing uses the same TOML file through `[hosts.<key>].url` and
+`default_host`. Host keys are case-sensitive ASCII
+`[A-Za-z0-9][A-Za-z0-9_-]*`; `local` is always present as the built-in entry
+(optional empty `[hosts.local]`, no `url`) and is the built-in default. Remote
+URLs must be absolute HTTP(S) URLs without credentials, query, fragment or
+whitespace; a trailing slash is canonicalized while preserving any proxy
+prefix. Select one immutable target per operation:
+`--host <key|base-url>` (global prefix) > stored `default_host` > `local`.
+There is no environment selector or host discovery. An unknown key, malformed
+URL or dangling `default_host` is a usage/config error (exit 2), never a silent
+Local fallback; an invalid config or target never saves a Profile. A dangling
+default remains visible offline in `config get default_host` and can be
+repaired with `default_host` unset/set or restoring its Host entry.
+
+```sh
+dsh-pi-ctl config set hosts.lab.url https://lab.example.invalid/dsh/
+dsh-pi-ctl config get hosts
+dsh-pi-ctl config get hosts.lab.url
+dsh-pi-ctl config set default_host lab
+dsh-pi-ctl config unset default_host
+dsh-pi-ctl --host lab host status
+dsh-pi-ctl --host https://lab.example.invalid/dsh/ host status
+dsh-pi-ctl --host local host status
+```
+
+Config views keep the existing scalar fields and add `hosts` (effective
+inventory including `local`; source `file` when configured, else `default`) and
+`default_host` (stored value or `local`). `config get` accepts `hosts`,
+`hosts.<key>`, `hosts.<key>.url` and `default_host`; set accepts scalars,
+`default_host` (only an existing registered key, including `local`) and
+`hosts.<key>.url`; unset accepts scalars, `default_host` and `hosts.<key>`.
+Invalid keys, URLs or shapes exit 2 without echoing credentials or TOML
+contents. `hosts.local.url` cannot be set, `hosts.local` cannot be removed,
+`hosts.<key>.url` cannot be unset directly, and the current default Host must
+be reset before its mapping is removed. All scalar editors (including
+interactive Profile selection and install/upgrade Profile persistence) reload
+and preserve the latest Host map and unrelated scalars; editing a Host mapping
+never touches credential cache or contacts a Host.
+
+Client-local commands (`config`, `completion`, `__complete`, `skills`,
+`install`/`upgrade`, `doctor --online` and early `plugin` delegation) ignore
+`default_host` and reject an explicit `--host`. `daemon`, `web` and `acp`
+remain local-only: an effective Remote target is refused with an actionable
+`--host local`; explicit `--host local` is consumed before official
+delegation. Bare TUI and `tui`/shortcut launches resolve the target before
+Profile selection and forward Remote launches through the installed official
+`--profile PROFILE remote CANONICAL_URL ...` path (`--session`, `--preset` and
+`--relogin` are forwarded; `-c/--continue` remains refused upstream). Remote
+startup, authentication or connection failures exit nonzero and never ensure,
+start or retry a Local Host. Explicit `--host local` (or no remote default)
+keeps the Local launch unchanged.
+
+Remote credentials are managed only through the installed SDK's public auth
+owner; CTL never reads or writes the credential cache or accepts tokens via
+argv, environment or config:
+
+```sh
+dsh-pi-ctl remote login lab
+dsh-pi-ctl remote login lab --relogin
+dsh-pi-ctl remote login https://lab.example.invalid/dsh/
+dsh-pi-ctl remote logout lab
+```
+
+Both commands take an explicit positional key or canonical HTTP(S) URL,
+reject `local` and `--host`, and never consult `default_host`. `remote login`
+uses hidden TTY credential input owned by the SDK, rejects `--json`, and
+passes `--relogin` only when explicitly given. A persisted login returns a
+`committed` receipt with the safe remote identity; an already-authenticated
+cache returns `ok`. `remote logout` contacts no Host and returns `committed`
+for a removed cache entry or `ok` when absent; it may use `--json`. SDK
+failure codes are preserved without printing tokens or cache paths. Business
+routes never log in automatically; missing or expired credentials require an
+explicit `remote login`.
 
 ```sh
 dsh-pi-ctl config
@@ -182,6 +271,15 @@ network, start a Host, or open a Session. `doctor --json` reports `value.nativeC
 `features["session.search.content"]`, `features["session.fork"]`, `features["file.list"]`, `features["mcp.manager"]` and `features["schedule"]` are 5 root feature probes, each `sdk-present`, `sdk-missing`, or
 `not-verified`. `mcp.manager` is `sdk-present` only when all three root
 methods `listMcpServers`, `probeMcpServer` and `restartMcpServer` are functions; `schedule` requires all eight Schedule root methods. These probes only check SDK method presence (`sdk-present`), not Host readiness or business/index availability. Owned-handle capabilities such as live-query interaction methods are not probed by `doctor`; the actual invocation adjudicates them and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. A disconnected carrier still exits 4. Use the actual operation result. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and a member Session.
+`value.nativeCapabilities.remoteAttach` independently reports `sdk-present`,
+`sdk-missing` or `not-verified` for the `attachRemoteNativeClient` Remote
+export; `value.hostTarget` shows the resolved `local` or Remote target.
+`doctor` reports the selected target's authenticated Host identity only after a
+successful attach. Remote failures preserve SDK codes (for example a missing
+export is `CTL_SDK_CAPABILITY`, a Host schema mismatch is
+`REMOTE_NATIVE_UNSUPPORTED`); only missing or expired credentials add an
+explicit `remote login` hint, and Remote failures never suggest starting a
+local daemon.
 `doctor --online` explicitly checks release
 compatibility; `host status` returns authenticated Host identity and carrier state.
 
@@ -199,7 +297,7 @@ compatibility; `host status` returns authenticated Host identity and carrier sta
 | `session read <id>` | Passive history page; `--before-seq`, `--through-seq`, `--max-messages`, paired `--min-messages` / `--min-turns`; `--compact` projects canonical records |
 | `session deliverables <id>` | Fixed-cut canonical `deliverables/presented` declarations; `--before-seq`, `--through-seq`, `--max-messages`, `--page-limit` (default 10) |
 | `session wait <id>` | Idle / input-required / timeout; `--timeout-ms`, `--after-seq`, `--max-messages`; `--compact` or `--no-output` (mutually exclusive) |
-| `session wait-any <ids...>` | Independent passive waits on multiple Sessions in one Client; first idle / input-required wins; `--timeout-ms`, `--after-seq`, `--max-messages`, `--compact` / `--no-output` |
+| `session wait-any <ids...>` | Independent passive waits on multiple Sessions in one selected Host/Client root; first idle / input-required wins; `--timeout-ms`, `--after-seq`, `--max-messages`, `--compact` / `--no-output` |
 | `session send <id> [text]` | One text/attachment submission; queue default, mutually exclusive `--queue` / `--steer`, mutually exclusive text argument or `--stdin`, optional attachments |
 | `session resolve <id> <request-id>` | Reconcile original acceptance evidence; `--max-messages`, `--page-limit` |
 | `session follow <id>` | Live NDJSON until interrupted or terminal failure; not a cold passive read |
@@ -587,6 +685,11 @@ official image reference, not just an id. Both are passive and emit base64
 data with encoding: base64 and SDK metadata. Neither auto-pages nor overwrites
 local files. Not-dispatched proves the business call was not sent, not that
 any staged bytes have been immediately removed.
+The global `--host` option selects the DSH endpoint (configured alias or URL),
+while `file --host-id` is the official execution Host id passed literally to the
+selected DSH Host; they are different owners and never substitute for each
+other. Attachment paths remain Client-local files read before upload; Host
+file paths are passed unchanged and authorized by the Host.
 
 `subagent models get` reads effective/inherited/writable/revision;
 `subagent models set --enabled true --allowed-models

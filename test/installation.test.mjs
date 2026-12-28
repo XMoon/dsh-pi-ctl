@@ -400,3 +400,19 @@ test('--force allows out-of-window installation with danger warning and rollback
   expect(body(forced).value).toMatchObject({ installed: '0.5.9', target: '0.5.9', changed: true, compatible: false })
   expect(installerCalls()).toHaveLength(1)
 })
+
+test('client-local install, upgrade and doctor --online ignore a dangling default_host and reject --host', () => {
+  writeFileSync(scene.config, readFileSync(scene.config, 'utf8') + 'default_host = "dangling"\n')
+  for (const args of [['--json', 'upgrade', '--check'], ['--json', 'doctor', '--online']]) {
+    const result = run(args)
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(body(result).kind).toBe('ok')
+  }
+  expect(installerCalls()).toEqual([])
+  expect(scene.calls()).toEqual([])
+  for (const args of [['--json', '--host', 'lab', 'install', '--check'], ['--json', '--host', 'lab', 'upgrade', '--check']]) {
+    const refused = run(args)
+    expect(refused.status, args.join(' ')).toBe(2)
+    expect(refused.stdout + refused.stderr).toMatch(/--host/)
+  }
+})
