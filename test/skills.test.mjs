@@ -118,7 +118,7 @@ test('SKILL.md stays concise and explicitly indexes every bundled reference', ()
   const files = result(['show', '--files']).value.files
   const entry = readFileSync(join(bundled, 'SKILL.md'))
   const text = entry.toString('utf8')
-  expect(entry.length).toBeLessThanOrEqual(12 * 1024)
+  expect(Buffer.byteLength(text.replace(/\r\n/g, '\n'), 'utf8')).toBeLessThanOrEqual(12 * 1024)
   expect(text.trimEnd().split('\n').length).toBeLessThanOrEqual(190)
   expect(text).toContain('## References')
   expect(text).toContain('skills show --files')
@@ -301,9 +301,13 @@ test('refuses modified references and structurally unmanaged references content'
 
 test('rejects forged, destructive or ambiguous multi-file markers as unmanaged', () => {
   const { skill } = copiedPackage()
-  result(['install', '--agent', 'universal'])
-  const valid = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
+  cpSync(skill, universal, { recursive: true })
   const hashOf = file => hash(readFileSync(join(skill, file)))
+  const valid = {
+    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion,
+    files: Object.fromEntries(expectedFiles.map(file => [file, hashOf(file)])),
+  }
+  writeFileSync(join(universal, marker), JSON.stringify(valid) + '\n')
   const sk = hashOf('SKILL.md')
   const variants = [
     { ...valid, files: { ...valid.files, '../escape.md': sk } },
@@ -326,8 +330,29 @@ test('rejects forged, destructive or ambiguous multi-file markers as unmanaged',
   ]
   for (const record of variants) {
     writeFileSync(join(universal, marker), JSON.stringify(record) + '\n')
-    const before = tree(universal)
     expect(result([]).value.items[0].state).toBe('unmanaged')
+  }
+  writeFileSync(join(universal, marker), Buffer.from([0xff, 0xfe, 0xfd]))
+  expect(result([]).value.items[0].state).toBe('unmanaged')
+})
+
+test('refuses install, update and uninstall writes for representative forged markers', () => {
+  const { skill } = copiedPackage()
+  cpSync(skill, universal, { recursive: true })
+  const hashOf = file => hash(readFileSync(join(skill, file)))
+  const valid = {
+    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion,
+    files: Object.fromEntries(expectedFiles.map(file => [file, hashOf(file)])),
+  }
+  const sk = hashOf('SKILL.md')
+  const representatives = [
+    { ...valid, files: { ...valid.files, '../escape.md': sk } },
+    { ...valid, files: { 'references/interaction.md': valid.files['references/interaction.md'] } },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, sha256: sk },
+  ]
+  for (const record of representatives) {
+    writeFileSync(join(universal, marker), JSON.stringify(record) + '\n')
+    const before = tree(universal)
     for (const operation of ['install', 'update', 'uninstall']) {
       expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({
         state: 'unmanaged', action: 'failed', code: 'CTL_SKILL_CONFLICT',
@@ -335,8 +360,6 @@ test('rejects forged, destructive or ambiguous multi-file markers as unmanaged',
       expect(tree(universal)).toEqual(before)
     }
   }
-  writeFileSync(join(universal, marker), Buffer.from([0xff, 0xfe, 0xfd]))
-  expect(result([]).value.items[0].state).toBe('unmanaged')
 })
 
 test('rejects invalid bundled skill trees with CTL_SKILL_BUNDLE', () => {

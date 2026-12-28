@@ -100,19 +100,14 @@ dsh-pi-ctl --json session attention --all
 dsh-pi-ctl --json session snapshot "$SID"
 ```
 
-- **Attention / Snapshot:** attention samples exactly one scope (IDs, Workspace, or all),
-  including inactive, without opening; inspect `value.items[]` (`sessionId`, `result`,
-  success `pendingInput` question/approval/other, `running`, `active`, `cursor`). Empty
-  `pendingInput` is not completion; partial failure exits 4 (`CTL_ATTENTION_INCOMPLETE`) keeping
-  successful samples. Never treat it as atomic, filter idle Sessions, or derive reply IDs.
-  Snapshot opens/retains one Session once and releases, reporting `openState`,
-  `openError`, `pendingSubmissions`, `historyWasPartial`, `lastAgentError` and current
-  `tokenUsage`/`contextPressure`/`userQuestions`/`inbox`/`plan`; unavailable/missing values are
-  not defaults, and empty `userQuestions` omits keyless Questions. Attention is passive triage,
-  follow continuous observation, interact actual delivery; snapshot grants no reply authority.
-  Rules: [references/files-and-runtime.md](references/files-and-runtime.md).
+- **Attention / Snapshot:** attention samples one scope (IDs, Workspace, or all), including
+  inactive, without opening; entries expose `pendingInput` (question/approval/other), `running`,
+  `active` and `cursor`; empty `pendingInput` is not completion; partial failure exits 4
+  (`CTL_ATTENTION_INCOMPLETE`). Snapshot opens/retains one Session once, reports
+  open/projection state, and grants no reply authority. Details:
+  [references/files-and-runtime.md](references/files-and-runtime.md).
 - **Deliverables:** `session deliverables ID` reads canonical `deliverables/presented` events
-  across one fixed cut; paging/fields/completeness:
+  across one fixed cut; details:
   [references/files-and-runtime.md](references/files-and-runtime.md).
 
 ## Submission and observation

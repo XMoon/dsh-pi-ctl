@@ -60,7 +60,7 @@ credentials or silently substitute an untrusted mirror.
 ## Host MCP manager
 
 These are root Host manager operations, separate from the per-handle
-`session interact --mcp-servers-file` scoped MCP declaration above.
+`session interact --mcp-servers-file` scoped MCP declaration in references/interaction.md.
 `mcp list` reads the Host MCP manager roster, including plugin-registered entries and
 retained cleanup records; `configured: false` is a retained cleanup record, not a config-source verdict.
 An unavailable roster is not an empty list. `mcp probe NAME` runs one independent Host
