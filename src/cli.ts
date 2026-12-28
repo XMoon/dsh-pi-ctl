@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 import { Argument, Command, CommanderError, Option } from 'commander'
 import { readFileSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, posix, win32 } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeClient, NativeClientStatus, NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions, NativeWorkspaceRoster, NativeScheduleTargetRequest } from '@xmoon76/dsh-pi-tui/native-client'
-import { configKey, configPath, configView, loadConfig, saveConfig, storedValue, type Config, type GlobalOptions } from './config.js'
+import type { NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions, NativeWorkspaceRoster, NativeScheduleTargetRequest } from '@xmoon76/dsh-pi-tui/native-client'
+import { applyConfigSet, applyConfigUnset, configPath, configValue, configView, loadConfig, resolveCredentialTarget, resolveHostTarget, saveConfig, type Config, type GlobalOptions, type HostTarget } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
 import { completionCandidates, completionScripts, completionShells, type CompletionShell } from './completion.js'
 import { smartInstall } from './install.js'
-import { discover, locateRuntime, profileEnvironment, profileInstallation, type Discovery } from './discovery.js'
-import { withClient, withSession, type AttachOptions } from './client.js'
+import { discover, locateRuntime, profileEnvironment, profileInstallation, requireRemoteLogin, requireRemoteLogout, type Discovery } from './discovery.js'
+import { withClient, withCredentialHome, withSession, type AttachOptions, type NativeRoot, type NativeRootStatus } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
 import { compactReadResult, compactWaitResult, omitWaitOutput } from './compact.js'
 import { CliError, inputError, codeOf, messageOf } from './errors.js'
@@ -50,6 +50,20 @@ function hostPath(value: string): string {
   if (!isAbsolute(value) || value.includes('\0')) throw inputError('Expected an absolute Host path')
   return value
 }
+type HostPathClass = 'workspace' | 'schedule'
+interface HostPathInput { readonly value: string; readonly class: HostPathClass }
+function remoteHostPlatform(status: NativeRootStatus): 'linux' | 'darwin' | 'win32' {
+  if ('hostPlatform' in status.identity) return status.identity.hostPlatform
+  throw new CliError('CTL_FAILED', 'The selected Host identity did not include hostPlatform.')
+}
+function validateRemoteHostPath(platform: 'linux' | 'darwin' | 'win32', input: HostPathInput): void {
+  if (platform === 'win32') {
+    if (input.class === 'workspace') {
+      const root = win32.parse(input.value).root
+      if (!win32.isAbsolute(input.value) || root === '\\' || root === '/') throw inputError('Expected an absolute Host path')
+    } else if (!win32.isAbsolute(input.value)) throw inputError('Expected an absolute Host path')
+  } else if (!posix.isAbsolute(input.value)) throw inputError('Expected an absolute Host path')
+}
 const onInterrupt = () => interrupt(130)
 const onTerminate = () => interrupt(143)
 const onOutputError = (error: Error) => { outputFailure = error; controller.abort() }
@@ -69,18 +83,24 @@ function output(result: Result): void {
   }
 }
 
-type Action = (client: NativeClient, status: NativeClientStatus, discovery: Discovery) => Promise<Result>
+type Action = (client: NativeRoot, status: NativeRootStatus, discovery: Discovery) => Promise<Result>
 async function executeCommand(action: Action, canSelect: boolean, lifetime: AbortSignal,
-  attachOptions?: AttachOptions): Promise<Result> {
+  attachOptions?: AttachOptions, pathInput?: HostPathInput): Promise<Result> {
   const options = program.opts<GlobalOptions>()
-  const config = await selectProfile(loadConfig(options), canSelect && !streaming && interactive(Boolean(options.json)), lifetime)
+  const loaded = loadConfig(options)
+  const target = resolveHostTarget(loaded)
+  if (pathInput !== undefined && target.kind === 'local') hostPath(pathInput.value)
+  const config = await selectProfile(loaded, canSelect && !streaming && interactive(Boolean(options.json)), lifetime)
   lifetime.throwIfAborted()
   const found = await discover(config)
   lifetime.throwIfAborted()
-  return withClient(found, lifetime, (client, status) => action(client, status, found), cleanupFailure, attachOptions)
+  return withClient(found, target, lifetime, async (client, status) => {
+    if (pathInput !== undefined && target.kind === 'remote') validateRemoteHostPath(remoteHostPlatform(status), pathInput)
+    return action(client, status, found)
+  }, cleanupFailure, attachOptions)
 }
-async function runCommand(action: Action, canSelect = true, attachOptions?: AttachOptions): Promise<void> {
-  output(await executeCommand(action, canSelect, controller.signal, attachOptions))
+async function runCommand(action: Action, canSelect = true, attachOptions?: AttachOptions, pathInput?: HostPathInput): Promise<void> {
+  output(await executeCommand(action, canSelect, controller.signal, attachOptions, pathInput))
 }
 
 const scheduleMethods = [
@@ -92,6 +112,7 @@ async function localDoctor(): Promise<void> {
   const config = loadConfig(program.opts<GlobalOptions>())
   const nativeCapabilities: {
     baseline: 'admitted' | 'incompatible' | 'not-verified'
+    remoteAttach: 'sdk-present' | 'sdk-missing' | 'not-verified'
     features: {
       'session.search.content': 'sdk-present' | 'sdk-missing' | 'not-verified'
       'session.fork': 'sdk-present' | 'sdk-missing' | 'not-verified'
@@ -99,13 +120,16 @@ async function localDoctor(): Promise<void> {
       'mcp.manager': 'sdk-present' | 'sdk-missing' | 'not-verified'
       schedule: 'sdk-present' | 'sdk-missing' | 'not-verified'
     }
-  } = { baseline: 'not-verified', features: {
+  } = { baseline: 'not-verified', remoteAttach: 'not-verified', features: {
     'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified',
   } }
   const facts: Record<string, unknown> = {
     configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node, nativeCapabilities,
   }
+  let target: HostTarget | undefined
   try {
+    target = resolveHostTarget(config)
+    facts.hostTarget = target
     const runtime = locateRuntime(config)
     Object.assign(facts, { dshAnchor: runtime.dshAnchor, dshVersion: runtime.dshVersion })
     const environment = await profileEnvironment(config, runtime)
@@ -122,7 +146,8 @@ async function localDoctor(): Promise<void> {
     })
     const found = await discover(selected, local)
     Object.assign(facts, { sdkEntry: found.sdkEntry, apiVersion: found.apiVersion })
-    const status = await withClient(found, controller.signal, async (client, status) => {
+    nativeCapabilities.remoteAttach = found.apiVersion === 2 && typeof found.sdk.attachRemoteNativeClient === 'function' ? 'sdk-present' : 'sdk-missing'
+    const status = await withClient(found, target, controller.signal, async (client, status) => {
       nativeCapabilities.baseline = 'admitted'
       nativeCapabilities.features['session.search.content'] = typeof client.searchSessions === 'function' ? 'sdk-present' : 'sdk-missing'
       nativeCapabilities.features['session.fork'] = typeof client.forkSession === 'function' ? 'sdk-present' : 'sdk-missing'
@@ -136,12 +161,20 @@ async function localDoctor(): Promise<void> {
     output({ kind: 'ok', value: { ...facts, host: status } })
     resultExit = exitFor({ kind: 'ok', value: status })
   } catch (error) {
+    if (target === undefined) {
+      output({ ...errorResult(error), value: facts })
+      resultExit = errorExit(error)
+      return
+    }
     const result = !config.profile && !facts.profiles ? new CliError('CTL_PROFILE_REQUIRED', 'Specify --profile or configure a default Profile. ' + messageOf(error), 2) :
       error instanceof CliError || facts.apiVersion !== undefined || codeOf(error)?.startsWith('NATIVE_') ? error :
       new CliError('CTL_DISCOVERY_FAILED', messageOf(error))
     if (codeOf(result) === 'CTL_SDK_INCOMPATIBLE') nativeCapabilities.baseline = 'incompatible'
     if (!facts.dshAnchor) facts.guidance = 'Install or repair DSH using its original package manager; check PATH or config dsh_anchor.'
-    else if (codeOf(result) === 'NATIVE_CLIENT_HOST_UNAVAILABLE') facts.guidance = 'If a daemon is needed, start it explicitly with daemon start.'
+    else if (target?.kind === 'local' && codeOf(result) === 'NATIVE_CLIENT_HOST_UNAVAILABLE') facts.guidance = 'If a daemon is needed, start it explicitly with daemon start.'
+    else if (target?.kind === 'remote' && ['REMOTE_CREDENTIAL_MISSING', 'REMOTE_CREDENTIAL_EXPIRED'].includes(codeOf(result) ?? '')) {
+      facts.guidance = 'Run dsh-pi-ctl remote login <key|base-url> to authenticate this Remote Host.'
+    }
     else if (['CTL_SDK_INCOMPATIBLE', 'CTL_DISCOVERY_FAILED', 'NATIVE_CLIENT_UNSUPPORTED_DSH', 'HOST_PROTOCOL_INCOMPATIBLE'].includes(codeOf(result) ?? '')) {
       facts.guidance = 'Inspect config profiles and upgrade --check. TUI launch and official management do not require Native Client compatibility.'
     }
@@ -155,11 +188,22 @@ program
   .description('Launch and manage DeepSeek Harness PiTUI, with agent automation.\n\nFor AI agents:\n  Install or update the bundled skill before using this CLI.\n  dsh-pi-ctl skills install --agent universal\n  dsh-pi-ctl skills update\n  Read without installing: dsh-pi-ctl skills show\n  List bundled skill files: dsh-pi-ctl skills show --files')
   .version(version)
   .option('--profile <name>', 'DSH Profile to use')
+  .option('--host <key|base-url>', 'Global prefix: select a configured Host key, HTTP(S) URL, or local')
   .option('--dsh-home <path>', 'DSH home override')
   .option('--config <path>', 'TOML configuration file')
   .option('--json', 'Emit machine-readable JSON')
   .exitOverride()
   .configureOutput({ outputError: () => {} })
+
+program.hook('preAction', (_thisCommand, actionCommand) => {
+  if (program.opts<GlobalOptions>().host === undefined) return
+  let top = actionCommand
+  while (top.parent !== null && top.parent !== program) top = top.parent
+  const onlineDoctor = top.name() === 'doctor' && actionCommand.opts<{ online?: boolean }>().online === true
+  if (['config', 'completion', '__complete', 'skills', 'install', 'upgrade'].includes(top.name()) || onlineDoctor || top.name() === 'remote') {
+    throw inputError('--host is not valid with this command; specify Host selection only for Host-bearing commands.')
+  }
+})
 
 program.commandsGroup('Launch:')
 program.command('tui [args...]').description('Launch PiTUI and forward official arguments')
@@ -240,26 +284,21 @@ settings.command('path').description('Show the CLI configuration file path')
 settings.command('get <key>').description('Read the effective value and source')
   .action((key: string) => {
     const config = loadConfig(program.opts<GlobalOptions>())
-    output({ kind: 'ok', value: configView(config)[configKey(key)] })
+    output({ kind: 'ok', value: configValue(config, key) })
   })
 settings.command('set <key> <value>').description('Set a persistent CLI configuration value')
   .action((key: string, value: string) => {
-    const field = configKey(key)
     const config = loadConfig(program.opts<GlobalOptions>(), process.env, true)
-    const stored = storedValue(field, value)
-    saveConfigEdit(config, { ...config.stored, [field]: stored })
-    output({ kind: 'ok', value: { key: field, stored, path: config.configPath } })
+    const edit = applyConfigSet(config, key, value)
+    saveConfigEdit(config, edit.stored)
+    output({ kind: 'ok', value: { key: edit.key, stored: edit.storedValue, path: config.configPath } })
   })
 settings.command('unset <key>').description('Remove a persistent CLI configuration value')
   .action((key: string) => {
-    const field = configKey(key)
     const config = loadConfig(program.opts<GlobalOptions>())
-    if (Object.hasOwn(config.stored, field)) {
-      const stored = { ...config.stored }
-      delete stored[field]
-      saveConfigEdit(config, stored)
-    }
-    output({ kind: 'ok', value: { key: field, path: config.configPath } })
+    const edit = applyConfigUnset(config, key)
+    if (edit.changed) saveConfigEdit(config, edit.stored)
+    output({ kind: 'ok', value: { key: edit.key, path: config.configPath } })
   })
 settings.command('profiles').description('Discover PiTUI Profiles without starting a Host')
   .action(async () => output({ kind: 'ok', value: await profileInventory(loadConfig(program.opts<GlobalOptions>())) }))
@@ -308,6 +347,48 @@ program.command('doctor').description('Check configuration, installed SDK and ru
         registry: opts.registry, compatMatrixRoot: opts.compatMatrixRoot,
       }, controller.signal))
     } else await localDoctor()
+  })
+const remote = program.command('remote').description('Manage cached Remote Host credentials')
+remote.command('login <key|base-url>')
+  .description('Sign in to a Remote Host and persist its credential in the selected Profile DSH home')
+  .option('--relogin', 'Ignore a cached credential and sign in interactively again')
+  .action(async (selector: string, opts: { relogin?: boolean }) => {
+    const options = program.opts<GlobalOptions>()
+    if (options.json) throw inputError('remote login uses interactive hidden credential input; omit --json.')
+    const loaded = loadConfig(options)
+    const target = resolveCredentialTarget(loaded, selector)
+    const config = await selectProfile(loaded, interactive(false), controller.signal)
+    controller.signal.throwIfAborted()
+    const found = await discover(config, undefined, 'login')
+    requireRemoteLogin(found)
+    controller.signal.throwIfAborted()
+    const result = await withCredentialHome(found, controller.signal, () => found.sdk.loginNativeRemote!({
+      dshAnchor: found.dshAnchor,
+      profile: found.profile,
+      baseUrl: target.baseUrl,
+      signal: controller.signal,
+      ...(opts.relogin === true ? { relogin: true } : {}),
+    }))
+    output(result.kind === 'persisted' ? { kind: 'committed', value: result } : { kind: 'ok', value: result })
+  })
+remote.command('logout <key|base-url>')
+  .description('Remove one cached Remote Host credential without contacting the Host')
+  .action(async (selector: string) => {
+    const options = program.opts<GlobalOptions>()
+    const loaded = loadConfig(options)
+    const target = resolveCredentialTarget(loaded, selector)
+    const config = await selectProfile(loaded, interactive(Boolean(options.json)), controller.signal)
+    controller.signal.throwIfAborted()
+    const found = await discover(config, undefined, 'logout')
+    requireRemoteLogout(found)
+    controller.signal.throwIfAborted()
+    const result = await withCredentialHome(found, controller.signal, () => found.sdk.logoutNativeRemote!({
+      dshAnchor: found.dshAnchor,
+      profile: found.profile,
+      baseUrl: target.baseUrl,
+      signal: controller.signal,
+    }))
+    output(result === 'removed' ? { kind: 'committed', value: result } : { kind: 'ok', value: result })
   })
 program.commandsGroup('Session & automation:')
 const host = program.command('host').description('Inspect the existing Host')
@@ -398,7 +479,8 @@ schedule.command('create').description('Create one Schedule')
     const prompt = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : opts.prompt!
     nonempty(prompt, 'prompt')
     const timing = scheduleTiming(opts.timing)
-    const target = opts.target === undefined ? undefined : scheduleTarget(opts.target, hostPath)
+    const target = opts.target === undefined ? undefined : scheduleTarget(opts.target, value => value)
+    const targetCwd = target !== undefined && target.kind !== 'session' && target.create?.cwd !== undefined ? target.create.cwd : undefined
     await runCommand(async (client, _status, discovery) => {
       if (typeof client.createSchedule !== 'function') return unsupportedCapability('createSchedule')
       if (discovery.apiVersion < 2 && usesScheduleWorkspaceId(target)) {
@@ -409,7 +491,7 @@ schedule.command('create').description('Create one Schedule')
         }
       }
       return client.createSchedule({ title: opts.title, prompt, timing, ...(target === undefined ? {} : { target }), signal })
-    }, !opts.stdin)
+    }, !opts.stdin, undefined, targetCwd === undefined ? undefined : { value: targetCwd, class: 'schedule' })
   })
 schedule.command('edit <id>').description('Patch one Schedule; pass --expected-updated-at for explicit CAS')
   .option('--title <text>', 'Replacement title')
@@ -424,7 +506,8 @@ schedule.command('edit <id>').description('Patch one Schedule; pass --expected-u
   }) => {
     nonempty(id, 'Schedule id')
     const prompt = opts.stdin ? await streamText(addAbortSignal(signal, process.stdin)) : opts.prompt
-    const patch = schedulePatch({ title: opts.title, prompt, timing: opts.timing, target: opts.target, active: opts.active }, hostPath)
+    const patch = schedulePatch({ title: opts.title, prompt, timing: opts.timing, target: opts.target, active: opts.active }, value => value)
+    const patchCwd = patch.target !== undefined && patch.target.kind !== 'session' && patch.target.create?.cwd !== undefined ? patch.target.create.cwd : undefined
     const expectedUpdatedAt = scheduleExpectedUpdatedAt(opts.expectedUpdatedAt)
     await runCommand(async (client, _status, discovery) => {
       if (typeof client.editSchedule !== 'function') return unsupportedCapability('editSchedule')
@@ -436,7 +519,7 @@ schedule.command('edit <id>').description('Patch one Schedule; pass --expected-u
         }
       }
       return client.editSchedule(id, { patch, ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }), signal })
-    }, !opts.stdin)
+    }, !opts.stdin, undefined, patchCwd === undefined ? undefined : { value: patchCwd, class: 'schedule' })
   })
 schedule.command('run <id>').description('Request one immediate Schedule delivery (admission only, not Turn completion)')
   .action(async (id: string) => {
@@ -467,7 +550,7 @@ function readOptions<T extends object>(options: T): T & { signal: AbortSignal } 
 
 // For SDK operations without a caller signal, interruption closes our root
 // and joins the SDK's settlement. It is not a business cancellation.
-async function untilInterrupted<T>(client: NativeClient, action: () => Promise<T>, lifetime = signal): Promise<T> {
+async function untilInterrupted<T>(client: NativeRoot, action: () => Promise<T>, lifetime = signal): Promise<T> {
   let closing: Promise<void> | undefined
   const abort = () => { closing = client.close().catch(cleanupFailure) }
   lifetime.addEventListener('abort', abort, { once: true })
@@ -481,11 +564,11 @@ async function untilInterrupted<T>(client: NativeClient, action: () => Promise<T
   }
 }
 const notDispatched = (): NativeNotDispatchedFailure => ({ kind: 'not-dispatched', code: 'CTL_INTERRUPTED', message: 'Interrupted before dispatch.' })
-async function invoke(client: NativeClient, action: () => Promise<Result>): Promise<Result> {
+async function invoke(client: NativeRoot, action: () => Promise<Result>): Promise<Result> {
   if (signal.aborted) return notDispatched()
   return untilInterrupted(client, action)
 }
-async function owned(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>, lifetime = signal, scope?: NativeOpenSessionOptions): Promise<Result> {
+async function owned(client: NativeRoot, id: string, action: (session: NativeSession) => Promise<Result>, lifetime = signal, scope?: NativeOpenSessionOptions): Promise<Result> {
   if (lifetime.aborted) return notDispatched()
   const opened = await untilInterrupted(client, async () => {
     if (scope === undefined) return client.openSession(id)
@@ -502,7 +585,7 @@ async function owned(client: NativeClient, id: string, action: (session: NativeS
 
 // Sample the official registry before opening a Session for an ordinary write.
 // This is Client admission, not an atomic Host write fence.
-async function archiveAdmission(client: NativeClient, id: string, lifetime = signal): Promise<Result | undefined> {
+async function archiveAdmission(client: NativeRoot, id: string, lifetime = signal): Promise<Result | undefined> {
   if (lifetime.aborted) return notDispatched()
   const roster = await untilInterrupted(client, () => client.listWorkspaces(), lifetime)
   if (roster.kind !== 'ok') return roster
@@ -511,7 +594,7 @@ async function archiveAdmission(client: NativeClient, id: string, lifetime = sig
   }
 }
 
-async function ownedWrite(client: NativeClient, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
+async function ownedWrite(client: NativeRoot, id: string, action: (session: NativeSession) => Promise<Result>): Promise<Result> {
   return await archiveAdmission(client, id) ?? owned(client, id, action)
 }
 
@@ -534,7 +617,7 @@ const childModeUnsupported = (): Result => ({
 })
 
 async function withChildAddress(
-  client: NativeClient, id: string, parent: string,
+  client: NativeRoot, id: string, parent: string,
   action: (checkGeneration: () => Result | undefined) => Promise<Result>,
 ): Promise<Result> {
   const initial = client.status()
@@ -570,7 +653,7 @@ async function withChildAddress(
   })
 }
 
-async function addressedRead(client: NativeClient, id: string, parent: string | undefined, action: () => Promise<Result>): Promise<Result> {
+async function addressedRead(client: NativeRoot, id: string, parent: string | undefined, action: () => Promise<Result>): Promise<Result> {
   if (parent === undefined) return action()
   return withChildAddress(client, id, parent, async checkGeneration => {
     const result = await action()
@@ -579,7 +662,7 @@ async function addressedRead(client: NativeClient, id: string, parent: string | 
 }
 
 async function addressedOwned(
-  client: NativeClient, id: string, parent: string | undefined, write: boolean,
+  client: NativeRoot, id: string, parent: string | undefined, write: boolean,
   action: (session: NativeSession) => Promise<Result>,
 ): Promise<Result> {
   if (parent === undefined) return write ? ownedWrite(client, id, action) : owned(client, id, action)
@@ -613,7 +696,7 @@ session.command('policy <id>').description('Read the independent live-only Sessi
   })
 type SessionFilters = { workspace?: string; running?: boolean; idle?: boolean; archived?: boolean; unarchived?: boolean }
 
-async function readRoster(client: NativeClient, filters: SessionFilters): Promise<NativeCancellableReadResult<readonly NativeSessionSummary[]>> {
+async function readRoster(client: NativeRoot, filters: SessionFilters): Promise<NativeCancellableReadResult<readonly NativeSessionSummary[]>> {
   const roster = await client.listSessions({ signal })
   if (roster.kind !== 'ok') return roster
   let rows = roster.value
@@ -684,7 +767,7 @@ session.command('attention [ids...]').description('Sample pending input categori
         : { kind: 'ok', value }
     })
   })
-async function searchMetadata(client: NativeClient, query: string): Promise<Result> {
+async function searchMetadata(client: NativeRoot, query: string): Promise<Result> {
   const sessions = await client.listSessions({ signal })
   if (sessions.kind !== 'ok') return sessions
   if (signal.aborted) return notDispatched()
@@ -705,7 +788,7 @@ function unsupportedCapability(method: string): Result {
 function unsupportedLiveInteraction(): Result {
   return { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: 'Installed Native Client does not support live-query interactions' }
 }
-async function searchContent(client: NativeClient, query: string): Promise<Result> {
+async function searchContent(client: NativeRoot, query: string): Promise<Result> {
   if (typeof client.searchSessions !== 'function') return unsupportedCapability('searchSessions')
   const result = await client.searchSessions(query, { signal })
   if (result.kind === 'ok' && result.value.available === false) {
@@ -889,7 +972,7 @@ session.command('create').description('Create a Session in an explicit Host loca
       agentPreset: opts.preset === undefined ? undefined : nonempty(opts.preset, 'preset id'),
       sessionId: opts.id === undefined ? undefined : nonempty(opts.id, 'Session id'),
     }
-    const cwd = opts.cwd === undefined ? undefined : hostPath(opts.cwd)
+    const cwd = opts.cwd
     const title = opts.title === undefined ? undefined : nonempty(opts.title, 'title')
     let renameThrownExit: number | undefined
     await runCommand(async client => {
@@ -927,7 +1010,7 @@ session.command('create').description('Create a Session in an explicit Host loca
         renameThrownExit = errorExit(error)
         return { ...errorResult(error), phase: 'rename', sessionId: actualId, creation: createdReceipt, ...withWorkspace }
       }
-    })
+    }, true, undefined, cwd === undefined ? undefined : { value: cwd, class: 'workspace' })
     if (renameThrownExit !== undefined) resultExit = renameThrownExit
   })
 session.command('fork <id>').description('Fork a Session at its latest cut or an explicit source sequence')
@@ -968,7 +1051,7 @@ workspace.command('list').description('Read Workspaces, membership and global ar
   .option('--path <host-path>', 'Filter by exact official Workspace path')
   .option('--no-sessions', 'Project Workspaces to a sessionCount instead of sessionIds')
   .action(async (opts: { path?: string; sessions?: boolean }) => {
-    const path = opts.path === undefined ? undefined : hostPath(opts.path)
+    const path = opts.path
     const noSessions = opts.sessions === false
     await runCommand(async client => {
       const result = await invoke(client, () => client.listWorkspaces())
@@ -981,14 +1064,13 @@ workspace.command('list').description('Read Workspaces, membership and global ar
           ? items.map(item => ({ workspaceId: item.workspaceId, path: item.path, title: item.title, sessionCount: item.sessionIds.length }))
           : items,
       } }
-    })
+    }, true, undefined, path === undefined ? undefined : { value: path, class: 'workspace' })
   })
 workspace.command('create <path>').description('Create a Workspace at an absolute Host path')
   .action(async (path: string) => {
-    hostPath(path)
     await runCommand(client => {
       return invoke(client, () => client.createWorkspace(path))
-    })
+    }, true, undefined, { value: path, class: 'workspace' })
   })
 session.command('info <id>').description('Read passive Session metadata')
   .option('--parent <id>', parentOption)
@@ -1443,14 +1525,25 @@ try {
     const parsed = program.parseOptions(route.prefix)
     if (parsed.unknown.length || parsed.operands.length) throw inputError('Invalid global options')
     const options = program.opts<GlobalOptions>()
+    if (options.host !== undefined && route.entry === 'plugin') {
+      throw inputError('--host is not valid with plugin; choose the Profile with --profile.')
+    }
     if (options.json) throw inputError('Official commands preserve upstream output; omit the CTL --json option.')
     const canSelect = interactive(false) && rawDelegation !== 'acp-stdio'
     if (route.implicit && !canSelect) {
       program.outputHelp({ error: true })
       throw inputError('No interactive terminal. Specify a command or use --help.')
     }
-    const config = await selectProfile(loadConfig(options), canSelect, controller.signal)
-    delegatedExit = await delegate(config, delegationArguments(route, config.profile), controller.signal)
+    const loaded = loadConfig(options)
+    let target: HostTarget | undefined
+    if (route.entry !== 'plugin') {
+      target = resolveHostTarget(loaded)
+      if (route.entry !== 'tui' && target.kind === 'remote') {
+        throw inputError('Remote Host management is not supported; use --host local to manage the local Host.')
+      }
+    }
+    const config = await selectProfile(loaded, canSelect, controller.signal)
+    delegatedExit = await delegate(config, delegationArguments(route, config.profile, target ?? { kind: 'local' }), controller.signal)
   }
 } catch (error) {
   if (error instanceof CommanderError) {

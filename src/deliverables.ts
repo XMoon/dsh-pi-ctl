@@ -1,4 +1,5 @@
-import type { NativeClient, NativeJsonValue, NativeRootHistoryOptions, NativeSessionEventEntry } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeJsonValue, NativeRootHistoryOptions, NativeSessionEventEntry } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeRoot } from './client.js'
 import type { Result } from './output.js'
 
 export interface DeliverableItem {
@@ -68,7 +69,7 @@ function earliestSeq(records: readonly NativeSessionEventEntry[]): number | unde
 
 // One fixed cut, older pages only; any page failure is returned without a
 // partial ok. Non-progress stops keep hasMore/complete honest.
-export async function readDeliverables(client: NativeClient, sessionId: string, options: DeliverablesOptions): Promise<Result> {
+export async function readDeliverables(client: NativeRoot, sessionId: string, options: DeliverablesOptions): Promise<Result> {
   const { beforeSeq, throughSeq, maxMessages, signal } = options
   const pageLimit = options.pageLimit ?? 10
   const historyOptions = (before: number | undefined): NativeRootHistoryOptions => ({

@@ -22,6 +22,33 @@ the reason. Do not install/upgrade plugins, change profiles, start/restart
 the Host or enable its search index without separate authorization.
 
 The bare CLI is a human TUI launcher. Agents should always specify a command.
+
+Host selection is independent of Profile selection. Explicit
+`--host <key|base-url>` (global prefix) wins over the stored `default_host`,
+which wins over built-in `local`; there is no environment selector and no
+fallback to Local on any Remote failure. Configure aliases in
+`[hosts.<key>].url` with `config set hosts.<key>.url <http(s)-url>` and select
+a registered key with `config set default_host <key|local>`; `config get hosts`,
+`hosts.<key>`, `hosts.<key>.url` and `default_host` inspect the effective
+values. `hosts.local` is built-in and cannot be removed or given a URL; remote
+URLs must be canonical HTTP(S) without credentials, query, fragment or
+whitespace. Dangling defaults are visible offline but fail Host-bearing
+commands until repaired. Client-local commands (`config`, `completion`,
+`skills`, `install`/`upgrade`, `doctor --online`, `plugin`) ignore the default
+and reject explicit `--host`; `daemon`/`web`/`acp` refuse Remote and require
+`--host local`.
+
+Remote TUI launches reuse the installed official remote CLI through CTL's
+selected Profile (`--session`, `--preset`, `--relogin` forwarded;
+`-c/--continue` refused upstream). Never bypass CTL with a private launch
+envelope. Credential management is explicit and positional:
+`remote login <key|base-url> [--relogin]` and
+`remote logout <key|base-url>`. `remote login` owns hidden TTY input from the
+SDK, rejects `--json`, and never accepts tokens in argv/environment/config;
+`remote logout` may use `--json` and contacts no Host. Both reject `local` and
+`--host`, and business routes never log in automatically. Preserve SDK error
+codes and never print tokens or cache paths.
+
 `completion <bash|zsh|fish>` emits raw source only for human shell setup, without `--json` or a Host.
 Official `tui`, `daemon`, `web`, `acp` and `plugin` delegation uses upstream
 output and exit status, not CTL JSON; put CTL global options before the route.
@@ -69,6 +96,15 @@ and `apiVersion` (`1` or `2`; Native API 1 for PiTUI 0.6.0–0.7.x, Native API 2
 PiTUI 0.8.0+), plus the 5 root feature probes `features["session.search.content"]` / `features["session.fork"]` /
 `features["file.list"]` / `features["mcp.manager"]` / `features["schedule"]`. `sdk-present` only means the root method
 exists (for `mcp.manager`, all three root MCP methods; for `schedule`, all eight Schedule root methods); it is not Host readiness or proof that the index or a Host operation is available. `doctor` does not open a Session and does not probe owned-handle capabilities such as live-query interaction methods; the actual invocation adjudicates those and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. Respect the actual operation result; `sdk-missing` or `not-verified` is not authorization to install, upgrade, or substitute a different operation. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and create a member Session.
+`value.nativeCapabilities.remoteAttach` separately reports `sdk-present`,
+`sdk-missing` or `not-verified` for `attachRemoteNativeClient`, and
+`value.hostTarget` reports the resolved target. `doctor` reports the selected
+Host identity only after successful attach; a missing Remote export is
+`CTL_SDK_CAPABILITY` while a Host schema mismatch preserves
+`REMOTE_NATIVE_UNSUPPORTED`. Only missing or expired credentials add a
+`remote login` hint; Remote failures never advise a local daemon start.
+`session wait-any` waits on one selected Host/Client root, never a cross-Host
+fan-out.
 
 Default search matches Session ID/title/cwd and member Workspace name/path
 without the content index. Use `--content` for indexed message content;
@@ -500,6 +536,9 @@ for the workspace root) keep working, but `--host-id` returns
 `truncated`; entry `type` is
 `file`, `directory`, or `other`. Symlink/`other` types do not imply `file read`
 permission. There is no recursive, search, stat, watch, or bulk listing.
+Global `--host` selects the DSH endpoint, while `--host-id` is the official
+execution Host id on the selected DSH Host; never substitute one for the other.
+Local attachment paths are Client files uploaded by the SDK, not Host paths.
 `file read` and `attachment read` return base64 data and official metadata.
 Use complete official image reference JSON.
 `subagent models get` / `subagent models set --enabled true --allowed-models

@@ -234,3 +234,64 @@ test('Windows delegation runs the verified package entry, never the PATH dsh exe
   expect(invocation.args).toEqual([entry, 'daemon', 'status'])
   expect(invocation.env.DSH_HOME).toBe(scene.dshHome)
 })
+
+const hostConfig = (extra = '') => writeFileSync(scene.config,
+  `profile = ${JSON.stringify(scene.profile)}\ndsh_home = ${JSON.stringify(scene.dshHome)}\ndsh_anchor = ${JSON.stringify(scene.anchor)}\n${extra}`)
+
+test('TUI delegation resolves the selected Remote target before profile selection and forwards public remote argv', () => {
+  hostConfig('default_host = "lab"\n[hosts.lab]\nurl = "https://lab.example.invalid/dsh"\n')
+  for (const [args, forwarded, baseUrl] of [
+    [['tui', '--session'], ['--session'], 'https://lab.example.invalid/dsh/'],
+    [['tui', '--preset', 'standard', '--relogin'], ['--preset', 'standard', '--relogin'], 'https://lab.example.invalid/dsh/'],
+    [['--host', 'lab', '--session=abc'], ['--session=abc'], 'https://lab.example.invalid/dsh/'],
+    [['--host=https://raw.example.invalid/prefix', 'tui'], [], 'https://raw.example.invalid/prefix/'],
+  ]) {
+    const result = scene.run(['--config', scene.config, ...args])
+    expect(result.status, args.join(' ') + result.stderr).toBe(7)
+    const parsed = JSON.parse(result.stdout)
+    expect(parsed.argv).toEqual(['--profile', scene.profile, 'remote', baseUrl, ...forwarded])
+    expect(parsed.home).toBe(scene.dshHome)
+  }
+  const local = scene.run(['--config', scene.config, '--host', 'local', 'tui', '--session'])
+  expect(local.status).toBe(7)
+  expect(JSON.parse(local.stdout).argv).toEqual(['--profile', scene.profile, '--session'])
+  expect(scene.calls()).toEqual([])
+})
+
+test('daemon, web and acp refuse an effective Remote before delegation; explicit local is consumed', () => {
+  hostConfig('default_host = "lab"\n[hosts.lab]\nurl = "https://lab.example.invalid/dsh/"\n')
+  for (const entry of ['daemon', 'web', 'acp']) {
+    const refused = scene.run(['--config', scene.config, '--host', 'lab', entry, 'status'])
+    expect(refused.status, entry).toBe(2)
+    expect(refused.stdout).toBe('')
+    expect(refused.stderr).toContain('--host local')
+    const viaDefault = scene.run(['--config', scene.config, entry, 'status'])
+    expect(viaDefault.status, entry).toBe(2)
+    expect(viaDefault.stderr).toContain('--host local')
+    const local = scene.run(['--config', scene.config, '--host', 'local', entry, 'status'])
+    expect(local.status, entry + local.stderr).toBe(7)
+    expect(JSON.parse(local.stdout).argv).toEqual(['--profile', scene.profile, entry, 'status'])
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('plugin ignores the stored default, rejects --host and preserves exact argv', () => {
+  hostConfig('default_host = "dangling"\n')
+  const args = ['status', '--unknown', 'a b', '', '--', '--profile', '世界']
+  const result = scene.run(['--config', scene.config, 'plugin', ...args])
+  expect(result.status, result.stderr).toBe(7)
+  expect(JSON.parse(result.stdout).argv).toEqual(['plugin', '--profile', scene.profile, '--', ...args])
+  const rejected = scene.run(['--config', scene.config, '--host', 'local', 'plugin', ...args])
+  expect(rejected.status).toBe(2)
+  expect(rejected.stderr).toContain('--host')
+  expect(scene.calls()).toEqual([])
+})
+
+test('failed Remote TUI delegation returns the launcher exit without retrying Local', () => {
+  hostConfig('default_host = "lab"\n[hosts.lab]\nurl = "https://lab.example.invalid/dsh/"\n')
+  const result = scene.run(['--config', scene.config, 'tui'])
+  expect(result.status).toBe(7)
+  expect(JSON.parse(result.stdout).argv).toEqual(['--profile', scene.profile, 'remote', 'https://lab.example.invalid/dsh/'])
+  expect(result.stderr).toBe('')
+  expect(scene.calls()).toEqual([])
+})

@@ -42,7 +42,8 @@ export function exitFor(result: Result): number {
 }
 
 export function errorResult(error: unknown): Result {
-  return { kind: 'error', code: codeOf(error) ?? 'CTL_FAILED', message: messageOf(error) }
+  const code = codeOf(error) ?? 'CTL_FAILED'
+  return { kind: error instanceof CliError && code === 'CTL_SDK_CAPABILITY' ? 'unsupported' : 'error', code, message: messageOf(error) }
 }
 
 export function errorExit(error: unknown): number {

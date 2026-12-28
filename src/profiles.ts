@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { type Config, type SelectedConfig, saveConfig, validProfile } from './config.js'
+import { type Config, type SelectedConfig, latestStoredConfig, saveConfig, validProfile } from './config.js'
 import { installedPiTui, profileEnvironment, SDK } from './discovery.js'
 import { CliError, codeOf, messageOf } from './errors.js'
 import { terminalText } from './output.js'
@@ -101,9 +101,10 @@ export async function selectProfile(config: Config, allowInteractive: boolean, s
   if (signal.aborted) throw new CliError('CTL_INTERRUPTED', 'Interrupted before saving Profile.', 2)
   if (!persist) return { ...config, profile: selection.name, dshHome: inventory.dshHome }
   if (explicit || !['cli', 'environment'].includes(config.sources.dsh_home)) {
+    const latest = latestStoredConfig(config)
     const stored = explicit && ['cli', 'environment'].includes(config.sources.dsh_home)
-      ? { ...config.stored, profile: selection.name, dsh_home: inventory.dshHome }
-      : { ...config.stored, profile: selection.name }
+      ? { ...latest, profile: selection.name, dsh_home: inventory.dshHome }
+      : { ...latest, profile: selection.name }
     saveConfig(config, stored)
     process.stderr.write(`Saved default Profile ${terminalText(selection.name)}.\n`)
   } else {

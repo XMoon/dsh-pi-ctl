@@ -626,6 +626,30 @@ interface NativeClientStatus {
   readonly pendingInteractions: number;
   readonly identity: NativeHostIdentity;
 }
+/** The typed public identity of one authenticated Remote Host (no local kernel facts). */
+interface NativeRemoteHostIdentity {
+  readonly kind: 'remote';
+  readonly scopeId: string;
+  readonly instanceId: string;
+  readonly protocol: string;
+  readonly dshVersion: string;
+  readonly bundleVersion: string;
+  readonly buildId: string;
+  readonly hostPlatform: 'linux' | 'darwin' | 'win32';
+}
+/** Additive Remote attach options: the same headless root plus one canonical URL. */
+interface NativeRemoteAttachOptions extends NativeAttachOptions {
+  readonly baseUrl: string;
+}
+/** The Remote root status keeps every local status field and swaps only identity. */
+type NativeRemoteClientStatus = Omit<NativeClientStatus, 'identity'> & {
+  readonly identity: NativeRemoteHostIdentity;
+};
+/** The additive Remote root replaces only its typed status entry points. */
+type NativeRemoteClient = Omit<NativeClient, 'status' | 'subscribeStatus'> & {
+  status(): NativeReadResult<NativeRemoteClientStatus>;
+  subscribeStatus(listener: (result: NativeReadResult<NativeRemoteClientStatus>) => void): () => void;
+};
 interface NativeSessionSummary {
   readonly sessionId: string;
   readonly title?: string;
@@ -717,6 +741,18 @@ interface NativeSessionInfo {
   readonly agentPreset?: string;
 }
 /** One bounded official Session content-search result. */
+type NativeSessionSearchArchived = 'exclude' | 'include' | 'only';
+type NativeSessionSearchProgressState = 'indexing' | 'settled' | 'failed';
+interface NativeSessionSearchOptions extends NativeReadOptions {
+  /** Which archived Sessions to include; defaults to `'include'` for Native API 2 backward compatibility. */
+  readonly archived?: NativeSessionSearchArchived;
+  /** Request the larger official bounded result window after an initial page. */
+  readonly expanded?: boolean;
+  /** Previously returned Session ids to skip when fetching another bounded page. */
+  readonly seen?: readonly string[];
+  /** Follow an existing query without starting a new discovery sweep. */
+  readonly continuation?: boolean;
+}
 interface NativeSessionSearchResult {
   readonly items: readonly {
     readonly sessionId: string;
@@ -725,6 +761,7 @@ interface NativeSessionSearchResult {
   readonly hasMore: boolean;
   readonly available: boolean;
   readonly complete: boolean;
+  readonly progressState?: NativeSessionSearchProgressState;
 }
 interface NativeSessionQueuedItem {
   readonly id: string;
@@ -1030,13 +1067,33 @@ type NativeCommandOutcome = {
 } | ({
   readonly kind: 'completed';
 } & NativeCommandExecution) | NativeMutationFailure | NativeNotDispatchedFailure;
+/** One directory resource belonging to a Host Workspace environment. */
+interface NativeWorkspaceEnvironmentResource {
+  readonly kind: 'dir';
+  readonly path: string;
+}
+/** One saved Host Workspace environment snapshot. */
+interface NativeWorkspaceEnvironment {
+  readonly environmentId: string;
+  /** Complete resource list in Host order; the first entry is the main directory. */
+  readonly resources: readonly NativeWorkspaceEnvironmentResource[];
+}
+/** One passive availability check over candidate Host environment resources. */
+interface NativeWorkspaceEnvironmentCheckResult {
+  /** Unavailable resources in the order they were supplied. */
+  readonly unavailable: readonly NativeWorkspaceEnvironmentResource[];
+}
 interface NativeWorkspace {
   readonly workspaceId: string;
   readonly path: string;
   readonly title: string;
+  /** Official default environment id when supplied by the Host. */
+  readonly environmentId?: string;
 }
 interface NativeWorkspaceSummary extends NativeWorkspace {
   readonly sessionIds: readonly string[];
+  /** Additional directory paths beyond the main `path`, in Host order, when supplied by the Host baseline. */
+  readonly additionalPaths?: readonly string[];
 }
 interface NativeWorkspaceCreateResult {
   readonly workspace: NativeWorkspace;
@@ -1192,6 +1249,7 @@ interface NativeSession {
   prompt(input: NativePromptInput): Promise<NativePromptResult>;
   cancel(): Promise<NativeAdmissionResult<undefined>>;
   updateQueue(itemId: string, action: NativeQueueAction): Promise<NativeAdmissionResult<undefined>>;
+  resumeQueue(): Promise<NativeAdmissionResult<undefined>>;
   rename(title: string): Promise<NativeMutationResult<{
     readonly title: string;
     readonly seq: number;
@@ -1215,7 +1273,7 @@ interface NativeClient {
   status(): NativeReadResult<NativeClientStatus>;
   subscribeStatus(listener: (result: NativeReadResult<NativeClientStatus>) => void): () => void;
   listSessions(options?: NativeReadOptions): Promise<NativeCancellableReadResult<readonly NativeSessionSummary[]>>;
-  searchSessions(query: string, options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeSessionSearchResult>>;
+  searchSessions(query: string, options?: NativeSessionSearchOptions): Promise<NativeCancellableReadResult<NativeSessionSearchResult>>;
   readSessionInfo(sessionId: string, options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeSessionInfo>>;
   readSessionState(sessionId: string, options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeSessionState>>;
   waitSession(sessionId: string, options?: NativeWaitOptions): Promise<NativeCancellableReadResult<NativeSessionWaitResult>>;
@@ -1247,6 +1305,8 @@ interface NativeClient {
   }>>;
   resolvePrompt(sessionId: string, requestId: string, options?: NativePromptResolutionOptions): Promise<NativePromptResolutionResult>;
   createWorkspace(path: string): Promise<NativeMutationResult<NativeWorkspaceCreateResult>>;
+  updateWorkspaceEnvironment(environmentId: string, resources: readonly NativeWorkspaceEnvironmentResource[]): Promise<NativeMutationResult<NativeWorkspaceEnvironment>>;
+  checkWorkspaceEnvironmentResources(resources: readonly NativeWorkspaceEnvironmentResource[], options?: NativeReadOptions): Promise<NativeCancellableReadResult<NativeWorkspaceEnvironmentCheckResult>>;
   createSession(input?: {
     readonly workspaceId?: string;
     readonly cwd?: string;
@@ -1266,5 +1326,22 @@ interface NativeClient {
   close(): Promise<void>;
 }
 declare function attachNativeClient(options: NativeAttachOptions): Promise<NativeClient>;
+declare function attachRemoteNativeClient(options: NativeRemoteAttachOptions): Promise<NativeRemoteClient>;
+declare function loginNativeRemote(options: {
+  readonly dshAnchor: string;
+  readonly profile: string;
+  readonly baseUrl: string;
+  readonly signal?: AbortSignal;
+  readonly relogin?: boolean;
+}): Promise<{
+  readonly kind: 'persisted' | 'already-authenticated';
+  readonly identity: NativeRemoteHostIdentity;
+}>;
+declare function logoutNativeRemote(options: {
+  readonly dshAnchor: string;
+  readonly profile: string;
+  readonly baseUrl: string;
+  readonly signal?: AbortSignal;
+}): Promise<'removed' | 'absent'>;
 //#endregion
-export { NATIVE_CLIENT_API_VERSION, NativeAdmissionResult, NativeApprovalOutcome, NativeApprovalRequest, NativeAttachOptions, NativeCancellableReadResult, NativeClient, NativeClientStatus, NativeClosedFailure, NativeCommandAttachment, NativeCommandDescriptor, NativeCommandExecution, NativeCommandInput, NativeCommandOutcome, NativeCommandResult, NativeConfigurationMutationFailure, NativeConfigurationMutationResult, NativeConfigurationUnknownFailure, NativeContextPressure, NativeCreateResult, NativeDarwinKernelIdentity, NativeFailure, NativeFileAttachmentRef, NativeFileBytes, type NativeFileDirectoryEntry, type NativeFileDirectoryListing, type NativeFileListInput, NativeFileReadInput, type NativeForkResult, type NativeForkSessionOptions, type NativeForkSessionValue, NativeHistoryOptions, NativeHistoryPage, NativeHostIdentity, NativeHostKernelIdentity, NativeImageAttachmentRef, type NativeInteractionMode, type NativeInteractionRef, type NativeInteractionRespondResult, NativeJob, NativeJobChunk, NativeJobFollowFrame, NativeJsonValue, type NativeLiveApprovalDecision, NativeLiveChunkEvent, NativeLocalizedText, type NativeMcpAuthorizationReason, type NativeMcpCloseResult, type NativeMcpProbeFailure, type NativeMcpProbeResult, type NativeMcpProbeSuccess, type NativeMcpRestartResult, type NativeMcpServerStatus, type NativeMcpServerView, NativeModelCatalog, NativeModelSelection, NativeModelSelectionProjection, NativeMutationFailure, NativeMutationResult, NativeNotDispatchedFailure, type NativeObservedApproval, type NativeObservedInteraction, type NativeObservedInteractionsSnapshot, type NativeObservedQuestion, NativeOpenResult, NativeOpenSessionOptions, NativePendingSubmission, NativePermissionCatalog, NativePermissionSelection, NativePlanProjection, NativePolicySide, NativePresetRoster, NativePromptFailure, NativePromptInput, NativePromptPart, NativePromptResolution, NativePromptResolutionOptions, NativePromptResolutionResult, NativePromptResult, NativeQuestionAnswer, NativeQuestionIntent, NativeQuestionItem, NativeQuestionOption, NativeQuestionRequest, NativeQueueAction, NativeReadFailure, NativeReadOptions, type NativeReadPendingInteractionsOptions, NativeReadResult, NativeRejectedFailure, type NativeRespondInteractionOptions, NativeRootHistoryOptions, type NativeScheduleAtInput, type NativeScheduleCatalogEntry, type NativeScheduleCreateInput, type NativeScheduleCreateResult, type NativeScheduleCronInput, type NativeScheduleDailyInput, type NativeScheduleDeliveryLimits, type NativeScheduleDeliveryReceipt, type NativeScheduleDeliveryRecord, type NativeScheduleDeliveryRetentionBounds, type NativeScheduleEditInput, type NativeScheduleEditResult, type NativeScheduleHistoryInput, type NativeScheduleHistoryPage, type NativeScheduleListInput, type NativeScheduleListResult, type NativeScheduleLocalAtInput, type NativeSchedulePatch, type NativeScheduleRecord, type NativeScheduleRunResult, type NativeScheduleSessionCreateSpec, type NativeScheduleTarget, type NativeScheduleTargetRequest, type NativeScheduleTiming, type NativeScheduleWeeklyInput, type NativeScopedMcpEntry, type NativeScopedMcpServer, NativeSession, NativeSessionArchiveResult, NativeSessionChange, NativeSessionConfiguration, NativeSessionEvent, NativeSessionEventEntry, NativeSessionHistoryWindow, NativeSessionInfo, NativeSessionPolicyRead, NativeSessionProjections, NativeSessionQueuedItem, NativeSessionSearchResult, NativeSessionSnapshot, NativeSessionState, NativeSessionSummary, NativeSessionView, NativeSessionWaitResult, NativeSkillDescriptor, NativeStaleFailure, NativeStoredImage, NativeSubagentAllowedModelRoute, NativeSubagentEntry, NativeSubagentModelSelection, NativeSubagentModelSettings, NativeSubagentModelSettingsExpected, NativeSubagentModelSettingsInput, NativeSubagentModelSettingsMutationResult, NativeSubagentSnapshot, NativeTokenUsage, NativeUnavailableFailure, NativeUnknownFailure, NativeUnknownRequestedFailure, NativeUnsupportedFailure, NativeUserQuestionProjection, NativeWaitOptions, NativeWorkspace, NativeWorkspaceCreateResult, NativeWorkspaceRoster, NativeWorkspaceSummary, attachNativeClient };
+export { NATIVE_CLIENT_API_VERSION, NativeAdmissionResult, NativeApprovalOutcome, NativeApprovalRequest, NativeAttachOptions, NativeCancellableReadResult, NativeClient, NativeClientStatus, NativeClosedFailure, NativeCommandAttachment, NativeCommandDescriptor, NativeCommandExecution, NativeCommandInput, NativeCommandOutcome, NativeCommandResult, NativeConfigurationMutationFailure, NativeConfigurationMutationResult, NativeConfigurationUnknownFailure, NativeContextPressure, NativeCreateResult, NativeDarwinKernelIdentity, NativeFailure, NativeFileAttachmentRef, NativeFileBytes, type NativeFileDirectoryEntry, type NativeFileDirectoryListing, type NativeFileListInput, NativeFileReadInput, type NativeForkResult, type NativeForkSessionOptions, type NativeForkSessionValue, NativeHistoryOptions, NativeHistoryPage, NativeHostIdentity, NativeHostKernelIdentity, NativeImageAttachmentRef, type NativeInteractionMode, type NativeInteractionRef, type NativeInteractionRespondResult, NativeJob, NativeJobChunk, NativeJobFollowFrame, NativeJsonValue, type NativeLiveApprovalDecision, NativeLiveChunkEvent, NativeLocalizedText, type NativeMcpAuthorizationReason, type NativeMcpCloseResult, type NativeMcpProbeFailure, type NativeMcpProbeResult, type NativeMcpProbeSuccess, type NativeMcpRestartResult, type NativeMcpServerStatus, type NativeMcpServerView, NativeModelCatalog, NativeModelSelection, NativeModelSelectionProjection, NativeMutationFailure, NativeMutationResult, NativeNotDispatchedFailure, type NativeObservedApproval, type NativeObservedInteraction, type NativeObservedInteractionsSnapshot, type NativeObservedQuestion, NativeOpenResult, NativeOpenSessionOptions, NativePendingSubmission, NativePermissionCatalog, NativePermissionSelection, NativePlanProjection, NativePolicySide, NativePresetRoster, NativePromptFailure, NativePromptInput, NativePromptPart, NativePromptResolution, NativePromptResolutionOptions, NativePromptResolutionResult, NativePromptResult, NativeQuestionAnswer, NativeQuestionIntent, NativeQuestionItem, NativeQuestionOption, NativeQuestionRequest, NativeQueueAction, NativeReadFailure, NativeReadOptions, type NativeReadPendingInteractionsOptions, NativeReadResult, NativeRejectedFailure, NativeRemoteAttachOptions, NativeRemoteClient, NativeRemoteClientStatus, NativeRemoteHostIdentity, type NativeRespondInteractionOptions, NativeRootHistoryOptions, type NativeScheduleAtInput, type NativeScheduleCatalogEntry, type NativeScheduleCreateInput, type NativeScheduleCreateResult, type NativeScheduleCronInput, type NativeScheduleDailyInput, type NativeScheduleDeliveryLimits, type NativeScheduleDeliveryReceipt, type NativeScheduleDeliveryRecord, type NativeScheduleDeliveryRetentionBounds, type NativeScheduleEditInput, type NativeScheduleEditResult, type NativeScheduleHistoryInput, type NativeScheduleHistoryPage, type NativeScheduleListInput, type NativeScheduleListResult, type NativeScheduleLocalAtInput, type NativeSchedulePatch, type NativeScheduleRecord, type NativeScheduleRunResult, type NativeScheduleSessionCreateSpec, type NativeScheduleTarget, type NativeScheduleTargetRequest, type NativeScheduleTiming, type NativeScheduleWeeklyInput, type NativeScopedMcpEntry, type NativeScopedMcpServer, NativeSession, NativeSessionArchiveResult, NativeSessionChange, NativeSessionConfiguration, NativeSessionEvent, NativeSessionEventEntry, NativeSessionHistoryWindow, NativeSessionInfo, NativeSessionPolicyRead, NativeSessionProjections, NativeSessionQueuedItem, NativeSessionSearchArchived, NativeSessionSearchOptions, NativeSessionSearchProgressState, NativeSessionSearchResult, NativeSessionSnapshot, NativeSessionState, NativeSessionSummary, NativeSessionView, NativeSessionWaitResult, NativeSkillDescriptor, NativeStaleFailure, NativeStoredImage, NativeSubagentAllowedModelRoute, NativeSubagentEntry, NativeSubagentModelSelection, NativeSubagentModelSettings, NativeSubagentModelSettingsExpected, NativeSubagentModelSettingsInput, NativeSubagentModelSettingsMutationResult, NativeSubagentSnapshot, NativeTokenUsage, NativeUnavailableFailure, NativeUnknownFailure, NativeUnknownRequestedFailure, NativeUnsupportedFailure, NativeUserQuestionProjection, NativeWaitOptions, NativeWorkspace, NativeWorkspaceCreateResult, NativeWorkspaceEnvironment, NativeWorkspaceEnvironmentCheckResult, NativeWorkspaceEnvironmentResource, NativeWorkspaceRoster, NativeWorkspaceSummary, attachNativeClient, attachRemoteNativeClient, loginNativeRemote, logoutNativeRemote };

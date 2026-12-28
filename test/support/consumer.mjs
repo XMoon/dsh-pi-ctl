@@ -9,7 +9,7 @@ const compactRecordSets = Object.fromEntries(Object.entries(compactFixtures).map
 
 // This is a CLI-composition test double for the external installed SDK and
 // path helpers. It makes no claim about real DSH, wire or process identity.
-export function consumer() {
+export function consumer({ remoteExports = [], localAttach = true } = {}) {
   const root = mkdtempSync(join(parent, 'consumer-'))
   const runtime = join(root, 'runtime', 'node_modules')
   const dshHome = join(root, 'home')
@@ -60,10 +60,55 @@ export function consumer() {
   `)
   mkdirSync(profileDir, { recursive: true })
   writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ dependencies: { '@xmoon76/dsh-pi-tui': '1.0.0' }, dsh: { profile: { bundles: ['@xmoon76/dsh-pi-tui'] } } }))
+  const localAttachExport = localAttach ? 'export ' : ''
+  const remoteAttachSource = remoteExports.includes('attach')
+    ? "export async function attachRemoteNativeClient(opts) { return await attachNativeClientImplementation(opts, 'remote') }"
+    : ''
+  const remoteLoginSource = remoteExports.includes('login') ? `export async function loginNativeRemote(opts) {
+  forwardFixtureIpcSignals()
+  const hasRelogin = Object.hasOwn(opts, 'relogin')
+  const relogin = opts.relogin === true
+  const hasSignal = opts.signal instanceof AbortSignal
+  record('loginNativeRemote', [opts.profile, opts.dshAnchor, process.env.DSH_HOME, opts.baseUrl, relogin, hasRelogin, hasSignal])
+  process.once('exit', () => record('exit.dshHome', [process.env.DSH_HOME ?? null]))
+  if (opts.signal?.aborted) throw Object.assign(new Error('Remote login cancelled'), { code: 'REMOTE_LOGIN_CANCELLED' })
+  if (process.env.FIXTURE_LOGIN === 'wait-abort') {
+    process.stdin.resume()
+    try { if (!opts.signal.aborted) await once(opts.signal, 'abort') } finally { process.stdin.pause() }
+    record('login.aborted', [opts.signal.aborted])
+    throw Object.assign(new Error('Remote login cancelled'), { code: 'REMOTE_LOGIN_CANCELLED' })
+  }
+  if (process.env.FIXTURE_LOGIN === 'wait-input') {
+    await once(process.stdin, 'data')
+    process.stdin.pause()
+  }
+  if (process.env.FIXTURE_LOGIN_ERROR) throw Object.assign(new Error('Remote login fixture failed'), { code: process.env.FIXTURE_LOGIN_ERROR })
+  return { kind: process.env.FIXTURE_LOGIN_KIND === 'already-authenticated' ? 'already-authenticated' : 'persisted', identity: remoteIdentity() }
+}` : ''
+  const remoteLogoutSource = remoteExports.includes('logout') ? `export async function logoutNativeRemote(opts) {
+  forwardFixtureIpcSignals()
+  record('logoutNativeRemote', [opts.profile, opts.dshAnchor, process.env.DSH_HOME, opts.baseUrl, opts.signal instanceof AbortSignal])
+  process.once('exit', () => record('exit.dshHome', [process.env.DSH_HOME ?? null]))
+  if (opts.signal?.aborted) throw Object.assign(new Error('Remote logout cancelled'), { code: 'REMOTE_LOGIN_CANCELLED' })
+  if (process.env.FIXTURE_LOGOUT_ERROR) throw Object.assign(new Error('Remote logout fixture failed'), { code: process.env.FIXTURE_LOGOUT_ERROR })
+  return process.env.FIXTURE_LOGOUT === 'absent' ? 'absent' : 'removed'
+}` : ''
   const sdkDir = pkg(join(profileDir, 'node_modules'), '@xmoon76/dsh-pi-tui', { exports: { './package.json': './package.json', './native-client': './index.mjs' } }, `
     import { appendFileSync } from 'node:fs'
     import { once } from 'node:events'
     const record = (method, args = []) => appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, args }) + '\\n')
+    // Windows child.kill is termination, not a catchable console event.
+    // Exercise the CLI's JS cancellation/receipt contract here; real
+    // console delivery is qualified separately on the installed candidate.
+    // The before-attach discovery path may already own the single IPC forwarder.
+    function forwardFixtureIpcSignals() {
+      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
+        globalThis.__dshPiCtlFixtureIpcSignals = true
+        process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
+        process.channel.unref()
+      }
+    }
+    const remoteIdentity = () => ({ kind: 'remote', scopeId: 'scope', instanceId: 'instance', protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/remote/2', dshVersion: '0.4.0-rc.1', bundleVersion: '0.8.0', buildId: 'fixture-build', hostPlatform: process.env.FIXTURE_HOST_PLATFORM ?? 'linux' })
     const compactRecordSets = ${JSON.stringify(compactRecordSets)}
     const fixtureWaitState = ${JSON.stringify(waitState)}
     const waitPlan = process.env.FIXTURE_WAIT_PLAN ? JSON.parse(process.env.FIXTURE_WAIT_PLAN) : undefined
@@ -167,23 +212,20 @@ export function consumer() {
       return raw.trim() !== '' && Number.isFinite(numeric) ? numeric : raw
     })()
     export const NATIVE_CLIENT_API_VERSION = fixtureApiVersion
-    export async function attachNativeClient(opts) {
-      // Windows child.kill is termination, not a catchable console event.
-      // Exercise the CLI's JS cancellation/receipt contract here; real
-      // console delivery is qualified separately on the installed candidate.
-      // The before-attach discovery path may already own the single IPC forwarder.
-      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
-        globalThis.__dshPiCtlFixtureIpcSignals = true
-        process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
-        process.channel.unref()
-      }
+    async function attachNativeClientImplementation(opts, mode) {
+      forwardFixtureIpcSignals()
       const attachOptions = {}
       if (opts.interactionMode !== undefined) attachOptions.interactionMode = opts.interactionMode
       if (opts.expectedScopeId !== undefined) attachOptions.expectedScopeId = opts.expectedScopeId
       if (opts.expectedInstanceId !== undefined) attachOptions.expectedInstanceId = opts.expectedInstanceId
-      record('attach', Object.keys(attachOptions).length === 0
-        ? [opts.profile, opts.dshAnchor, process.env.DSH_HOME]
-        : [opts.profile, opts.dshAnchor, process.env.DSH_HOME, attachOptions])
+      if (mode === 'remote') {
+        record('attachRemote', [opts.profile, opts.dshAnchor, process.env.DSH_HOME, opts.baseUrl, attachOptions])
+        if (process.env.FIXTURE_REMOTE_ATTACH_ERROR) throw Object.assign(new Error('Remote attach fixture refused'), { code: process.env.FIXTURE_REMOTE_ATTACH_ERROR })
+      } else {
+        record('attach', Object.keys(attachOptions).length === 0
+          ? [opts.profile, opts.dshAnchor, process.env.DSH_HOME]
+          : [opts.profile, opts.dshAnchor, process.env.DSH_HOME, attachOptions])
+      }
       if (opts.onQuestion || opts.onApproval) record('interaction.attach', [Boolean(opts.onQuestion), Boolean(opts.onApproval)])
       const pendingAttach = async () => {
         record('attach.waiting')
@@ -388,7 +430,9 @@ export function consumer() {
         status() {
           if (lateAttach) record('status')
           if (process.env.FIXTURE_STATUS === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_CLIENT_FATAL', message: 'The authenticated Native Client transport failed.' }
-          return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', ...(childCase ? { generationId, sessionAccess: generationId === 1 ? 'current' : 'expired' } : {}), identity: { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
+          return { kind: 'ok', value: { transport: process.env.FIXTURE_TRANSPORT ?? 'connected', ...(childCase ? { generationId, sessionAccess: generationId === 1 ? 'current' : 'expired' } : {}), identity: mode === 'remote'
+            ? remoteIdentity()
+            : { protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/local/3', hostPid: 123, scopeId: 'scope', instanceId: 'instance' } } } },
         async listSessions() {
           if (process.env.FIXTURE_SEARCH_ROSTER === 'unavailable') {
             record('listSessions')
@@ -948,6 +992,10 @@ export function consumer() {
         },
       }
     }
+    ${localAttachExport}async function attachNativeClient(opts) { return await attachNativeClientImplementation(opts, 'local') }
+    ${remoteAttachSource}
+    ${remoteLoginSource}
+    ${remoteLogoutSource}
   `)
   const config = join(root, 'config.toml')
   writeFileSync(config, `profile = ${JSON.stringify(profile)}\ndsh_home = ${JSON.stringify(dshHome)}\ndsh_anchor = ${JSON.stringify(anchor)}\n`)

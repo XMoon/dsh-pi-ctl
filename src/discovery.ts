@@ -225,6 +225,9 @@ export function profileInstallation(environment: Awaited<ReturnType<typeof profi
   return { environment, profileDir, declared, enabled, installation }
 }
 
+export type RemoteSdkFunction = 'attachRemoteNativeClient' | 'loginNativeRemote' | 'logoutNativeRemote'
+export type DiscoveredSdk = Omit<typeof NativeSdk, RemoteSdkFunction> & Partial<Pick<typeof NativeSdk, RemoteSdkFunction>>
+
 export interface Discovery {
   profile: string
   dshHome: string
@@ -234,10 +237,31 @@ export interface Discovery {
   sdkEntry: string
   sdkVersion: string
   apiVersion: 1 | 2
-  sdk: typeof NativeSdk
+  sdk: DiscoveredSdk
 }
 
-export async function discover(config: SelectedConfig, inspected?: ReturnType<typeof profileInstallation>): Promise<Discovery> {
+export function requireRemoteAttach(discovery: Discovery): (typeof NativeSdk)['attachRemoteNativeClient'] {
+  if (discovery.apiVersion !== 2 || typeof discovery.sdk.attachRemoteNativeClient !== 'function') {
+    throw new CliError('CTL_SDK_CAPABILITY', 'Installed Native Client does not support Remote Host attach; Native API 2 with attachRemoteNativeClient is required.', 4)
+  }
+  return discovery.sdk.attachRemoteNativeClient
+}
+
+export function requireRemoteLogin(discovery: Discovery): (typeof NativeSdk)['loginNativeRemote'] {
+  if (discovery.apiVersion !== 2 || typeof discovery.sdk.loginNativeRemote !== 'function') {
+    throw new CliError('CTL_SDK_CAPABILITY', 'Installed Native Client does not support Remote Host login; Native API 2 with loginNativeRemote is required.', 4)
+  }
+  return discovery.sdk.loginNativeRemote
+}
+
+export function requireRemoteLogout(discovery: Discovery): (typeof NativeSdk)['logoutNativeRemote'] {
+  if (discovery.apiVersion !== 2 || typeof discovery.sdk.logoutNativeRemote !== 'function') {
+    throw new CliError('CTL_SDK_CAPABILITY', 'Installed Native Client does not support Remote Host logout; Native API 2 with logoutNativeRemote is required.', 4)
+  }
+  return discovery.sdk.logoutNativeRemote
+}
+
+export async function discover(config: SelectedConfig, inspected?: ReturnType<typeof profileInstallation>, mode: 'native' | 'login' | 'logout' = 'native'): Promise<Discovery> {
   try {
     const runtime = inspected?.environment ?? locateRuntime(config)
     const { dshAnchor, dshVersion } = runtime
@@ -253,9 +277,9 @@ export async function discover(config: SelectedConfig, inspected?: ReturnType<ty
     const sdkEntry = realpathSync(profileRequire.resolve(SDK + '/native-client'))
     const path = relative(dirname(sdkManifest), sdkEntry)
     if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Native Client entry is outside its installed package')
-    const sdk: typeof NativeSdk = await import(pathToFileURL(sdkEntry).href)
+    const sdk = await import(pathToFileURL(sdkEntry).href) as DiscoveredSdk
     const apiVersion: unknown = sdk.NATIVE_CLIENT_API_VERSION
-    if ((apiVersion !== 1 && apiVersion !== 2) || typeof sdk.attachNativeClient !== 'function') {
+    if ((apiVersion !== 1 && apiVersion !== 2) || (mode === 'native' && typeof sdk.attachNativeClient !== 'function')) {
       throw new CliError(
         'CTL_SDK_INCOMPATIBLE',
         'Native commands require Native Client API 1 or 2 and attachNativeClient in the selected Profile',

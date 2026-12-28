@@ -1,4 +1,5 @@
-import type { NativeClient, NativeReadResult } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeReadResult } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeRoot } from './client.js'
 import type { Result } from './output.js'
 
 // One first sample, or a series of whole-set snapshots. No local roster/cache.
@@ -44,7 +45,7 @@ export async function observeSnapshots<T>(
 }
 
 export async function observeJob(
-  client: NativeClient,
+  client: NativeRoot,
   sessionId: string,
   jobId: string,
   from: number | undefined,

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import semver from 'semver'
-import { type Config, saveConfig } from './config.js'
+import { type Config, latestStoredConfig, saveConfig } from './config.js'
 import { launcherNodeVersion, profileEnvironment, profileInstallation, SDK } from './discovery.js'
 import { officialInvocation } from './delegation.js'
 import { chooseLine, selectProfile } from './profiles.js'
@@ -92,7 +92,7 @@ export async function smartInstall(
   if (!options.human && !options.force && plan.historical) return { kind: 'rejected', code: 'CTL_HISTORICAL_REQUIRES_VERSION', message: 'Specify the historical version explicitly or upgrade DSH first.', value }
   if (current.version === plan.target && current.enabled) {
     if (config.profile === undefined && !['cli', 'environment'].includes(config.sources.dsh_home)) {
-      saveConfig(config, { ...config.stored, profile: selected.profile })
+      saveConfig(config, { ...latestStoredConfig(config), profile: selected.profile })
     }
     return { kind: 'ok', value: { ...value, changed: false } }
   }
@@ -130,7 +130,7 @@ export async function smartInstall(
     return { kind: 'accepted-unverified', code: 'CTL_INSTALL_READBACK', message: 'Installer returned success, but installed version or enabled bundle differs.', value: { ...value, observed: verified } }
   }
   if (config.profile === undefined && !['cli', 'environment'].includes(config.sources.dsh_home)) {
-    try { saveConfig(config, { ...config.stored, profile: selected.profile }) }
+    try { saveConfig(config, { ...latestStoredConfig(config), profile: selected.profile }) }
     catch (error) {
       return { kind: 'published-with-error', code: 'CTL_INSTALL_CONFIG_WRITE', message: String(error), value: { ...value, observed: verified, changed: true } }
     }
