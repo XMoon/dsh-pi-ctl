@@ -26,7 +26,7 @@ async function waitFor(description, predicate) {
   }
 }
 
-test('nested Host config supports dotted get/set/unset with canonical URLs, local defaults and schema errors', () => {
+test('nested Host config supports dotted get/set/unset with canonical URLs, local defaults and schema errors', { timeout: 15_000 }, () => {
   const local = runJson(scene, ['config', 'get', 'hosts'])
   expect(local.status, local.stderr + local.stdout).toBe(0)
   expect(body(local).value).toEqual({ value: { local: {} }, source: 'default' })

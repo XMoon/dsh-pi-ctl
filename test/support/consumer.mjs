@@ -65,6 +65,7 @@ export function consumer({ remoteExports = [], localAttach = true } = {}) {
     ? "export async function attachRemoteNativeClient(opts) { return await attachNativeClientImplementation(opts, 'remote') }"
     : ''
   const remoteLoginSource = remoteExports.includes('login') ? `export async function loginNativeRemote(opts) {
+  forwardFixtureIpcSignals()
   const hasRelogin = Object.hasOwn(opts, 'relogin')
   const relogin = opts.relogin === true
   const hasSignal = opts.signal instanceof AbortSignal
@@ -85,6 +86,7 @@ export function consumer({ remoteExports = [], localAttach = true } = {}) {
   return { kind: process.env.FIXTURE_LOGIN_KIND === 'already-authenticated' ? 'already-authenticated' : 'persisted', identity: remoteIdentity() }
 }` : ''
   const remoteLogoutSource = remoteExports.includes('logout') ? `export async function logoutNativeRemote(opts) {
+  forwardFixtureIpcSignals()
   record('logoutNativeRemote', [opts.profile, opts.dshAnchor, process.env.DSH_HOME, opts.baseUrl, opts.signal instanceof AbortSignal])
   process.once('exit', () => record('exit.dshHome', [process.env.DSH_HOME ?? null]))
   if (opts.signal?.aborted) throw Object.assign(new Error('Remote logout cancelled'), { code: 'REMOTE_LOGIN_CANCELLED' })
@@ -95,6 +97,17 @@ export function consumer({ remoteExports = [], localAttach = true } = {}) {
     import { appendFileSync } from 'node:fs'
     import { once } from 'node:events'
     const record = (method, args = []) => appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ method, args }) + '\\n')
+    // Windows child.kill is termination, not a catchable console event.
+    // Exercise the CLI's JS cancellation/receipt contract here; real
+    // console delivery is qualified separately on the installed candidate.
+    // The before-attach discovery path may already own the single IPC forwarder.
+    function forwardFixtureIpcSignals() {
+      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
+        globalThis.__dshPiCtlFixtureIpcSignals = true
+        process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
+        process.channel.unref()
+      }
+    }
     const remoteIdentity = () => ({ kind: 'remote', scopeId: 'scope', instanceId: 'instance', protocol: process.env.FIXTURE_PROTOCOL ?? 'dsh-pi-tui/remote/2', dshVersion: '0.4.0-rc.1', bundleVersion: '0.8.0', buildId: 'fixture-build', hostPlatform: process.env.FIXTURE_HOST_PLATFORM ?? 'linux' })
     const compactRecordSets = ${JSON.stringify(compactRecordSets)}
     const fixtureWaitState = ${JSON.stringify(waitState)}
@@ -200,15 +213,7 @@ export function consumer({ remoteExports = [], localAttach = true } = {}) {
     })()
     export const NATIVE_CLIENT_API_VERSION = fixtureApiVersion
     async function attachNativeClientImplementation(opts, mode) {
-      // Windows child.kill is termination, not a catchable console event.
-      // Exercise the CLI's JS cancellation/receipt contract here; real
-      // console delivery is qualified separately on the installed candidate.
-      // The before-attach discovery path may already own the single IPC forwarder.
-      if (process.channel && !globalThis.__dshPiCtlFixtureIpcSignals) {
-        globalThis.__dshPiCtlFixtureIpcSignals = true
-        process.on('message', signal => { if (signal === 'SIGINT' || signal === 'SIGTERM') process.emit(signal) })
-        process.channel.unref()
-      }
+      forwardFixtureIpcSignals()
       const attachOptions = {}
       if (opts.interactionMode !== undefined) attachOptions.interactionMode = opts.interactionMode
       if (opts.expectedScopeId !== undefined) attachOptions.expectedScopeId = opts.expectedScopeId

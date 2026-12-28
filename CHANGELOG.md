@@ -10,7 +10,7 @@
 - `session search --content` and `--all` handle API 2 `available` and `complete`: `available: false` maps to `unavailable` / `CTL_SEARCH_UNAVAILABLE` (exit 4) instead of an empty result, `--all` retains the successful `metadata` envelope alongside the content outcome, and `available` / `complete` pass through unchanged when search is available. API 1 results without those fields stay unchanged.
 - `schedule create` and `schedule edit` accept API 2 `target.create.workspaceId` (non-empty string) with `target.create.cwd` mutually exclusive; passing both or an empty `workspaceId` exits 2 before attach, and an API 1 Profile rejects `workspaceId` with `CTL_SDK_CAPABILITY` (exit 4) before sending the write.
 - Under DSH `0.4.0-rc.1` / API 2, `job list` reflects the official `observeJobs` scope: it lists only non-attached (detached) Session-owned and unowned jobs; attached foreground jobs are omitted until detach.
-- `types/native-client.d.mts` matches the released PiTUI 0.8.0 SDK declaration byte-for-byte and `types/SOURCE` records the release provenance; README and the bundled Agent Skill document the API 1 / API 2 compatibility and new parameters.
+- `types/native-client.d.mts` matches the PiTUI 0.8.0 SDK declaration from the pinned candidate build byte-for-byte and `types/SOURCE` records the candidate provenance; README and the bundled Agent Skill document the API 1 / API 2 compatibility and new parameters.
 
 ### 简体中文
 
@@ -20,7 +20,7 @@
 - `session search --content` 与 `--all` 适配 API 2 的 `available` 与 `complete`：`available: false` 映射为 `unavailable` / `CTL_SEARCH_UNAVAILABLE`（退出 4）而不是空结果；`--all` 在保留内容结果的同时保留成功的 `metadata`，内容可用时原样透传 `available` / `complete`。没有这些字段的 API 1 结果保持不变。
 - `schedule create` 与 `schedule edit` 支持 API 2 `target.create.workspaceId`（非空字符串），且与 `target.create.cwd` 互斥；同时传入两者或传入空 `workspaceId` 会在 attach 前以退出 2 拒绝；API 1 Profile 会在发出写请求前以 `CTL_SDK_CAPABILITY`（退出 4）拒绝 `workspaceId`。
 - 在 DSH `0.4.0-rc.1` / API 2 下，`job list` 反映官方 `observeJobs` 口径：仅列出非 attached（detached）的 Session-owned 与 unowned jobs，attached foreground job 在 detach 前省略。
-- `types/native-client.d.mts` 与已发布的 PiTUI 0.8.0 SDK 声明逐字节一致，`types/SOURCE` 记录发布来源；README 与内置 Agent Skill 记录 API 1 / API 2 兼容及新参数。
+- `types/native-client.d.mts` 与 Pin 定的 PiTUI 0.8.0 候选构建的 SDK 声明逐字节一致，`types/SOURCE` 记录候选来源；README 与内置 Agent Skill 记录 API 1 / API 2 兼容及新参数。
 
 ## 0.1.3
 
