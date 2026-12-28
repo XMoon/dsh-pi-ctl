@@ -14,7 +14,7 @@
 - `schedule create` and `schedule edit` accept API 2 `target.create.workspaceId` (non-empty string) with `target.create.cwd` mutually exclusive; passing both or an empty `workspaceId` exits 2 before attach, and an API 1 Profile rejects `workspaceId` with `CTL_SDK_CAPABILITY` (exit 4) before sending the write.
 - Under DSH `0.4.0-rc.1` / API 2, `job list` reflects the official `observeJobs` scope: it lists only non-attached (detached) Session-owned and unowned jobs; attached foreground jobs are omitted until detach.
 - The bundled Agent Skill now uses progressive disclosure: a concise `SKILL.md` entry plus domain manuals in `references/*.md` (`skills show --files` lists them and `skills show <relative-file>` reads any listed file). `skills install`/`update`/`uninstall` manage the multi-file directory and a per-file `files` marker, and `skills update` smoothly migrates existing single-file (`digest`/`sha256`) installations without overwriting locally modified copies.
-- `types/native-client.d.mts` matches the PiTUI 0.8.0 SDK declaration from the pinned candidate build byte-for-byte and `types/SOURCE` records the candidate provenance; README and the bundled Agent Skill document the API 1 / API 2 compatibility and new parameters.
+- `types/native-client.d.mts` matches the released PiTUI 0.8.0 SDK declaration byte-for-byte and `types/SOURCE` records the release provenance; README and the bundled Agent Skill document the API 1 / API 2 compatibility and new parameters.
 
 ### 简体中文
 
@@ -28,7 +28,7 @@
 - `schedule create` 与 `schedule edit` 支持 API 2 `target.create.workspaceId`（非空字符串），且与 `target.create.cwd` 互斥；同时传入两者或传入空 `workspaceId` 会在 attach 前以退出 2 拒绝；API 1 Profile 会在发出写请求前以 `CTL_SDK_CAPABILITY`（退出 4）拒绝 `workspaceId`。
 - 在 DSH `0.4.0-rc.1` / API 2 下，`job list` 反映官方 `observeJobs` 口径：仅列出非 attached（detached）的 Session-owned 与 unowned jobs，attached foreground job 在 detach 前省略。
 - 内置 Agent Skill 采用渐进披露拆分：精简的 `SKILL.md` 入口配合 `references/*.md` 按域参考手册（`skills show --files` 列出文件，`skills show <relative-file>` 读取任意已列出文件）。`skills install`/`update`/`uninstall` 托管多文件目录与逐文件 `files` 标记，且 `skills update` 可从既有单文件（`digest`/`sha256`）安装平滑迁移，绝不覆盖本机已修改副本。
-- `types/native-client.d.mts` 与 Pin 定的 PiTUI 0.8.0 候选构建的 SDK 声明逐字节一致，`types/SOURCE` 记录候选来源；README 与内置 Agent Skill 记录 API 1 / API 2 兼容及新参数。
+- `types/native-client.d.mts` 与已发布的 PiTUI 0.8.0 SDK 声明逐字节一致，`types/SOURCE` 记录发布来源；README 与内置 Agent Skill 记录 API 1 / API 2 兼容及新参数。
 
 ## 0.1.3
 

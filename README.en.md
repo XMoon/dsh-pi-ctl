@@ -23,9 +23,12 @@ Host startup, or private Session storage access.
   remain available for older versions independently of Native admission.
   The 0.2.0 `session fork`, `file list`, `interaction`, Schedule/MCP capabilities
   and long-wait behavior require PiTUI 0.7.1; an old SDK missing a method returns
-  `CTL_SDK_CAPABILITY` (exit 4). API-2-only parameters (`file read` / `file list`
-  `--host-id` and schedule `target.create.workspaceId`) are refused with
-  `CTL_SDK_CAPABILITY` (exit 4) before RPC on an API 1 Profile.
+  `CTL_SDK_CAPABILITY` (exit 4). API-2-only capabilities and parameters
+  (`queue resume`, `workspace env update` / `workspace env check`,
+  `file read` / `file list` `--host-id`,
+  `session search` `--archived` / `--expanded` / `--seen` / `--continuation`,
+  and schedule `target.create.workspaceId`)
+  are refused with `CTL_SDK_CAPABILITY` (exit 4) before RPC on an API 1 Profile.
   Remote Host selection requires Native API 2 with the additive
   `attachRemoteNativeClient`, `loginNativeRemote` and `logoutNativeRemote`
   exports, plus a Host advertising the required Remote identity schema.

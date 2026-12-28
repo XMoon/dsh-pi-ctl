@@ -17,8 +17,11 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
   判定 DSH Runtime 与 Host wire 兼容性；不兼容时保留实际错误及非零退出。
   旧版仍可使用官方启动、管理及安装检查入口，不受 Native 准入限制。
   0.2.0 的 `session fork`、`file list`、`interaction`、Schedule/MCP 等能力以及长等待行为需要 PiTUI 0.7.1；
-  旧 SDK 缺少对应方法时返回 `CTL_SDK_CAPABILITY`（退出 4）。仅 API 2 支持的参数
-  （`file read` / `file list` 的 `--host-id` 与 schedule 的 `target.create.workspaceId`）
+  旧 SDK 缺少对应方法时返回 `CTL_SDK_CAPABILITY`（退出 4）。仅 API 2 支持的能力与参数
+  （`queue resume`，`workspace env update` / `workspace env check`，
+  `file read` / `file list` 的 `--host-id`，
+  `session search` 的 `--archived` / `--expanded` / `--seen` / `--continuation`，
+  以及 schedule 的 `target.create.workspaceId`）
   在 API 1 Profile 上发 RPC 前返回 `CTL_SDK_CAPABILITY`（退出 4），不会静默忽略。
   Remote Host 选择要求 Native API 2 及增量的
   `attachRemoteNativeClient`、`loginNativeRemote`、`logoutNativeRemote` 导出，
