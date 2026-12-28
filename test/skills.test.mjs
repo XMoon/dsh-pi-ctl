@@ -73,6 +73,35 @@ function copiedPackage(label = 'candidate') {
   return { pkg, skill: join(pkg, 'skills/dsh-pi-ctl') }
 }
 
+function forgedFixtures(skill) {
+  const hashOf = file => hash(readFileSync(join(skill, file)))
+  const valid = {
+    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion,
+    files: Object.fromEntries(expectedFiles.map(file => [file, hashOf(file)])),
+  }
+  const sk = hashOf('SKILL.md')
+  const variants = [
+    { ...valid, files: { ...valid.files, '../escape.md': sk } },
+    { ...valid, files: { ...valid.files, '/absolute.md': sk } },
+    { ...valid, files: { ...valid.files, 'references/../escape.md': sk } },
+    { ...valid, files: { ...valid.files, 'references\\nested.md': sk } },
+    { ...valid, files: { ...valid.files, 'references//empty.md': sk } },
+    { ...valid, files: { ...valid.files, 'references/.dsh-pi-ctl-install.json': sk } },
+    { ...valid, files: { ...valid.files, 'references/.hidden': sk } },
+    { ...valid, files: { 'references/interaction.md': valid.files['references/interaction.md'] } },
+    { ...valid, files: { ...valid.files, 'SKILL.md': 'a'.repeat(63) } },
+    { ...valid, files: { ...valid.files, 'references/new.md': 'A'.repeat(64) } },
+    { ...valid, files: {} },
+    { ...valid, files: [] },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, digest: 'a'.repeat(64), sha256: 'a'.repeat(64) },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, sha256: sk },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, digest: 'a'.repeat(64) },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, digest: 'z'.repeat(64) },
+    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, sha256: 'A'.repeat(64) },
+  ]
+  return { valid, sk, variants }
+}
+
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-pi-ctl-skills-')))
   home = join(root, 'home')
@@ -86,7 +115,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-test('bundled skill help, raw entry, sorted file listing and reference reads work offline', () => {
+test('bundled skill help and default entry read work offline', () => {
   const help = run(['skills', '--help']).stdout.toString()
   for (const text of ['universal', 'claude-code', '--scope', '--dir', 'update']) expect(help).toContain(text)
   expect(run(['skills', 'show', '--help']).stdout.toString()).toContain('--files')
@@ -94,6 +123,11 @@ test('bundled skill help, raw entry, sorted file listing and reference reads wor
   expect(run(['--config', join(root, 'missing.toml'), 'skills', 'show']).stdout).toEqual(entry)
   expect(run(['skills', 'show', 'SKILL.md']).stdout).toEqual(entry)
   expect(result(['show']).value).toEqual({ path: 'SKILL.md', encoding: 'utf8', data: entry.toString() })
+  expect(result([]).value.items.map(i => i.state)).toEqual(['not-installed', 'not-installed'])
+  expect(readdirSync(home)).toEqual(['.config'])
+})
+
+test('bundled skill lists sorted files and reads every bundled file raw or as JSON', () => {
   expect(result(['show', '--files']).value).toEqual({ name: 'dsh-pi-ctl', files: expectedFiles })
   expect(JSON.parse(run(['skills', 'show', '--files']).stdout.toString()).value.files).toEqual(expectedFiles)
   for (const file of expectedFiles) {
@@ -101,6 +135,9 @@ test('bundled skill help, raw entry, sorted file listing and reference reads wor
     expect(run(['skills', 'show', file]).stdout).toEqual(bytes)
     expect(result(['show', file]).value).toEqual({ path: file, encoding: 'utf8', data: bytes.toString() })
   }
+})
+
+test('rejects invalid skill file requests and paths without stdout', () => {
   const outside = join(root, 'outside-secret')
   write(outside, 'not a bundled file')
   for (const path of [outside, '../package.json', './SKILL.md', 'references/../SKILL.md', 'references\\nested\\guide.md', 'references', 'references/', 'missing.md', '', '/SKILL.md']) {
@@ -110,7 +147,6 @@ test('bundled skill help, raw entry, sorted file listing and reference reads wor
   }
   result(['show', 'SKILL.md', '--files'], 2)
   result(['show', '--agent', 'universal'], 2)
-  expect(result([]).value.items.map(i => i.state)).toEqual(['not-installed', 'not-installed'])
   expect(readdirSync(home)).toEqual(['.config'])
 })
 
@@ -230,9 +266,18 @@ test('migrates legacy v0.1.1 digest and v0.1.2+ sha256 single-file installations
       state: 'not-installed', action: 'uninstalled', previousVersion: actualVersion,
     })
     expect(existsSync(universal)).toBe(false)
+  }
+})
 
+test('refuses to overwrite modified legacy digest and sha256 single-file installations', () => {
+  for (const { kind, version } of [{ kind: 'digest', version: '0.1.1' }, { kind: 'sha256', version: '0.1.3' }]) {
+    const { skill } = copiedPackage(`candidate-modified-${kind}`)
+    const entryBytes = readFileSync(join(skill, 'SKILL.md'))
+    const contentHash = hash(entryBytes)
+    const legacyMarker = kind === 'digest'
+      ? { schema: 1, source: '@xmoon76/dsh-pi-ctl', version, digest: hash(JSON.stringify([['SKILL.md', false, contentHash]])) }
+      : { schema: 1, source: '@xmoon76/dsh-pi-ctl', version, sha256: contentHash }
     // A modified legacy SKILL.md remains modified and is never overwritten.
-    rmSync(universal, { recursive: true, force: true })
     mkdirSync(universal, { recursive: true })
     writeFileSync(join(universal, 'SKILL.md'), Buffer.concat([entryBytes, Buffer.from('\nLocal edit\n')]))
     writeFileSync(join(universal, marker), JSON.stringify(legacyMarker) + '\n')
@@ -247,13 +292,13 @@ test('migrates legacy v0.1.1 digest and v0.1.2+ sha256 single-file installations
   }
 })
 
-test('refuses modified references and structurally unmanaged references content', () => {
-  const { skill } = copiedPackage()
+test('refuses overwriting or uninstalling a modified reference', () => {
+  copiedPackage()
   result(['install', '--agent', 'universal'])
-  const reject = (state, operations = ['install', 'update', 'uninstall']) => {
+  const reject = state => {
     const before = tree(universal)
     expect(result([]).value.items[0].state).toBe(state)
-    for (const operation of operations) {
+    for (const operation of ['install', 'update', 'uninstall']) {
       expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({
         state, action: 'failed', code: 'CTL_SKILL_CONFLICT',
       })
@@ -265,8 +310,21 @@ test('refuses modified references and structurally unmanaged references content'
   writeFileSync(reference, 'user edited reference')
   reject('modified')
   expect(readFileSync(reference, 'utf8')).toBe('user edited reference')
-  writeFileSync(reference, original)
+})
 
+test('refuses unmanaged files and empty directories under references', () => {
+  const { skill } = copiedPackage()
+  result(['install', '--agent', 'universal'])
+  const reject = state => {
+    const before = tree(universal)
+    expect(result([]).value.items[0].state).toBe(state)
+    for (const operation of ['install', 'update', 'uninstall']) {
+      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({
+        state, action: 'failed', code: 'CTL_SKILL_CONFLICT',
+      })
+      expect(tree(universal)).toEqual(before)
+    }
+  }
   const extra = join(universal, 'references/local-notes.md')
   write(extra, 'user notes')
   reject('unmanaged')
@@ -276,7 +334,21 @@ test('refuses modified references and structurally unmanaged references content'
   mkdirSync(empty)
   reject('unmanaged')
   rmSync(empty, { recursive: true })
+})
 
+test('refuses symlinks under references and a deleted managed reference', () => {
+  const { skill } = copiedPackage()
+  result(['install', '--agent', 'universal'])
+  const reject = state => {
+    const before = tree(universal)
+    expect(result([]).value.items[0].state).toBe(state)
+    for (const operation of ['install', 'update', 'uninstall']) {
+      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({
+        state, action: 'failed', code: 'CTL_SKILL_CONFLICT',
+      })
+      expect(tree(universal)).toEqual(before)
+    }
+  }
   const outsideDir = join(root, 'outside-references-link')
   mkdirSync(outsideDir)
   write(join(outsideDir, 'sentinel.txt'), 'external sentinel')
@@ -290,7 +362,10 @@ test('refuses modified references and structurally unmanaged references content'
   rmSync(removed)
   reject('unmanaged')
   writeFileSync(removed, readFileSync(join(skill, 'references/files-and-runtime.md')))
+})
 
+test('keeps executable SKILL.md up-to-date without writing on unchanged update', () => {
+  result(['install', '--agent', 'universal'])
   if (process.platform !== 'win32') {
     chmodSync(join(universal, 'SKILL.md'), 0o755)
     expect(result([]).value.items[0].state).toBe('up-to-date')
@@ -299,36 +374,12 @@ test('refuses modified references and structurally unmanaged references content'
   expect(result(['update']).value.items[0].action).toBe('unchanged')
 })
 
-test('rejects forged, destructive or ambiguous multi-file markers as unmanaged', () => {
+test('rejects forged marker paths, missing SKILL.md and non-UTF-8 markers as unmanaged', () => {
   const { skill } = copiedPackage()
   cpSync(skill, universal, { recursive: true })
-  const hashOf = file => hash(readFileSync(join(skill, file)))
-  const valid = {
-    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion,
-    files: Object.fromEntries(expectedFiles.map(file => [file, hashOf(file)])),
-  }
+  const { valid, variants } = forgedFixtures(skill)
   writeFileSync(join(universal, marker), JSON.stringify(valid) + '\n')
-  const sk = hashOf('SKILL.md')
-  const variants = [
-    { ...valid, files: { ...valid.files, '../escape.md': sk } },
-    { ...valid, files: { ...valid.files, '/absolute.md': sk } },
-    { ...valid, files: { ...valid.files, 'references/../escape.md': sk } },
-    { ...valid, files: { ...valid.files, 'references\\nested.md': sk } },
-    { ...valid, files: { ...valid.files, 'references//empty.md': sk } },
-    { ...valid, files: { ...valid.files, 'references/.dsh-pi-ctl-install.json': sk } },
-    { ...valid, files: { ...valid.files, 'references/.hidden': sk } },
-    { ...valid, files: { 'references/interaction.md': valid.files['references/interaction.md'] } },
-    { ...valid, files: { ...valid.files, 'SKILL.md': 'a'.repeat(63) } },
-    { ...valid, files: { ...valid.files, 'references/new.md': 'A'.repeat(64) } },
-    { ...valid, files: {} },
-    { ...valid, files: [] },
-    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, digest: 'a'.repeat(64), sha256: 'a'.repeat(64) },
-    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, sha256: sk },
-    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, digest: 'a'.repeat(64) },
-    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, digest: 'z'.repeat(64) },
-    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, sha256: 'A'.repeat(64) },
-  ]
-  for (const record of variants) {
+  for (const record of variants.slice(0, 8)) {
     writeFileSync(join(universal, marker), JSON.stringify(record) + '\n')
     expect(result([]).value.items[0].state).toBe('unmanaged')
   }
@@ -336,20 +387,22 @@ test('rejects forged, destructive or ambiguous multi-file markers as unmanaged',
   expect(result([]).value.items[0].state).toBe('unmanaged')
 })
 
+test('rejects malformed marker hashes, file maps and mutually exclusive fields as unmanaged', () => {
+  const { skill } = copiedPackage()
+  cpSync(skill, universal, { recursive: true })
+  const { variants } = forgedFixtures(skill)
+  for (const record of variants.slice(8)) {
+    writeFileSync(join(universal, marker), JSON.stringify(record) + '\n')
+    expect(result([]).value.items[0].state).toBe('unmanaged')
+  }
+})
+
 test('refuses install, update and uninstall writes for representative forged markers', () => {
   const { skill } = copiedPackage()
   cpSync(skill, universal, { recursive: true })
-  const hashOf = file => hash(readFileSync(join(skill, file)))
-  const valid = {
-    schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion,
-    files: Object.fromEntries(expectedFiles.map(file => [file, hashOf(file)])),
-  }
-  const sk = hashOf('SKILL.md')
-  const representatives = [
-    { ...valid, files: { ...valid.files, '../escape.md': sk } },
-    { ...valid, files: { 'references/interaction.md': valid.files['references/interaction.md'] } },
-    { schema: 1, source: '@xmoon76/dsh-pi-ctl', version: actualVersion, files: valid.files, sha256: sk },
-  ]
+  const { variants } = forgedFixtures(skill)
+  // Out-of-bounds path, missing SKILL.md, and mutually exclusive files + sha256.
+  const representatives = [variants[0], variants[7], variants[13]]
   for (const record of representatives) {
     writeFileSync(join(universal, marker), JSON.stringify(record) + '\n')
     const before = tree(universal)
@@ -362,14 +415,39 @@ test('refuses install, update and uninstall writes for representative forged mar
   }
 })
 
-test('rejects invalid bundled skill trees with CTL_SKILL_BUNDLE', () => {
+test('rejects symlinked, hidden or marker-bearing bundled skill trees with CTL_SKILL_BUNDLE', () => {
   const cases = [
     ['symlink', (skill, outsideDir) => symlinkSync(outsideDir, join(skill, 'references/link'), process.platform === 'win32' ? 'junction' : 'dir')],
     ['hidden', skill => write(join(skill, '.hidden'), 'hidden')],
     ['marker', skill => write(join(skill, marker), '{}')],
+  ]
+  rejectInvalidBundles(cases)
+})
+
+test('rejects non-UTF-8 or SKILL.md-less bundled skill trees with CTL_SKILL_BUNDLE', () => {
+  rejectInvalidBundles([
     ['non-utf8', skill => write(join(skill, 'references/bad.md'), Buffer.from([0xff, 0xfe]))],
     ['missing-skill', skill => rmSync(join(skill, 'SKILL.md'))],
-  ]
+  ])
+})
+
+test('rejects a symlinked bundled skill root with CTL_SKILL_BUNDLE', () => {
+  const { skill } = copiedPackage('candidate-bundle-root-link')
+  const outsideDir = join(root, 'outside-bundle-root')
+  write(join(outsideDir, 'SKILL.md'), 'external sentinel')
+  write(join(outsideDir, 'references/guide.md'), 'external reference')
+  rmSync(skill, { recursive: true })
+  symlinkSync(outsideDir, skill, process.platform === 'win32' ? 'junction' : 'dir')
+  const before = tree(outsideDir)
+  for (const args of [['show', '--files'], ['install', '--agent', 'universal'], []]) {
+    expect(result(args, 4)).toMatchObject({ kind: 'error', code: 'CTL_SKILL_BUNDLE' })
+  }
+  expect(tree(outsideDir)).toEqual(before)
+  expect(lstatSync(skill).isSymbolicLink()).toBe(true)
+  expect(existsSync(universal)).toBe(false)
+})
+
+function rejectInvalidBundles(cases) {
   for (const [index, [name, mutate]] of cases.entries()) {
     const { skill } = copiedPackage(`candidate-bundle-${index}`)
     const outsideDir = join(root, `outside-bundle-${index}`)
@@ -381,16 +459,18 @@ test('rejects invalid bundled skill trees with CTL_SKILL_BUNDLE', () => {
     }
     expect(readFileSync(join(outsideDir, 'sentinel.txt'), 'utf8')).toBe('external sentinel')
   }
-})
+}
 
-test('requires explicit mutation targets outside a TTY and isolates user, project and custom scopes', () => {
+test('requires explicit mutation targets outside a TTY', () => {
   for (const args of [ ['install'], ['uninstall'], ['install', '--agent', 'codex'], ['install', '--dir', 'custom', '--scope', 'user'], ['install', '--dir', 'custom', '--agent', 'universal'], ['install', '--scope', 'global'], ['install', '--scope', 'project', '--agent', 'universal'] ]) result(args, 2)
   run(['skills', 'install'], 2)
   expect(result(['update']).value.items.every(i => i.action === 'skipped')).toBe(true)
   expect(result(['update', '--agent', 'universal'], 1).value.items[0].state).toBe('not-installed')
   expect(result(['uninstall', '--agent', 'universal']).value.items[0].action).toBe('unchanged')
   expect(readdirSync(home)).toEqual(['.config'])
+})
 
+test('isolates user, project and custom skill scopes', () => {
   const project = join(root, 'project')
   const nested = join(project, 'src/deep')
   mkdirSync(nested, { recursive: true })
@@ -440,10 +520,8 @@ test('deduplicates explicitly configured roots that resolve to the same real dir
   expect(result(['update']).value.items[0].action).toBe('unchanged')
 })
 
-test('refuses to overwrite or uninstall locally modified or structurally unmanaged skill contents and preserves neighboring skills', () => {
+test('refuses locally modified or unmanaged SKILL.md content and keeps executable mode up-to-date', () => {
   result(['install', '--agent', 'universal'])
-  const neighbor = join(dirname(universal), 'other/SKILL.md')
-  write(neighbor, 'neighbor')
   const path = join(universal, 'SKILL.md')
   const original = readFileSync(path)
   const record = readFileSync(join(universal, marker))
@@ -467,8 +545,26 @@ test('refuses to overwrite or uninstall locally modified or structurally unmanag
     expect(result([]).value.items[0].state).toBe('up-to-date')
     chmodSync(path, 0o644)
   }
+})
+
+test('refuses missing SKILL.md and preserves neighboring skills on uninstall', () => {
+  result(['install', '--agent', 'universal'])
+  const neighbor = join(dirname(universal), 'other/SKILL.md')
+  write(neighbor, 'neighbor')
+  const path = join(universal, 'SKILL.md')
+  const original = readFileSync(path)
+  const record = readFileSync(join(universal, marker))
+  const reject = state => {
+    const before = contents(universal)
+    expect(result([]).value.items[0].state).toBe(state)
+    for (const operation of ['install', 'update', 'uninstall']) {
+      expect(result([operation, '--agent', 'universal'], 1).value.items[0]).toMatchObject({ state, action: 'failed' })
+      expect(contents(universal)).toEqual(before)
+      expect(readFileSync(join(universal, marker))).toEqual(record)
+    }
+  }
   rmSync(path)
-  reject('unmanaged', ['install', 'update', 'uninstall'])
+  reject('unmanaged')
   write(path, original)
   expect(result(['uninstall', '--agent', 'universal']).value.items[0]).toMatchObject({ action: 'uninstalled', state: 'not-installed' })
   expect(result(['uninstall', '--agent', 'universal']).value.items[0].action).toBe('unchanged')
@@ -496,13 +592,21 @@ test('does not claim unmanaged, damaged-record or linked skill directories', () 
   symlinkSync(outside, universal, process.platform === 'win32' ? 'junction' : 'dir')
   reject()
   expect(readFileSync(join(outside, 'SKILL.md'), 'utf8')).toBe('external sentinel')
-  rmSync(universal)
+})
+
+test('does not claim damaged installed markers or symlinks inside a managed skill tree', () => {
+  const outside = join(root, 'outside-skill')
+  write(join(outside, 'SKILL.md'), 'external sentinel')
   result(['install', '--agent', 'universal'])
   const recordPath = join(universal, marker)
   const valid = readFileSync(recordPath)
   const invalid = Buffer.from(valid)
   invalid[invalid.indexOf(Buffer.from(actualVersion))] = 255
   write(recordPath, invalid)
+  const reject = () => {
+    expect(result(['--agent', 'universal']).value.items[0].state).toBe('unmanaged')
+    expect(result(['update', '--agent', 'universal'], 1).value.items[0].action).toBe('failed')
+  }
   reject()
   expect(readFileSync(recordPath)).toEqual(invalid)
   write(recordPath, valid)
