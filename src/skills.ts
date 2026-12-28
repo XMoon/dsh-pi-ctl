@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,8 +11,7 @@ const name = 'dsh-pi-ctl'
 const source = '@xmoon76/dsh-pi-ctl'
 const marker = '.dsh-pi-ctl-install.json'
 const skillFile = 'SKILL.md'
-const bundleRoot = fileURLToPath(new URL('../skills/dsh-pi-ctl/', import.meta.url))
-const bundlePath = join(bundleRoot, skillFile)
+const bundleRoot = fileURLToPath(new URL('../skills/dsh-pi-ctl', import.meta.url))
 const agents = ['universal', 'claude-code'] as const
 type Agent = typeof agents[number]
 type Operation = 'status' | 'install' | 'update' | 'uninstall'
@@ -21,32 +20,80 @@ type Action = 'installed' | 'updated' | 'uninstalled' | 'unchanged' | 'skipped' 
 export type SkillOptions = { agent?: string[]; scope?: string; dir?: string }
 type Target = { agent: Agent | 'custom'; scope: 'user' | 'project' | 'custom'; path: string }
 type Item = Target & { state: State; installedVersion?: string; action?: Action; code?: string; message?: string }
-type RecordFile = { schema: 1; source: typeof source; version: string; sha256: string }
-type MarkerRecord = { version: string; sha256: string } | { version: string; digest: string }
+type BundleFile = { path: string; bytes: Buffer; text: string; sha256: string }
+type Bundle = { files: BundleFile[]; byPath: Map<string, BundleFile> }
+type RecordFile = { schema: 1; source: typeof source; version: string; files: Record<string, string> }
+type MarkerRecord =
+  | { kind: 'digest'; version: string; digest: string }
+  | { kind: 'sha256'; version: string; sha256: string }
+  | { kind: 'files'; version: string; files: Map<string, string> }
+type Inspection = { item: Item; record?: MarkerRecord }
 
 const sha = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
+const lexical = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0
 
-function bundle(): { bytes: Buffer; text: string } {
-  try {
-    const bytes = readFileSync(bundlePath)
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-    return { bytes, text }
-  } catch (error) {
-    throw new CliError('CTL_SKILL_BUNDLE', `Invalid bundled skill: ${messageOf(error)}`)
+function bundleError(message: string): CliError {
+  return new CliError('CTL_SKILL_BUNDLE', `Invalid bundled skill: ${message}`)
+}
+
+function bundle(): Bundle {
+  const files: BundleFile[] = []
+  const visit = (dir: string, prefix: string): void => {
+    let names: string[]
+    try { names = readdirSync(dir) } catch (error) { throw bundleError(messageOf(error)) }
+    for (const entry of names) {
+      const rel = prefix ? `${prefix}/${entry}` : entry
+      if (entry === marker) throw bundleError(`unexpected installation marker ${rel}.`)
+      if (entry === '.' || entry === '..' || entry.startsWith('.') || entry.includes('\\') || entry.includes('\0')) {
+        throw bundleError(`unsupported entry ${rel}.`)
+      }
+      const path = join(dir, entry)
+      let stat: Stats
+      try { stat = lstatSync(path) } catch (error) { throw bundleError(messageOf(error)) }
+      if (stat.isSymbolicLink()) throw bundleError(`symbolic link ${rel}.`)
+      if (stat.isDirectory()) { visit(path, rel); continue }
+      if (!stat.isFile()) throw bundleError(`not a regular file or directory: ${rel}.`)
+      let bytes: Buffer
+      let text: string
+      try {
+        bytes = readFileSync(path)
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+      } catch (error) {
+        throw bundleError(`${rel}: ${messageOf(error)}`)
+      }
+      files.push({ path: rel, bytes, text, sha256: sha(bytes) })
+    }
   }
+  try {
+    const root = lstatSync(bundleRoot, { throwIfNoEntry: false })
+    if (root?.isSymbolicLink()) throw bundleError('skill directory is a symbolic link.')
+    if (!root?.isDirectory()) throw bundleError('missing skill directory.')
+    visit(bundleRoot, '')
+  } catch (error) {
+    if (error instanceof CliError && error.code === 'CTL_SKILL_BUNDLE') throw error
+    throw bundleError(messageOf(error))
+  }
+  files.sort((a, b) => lexical(a.path, b.path))
+  if (!files.some(file => file.path === skillFile)) throw bundleError(`missing ${skillFile}.`)
+  return { files, byPath: new Map(files.map(file => [file.path, file])) }
+}
+
+function isSafeRelativePath(path: string): boolean {
+  if (path === '' || path === marker || path.includes('\\') || path.includes('\0')) return false
+  const parts = path.split('/')
+  return parts.every(part => part !== '' && part !== '.' && part !== '..' && !part.startsWith('.') && part !== marker)
 }
 
 export function showSkill(path: string | undefined, list: boolean, json: boolean): Result | string {
   if (list && path !== undefined) throw inputError('Choose a file or --files, not both.')
-  const { text } = bundle()
-  if (list) return { kind: 'ok', value: { name, files: [skillFile] } }
+  const bundled = bundle()
+  if (list) return { kind: 'ok', value: { name, files: bundled.files.map(file => file.path) } }
   const requested = path ?? skillFile
-  if (requested.includes('\\') || requested.includes('\0') || requested.split('/').some(part => part === '' || part === '.' || part === '..')) {
-    throw inputError('Expected a relative file path from skills show --files.')
-  }
-  if (requested !== skillFile) throw inputError(`No bundled skill file: ${requested}. Use skills show --files.`)
-  if (json) return { kind: 'ok', value: { path: requested, encoding: 'utf8', data: text } }
-  return text
+  if (!isSafeRelativePath(requested)) throw inputError('Expected a relative file path from skills show --files.')
+  const file = bundled.byPath.get(requested)
+  if (!file) throw inputError(`No bundled skill file: ${requested}. Use skills show --files.`)
+  if (json) return { kind: 'ok', value: { path: requested, encoding: 'utf8', data: file.text } }
+  return file.text
 }
 
 function projectRoot(): string {
@@ -99,44 +146,95 @@ async function targets(options: SkillOptions, operation: Operation, allowInterac
   throw new CliError('CTL_SELECTION_CANCELLED', 'No skill target selected.', 2)
 }
 
+const hex64 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const plainObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
 function readRecord(path: string): MarkerRecord | undefined {
   const stat = lstatSync(path, { throwIfNoEntry: false })
   if (!stat?.isFile()) return undefined
   let value: unknown
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path))) } catch { return undefined }
-  if (typeof value !== 'object' || value === null) return undefined
-  const record = value as Partial<RecordFile>
-  if (record.schema !== 1 || record.source !== source || typeof record.version !== 'string' || !record.version) return undefined
-  const sha256 = typeof record.sha256 === 'string' && /^[a-f0-9]{64}$/.test(record.sha256)
-  const digest = typeof (record as { digest?: unknown }).digest === 'string' && /^[a-f0-9]{64}$/.test((record as { digest: string }).digest)
-  if (sha256 === digest) return undefined
-  return sha256 ? { version: record.version, sha256: record.sha256! } : { version: record.version, digest: (record as { digest: string }).digest }
+  if (!plainObject(value)) return undefined
+  if (value.schema !== 1 || value.source !== source || typeof value.version !== 'string' || !value.version) return undefined
+  const hasDigest = Object.hasOwn(value, 'digest')
+  const hasSha256 = Object.hasOwn(value, 'sha256')
+  const hasFiles = Object.hasOwn(value, 'files')
+  if (Number(hasDigest) + Number(hasSha256) + Number(hasFiles) !== 1) return undefined
+  if (hasDigest) return hex64(value.digest) ? { kind: 'digest', version: value.version, digest: value.digest } : undefined
+  if (hasSha256) return hex64(value.sha256) ? { kind: 'sha256', version: value.version, sha256: value.sha256 } : undefined
+  if (!plainObject(value.files)) return undefined
+  const entries = Object.entries(value.files)
+  if (entries.length === 0) return undefined
+  const files = new Map<string, string>()
+  for (const [filePath, hash] of entries) {
+    if (!isSafeRelativePath(filePath) || !hex64(hash)) return undefined
+    files.set(filePath, hash)
+  }
+  if (!files.has(skillFile)) return undefined
+  return { kind: 'files', version: value.version, files }
+}
+
+function managedFiles(record: MarkerRecord): string[] {
+  return record.kind === 'files' ? [...record.files.keys()].sort(lexical) : [skillFile]
 }
 
 function errorItem(target: Target, error: unknown): Item {
   return { ...target, state: 'error', code: codeOf(error) ?? 'CTL_SKILL_IO', message: messageOf(error) }
 }
 
-function inspect(target: Target, current: string): Item {
+function inspect(target: Target, current: Bundle): Inspection {
   try {
     const stat = lstatSync(target.path, { throwIfNoEntry: false })
-    if (!stat) return { ...target, state: 'not-installed' }
-    if (!stat.isDirectory()) return { ...target, state: 'unmanaged' }
+    if (!stat) return { item: { ...target, state: 'not-installed' } }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return { item: { ...target, state: 'unmanaged' } }
     const record = readRecord(join(target.path, marker))
-    if (!record) return { ...target, state: 'unmanaged' }
-    const entries = readdirSync(target.path)
-    if (entries.some(entry => entry !== skillFile && entry !== marker)) return { ...target, state: 'unmanaged' }
-    const skill = join(target.path, skillFile)
-    const skillStat = lstatSync(skill, { throwIfNoEntry: false })
-    if (!skillStat?.isFile()) return { ...target, state: 'unmanaged' }
-    const bytes = readFileSync(skill)
-    const actual = sha(bytes)
-    const recordedDigest = 'sha256' in record ? record.sha256 : record.digest
-    const currentDigest = 'sha256' in record ? actual : sha(JSON.stringify([[skillFile, Boolean(skillStat.mode & 0o111), actual]]))
-    const state = currentDigest !== recordedDigest ? 'modified' : actual === current ? 'up-to-date' : 'outdated'
-    return { ...target, state, installedVersion: record.version }
+    if (!record) return { item: { ...target, state: 'unmanaged' } }
+    const managed = managedFiles(record)
+    const managedSet = new Set(managed)
+    const requiredDirs = new Set<string>()
+    for (const rel of managed) {
+      const parts = rel.split('/')
+      for (let index = 1; index < parts.length; index++) requiredDirs.add(parts.slice(0, index).join('/'))
+    }
+    const found = new Map<string, Stats>()
+    const walk = (dir: string, prefix: string): boolean => {
+      for (const entry of readdirSync(dir).sort(lexical)) {
+        const rel = prefix ? `${prefix}/${entry}` : entry
+        if (rel === marker) continue
+        const path = join(dir, entry)
+        const entryStat = lstatSync(path)
+        if (entryStat.isSymbolicLink()) return false
+        if (entryStat.isDirectory()) {
+          if (!requiredDirs.has(rel) || !walk(path, rel)) return false
+        } else if (entryStat.isFile()) {
+          if (!managedSet.has(rel)) return false
+          found.set(rel, entryStat)
+        } else return false
+      }
+      return true
+    }
+    if (!walk(target.path, '') || managed.some(rel => !found.has(rel))) return { item: { ...target, state: 'unmanaged' } }
+    const hashes = new Map<string, string>()
+    let modified = false
+    for (const rel of managed) {
+      const entryStat = found.get(rel)!
+      const actual = sha(readFileSync(managedPath(target.path, rel)))
+      hashes.set(rel, actual)
+      if (record.kind === 'files') {
+        if (actual !== record.files.get(rel)) modified = true
+      } else if (record.kind === 'sha256') {
+        if (actual !== record.sha256) modified = true
+      } else if (sha(JSON.stringify([[skillFile, Boolean(entryStat.mode & 0o111), actual]])) !== record.digest) {
+        modified = true
+      }
+      if (modified) break
+    }
+    if (modified) return { item: { ...target, state: 'modified', installedVersion: record.version }, record }
+    const upToDate = managed.length === current.files.length
+      && managed.every(rel => hashes.get(rel) === current.byPath.get(rel)?.sha256)
+    return { item: { ...target, state: upToDate ? 'up-to-date' : 'outdated', installedVersion: record.version }, record }
   } catch (error) {
-    return errorItem(target, error)
+    return { item: errorItem(target, error) }
   }
 }
 
@@ -150,21 +248,48 @@ function atomicWrite(path: string, data: string | Buffer): void {
   }
 }
 
-function change(target: Target, operation: Exclude<Operation, 'status'>, bytes: Buffer, record: RecordFile, signal: AbortSignal): Action {
+function managedPath(root: string, rel: string): string {
+  return join(root, ...rel.split('/'))
+}
+
+// Deepest directories first, for safe bottom-up rmdir.
+function directoryPaths(filePaths: string[]): string[] {
+  const dirs = new Set<string>()
+  for (const rel of filePaths) {
+    const parts = rel.split('/')
+    for (let index = 1; index < parts.length; index++) dirs.add(parts.slice(0, index).join('/'))
+  }
+  return [...dirs].sort((a, b) => (b.split('/').length - a.split('/').length) || lexical(b, a))
+}
+
+function change(target: Target, operation: Exclude<Operation, 'status'>, current: Bundle, record: RecordFile, previous: MarkerRecord | undefined, signal: AbortSignal): Action {
   if (signal.aborted) throw inputError('Interrupted before skill change.')
-  const skill = join(target.path, skillFile)
   const recordPath = join(target.path, marker)
   if (operation === 'uninstall') {
-    unlinkSync(skill)
+    const managed = previous ? managedFiles(previous) : []
+    for (const rel of managed) unlinkSync(managedPath(target.path, rel))
     unlinkSync(recordPath)
+    for (const dir of directoryPaths(managed)) rmdirSync(managedPath(target.path, dir))
     rmdirSync(target.path)
     return 'uninstalled'
   }
+  const newPaths = current.files.map(file => file.path)
+  const newSet = new Set(newPaths)
   if (operation === 'install') {
     mkdirSync(dirname(target.path), { recursive: true })
     mkdirSync(target.path)
   }
-  atomicWrite(skill, bytes)
+  for (const dir of directoryPaths(newPaths).reverse()) mkdirSync(managedPath(target.path, dir), { recursive: true })
+  for (const file of current.files) atomicWrite(managedPath(target.path, file.path), file.bytes)
+  if (operation === 'update' && previous) {
+    for (const rel of managedFiles(previous)) {
+      if (!newSet.has(rel)) unlinkSync(managedPath(target.path, rel))
+    }
+    const newDirs = new Set(directoryPaths(newPaths))
+    for (const dir of directoryPaths(managedFiles(previous))) {
+      if (!newDirs.has(dir)) rmdirSync(managedPath(target.path, dir))
+    }
+  }
   atomicWrite(recordPath, JSON.stringify(record) + '\n')
   return operation === 'install' ? 'installed' : 'updated'
 }
@@ -179,9 +304,8 @@ function inside(root: string, path: string): boolean {
 }
 
 export async function manageSkills(operation: Operation, options: SkillOptions, version: string, allowInteractive: boolean, signal: AbortSignal): Promise<Result> {
-  const { bytes } = bundle()
-  const current = sha(bytes)
-  const record: RecordFile = { schema: 1, source, version, sha256: current }
+  const current = bundle()
+  const record: RecordFile = { schema: 1, source, version, files: Object.fromEntries(current.files.map(file => [file.path, file.sha256])) }
   const selected = await targets(options, operation, allowInteractive, signal)
   const actualBundle = realpathSync(bundleRoot)
   const items: Item[] = []
@@ -200,7 +324,8 @@ export async function manageSkills(operation: Operation, options: SkillOptions, 
     }
     if (seen.has(target.path)) continue
     seen.add(target.path)
-    const item = inspect(target, current)
+    const inspected = inspect(target, current)
+    const item = inspected.item
     if (operation === 'status') { report(item, item.state === 'error' ? 4 : 0); continue }
     if (item.state === 'error') { report({ ...item, action: 'failed' }, 4); continue }
     if (item.state === 'modified' || item.state === 'unmanaged') {
@@ -219,7 +344,7 @@ export async function manageSkills(operation: Operation, options: SkillOptions, 
       continue
     }
     try {
-      const action = change(target, operation, bytes, record, signal)
+      const action = change(target, operation, current, record, inspected.record, signal)
       if (operation === 'uninstall') {
         report({ ...item, state: 'not-installed', action, ...(item.installedVersion === undefined ? {} : { previousVersion: item.installedVersion }) })
       } else {
