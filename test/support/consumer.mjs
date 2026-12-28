@@ -449,12 +449,14 @@ export function consumer({ remoteExports = [], localAttach = true } = {}) {
             { sessionId: 'three', cwd: '/host/project', running: false, agentAvailable: false },
           ] : [{ sessionId: 'one', running: false, agentAvailable: false }])
         },
-        searchSessions: process.env.FIXTURE_SEARCH === 'missing' ? undefined : async function(query) {
-          record('searchSessions', [query])
+        searchSessions: process.env.FIXTURE_SEARCH === 'missing' ? undefined : async function(query, options = {}) {
+          const { signal, ...rest } = options
+          record('searchSessions', Object.keys(rest).length > 0 ? [query, rest, signal instanceof AbortSignal] : [query])
           if (process.env.FIXTURE_SEARCH === 'disabled') return { kind: 'unavailable', code: 'gateway/internal', message: 'Index disabled' }
           if (fixtureApiVersion === 1) return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false } }
-          if (process.env.FIXTURE_SEARCH === 'unavailable-flag') return { kind: 'ok', value: { items: [], hasMore: false, available: false, complete: true } }
-          return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false, available: true, complete: process.env.FIXTURE_SEARCH !== 'incomplete' } }
+          const progress = process.env.FIXTURE_SEARCH_PROGRESS === undefined ? {} : { progressState: process.env.FIXTURE_SEARCH_PROGRESS }
+          if (process.env.FIXTURE_SEARCH === 'unavailable-flag') return { kind: 'ok', value: { items: [], hasMore: false, available: false, complete: true, ...progress } }
+          return { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: query }], hasMore: false, available: true, complete: process.env.FIXTURE_SEARCH !== 'incomplete', ...progress } }
         },
         async readSessionInfo(id, options) { return readChild('readSessionInfo', childCase ? [id, options?.signal instanceof AbortSignal] : [id], { sessionId: id }) },
         async readFile(id, { signal, ...input }) {
@@ -619,14 +621,39 @@ export function consumer({ remoteExports = [], localAttach = true } = {}) {
           }
           const archivedSessionIds = process.env.FIXTURE_ARCHIVED_CREATE
             ? ['old', process.env.FIXTURE_ARCHIVED_CREATE] : ['old']
-          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? 'Project Cabinet' : 'Project', sessionIds: process.env.FIXTURE_OBSERVATION ? ['two', 'old', 'one'] : ['one'] }], archivedSessionIds, pinnedSessionIds: ['one'] })
+          const workspaceEnv = process.env.FIXTURE_WORKSPACE_ENV === '1'
+            ? { environmentId: 'env-ws', additionalPaths: ['/host/extra-a', '/host/extra-b'] } : {}
+          return success('listWorkspaces', [], { items: [{ workspaceId: 'ws', path: '/host/project', title: process.env.FIXTURE_SEARCH_ROSTER === 'metadata' ? 'Project Cabinet' : 'Project', sessionIds: process.env.FIXTURE_OBSERVATION ? ['two', 'old', 'one'] : ['one'], ...workspaceEnv }], archivedSessionIds, pinnedSessionIds: ['one'] })
         },
         async createWorkspace(path) {
           record('createWorkspace', [path])
           if (process.env.FIXTURE_WORKSPACE === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
           if (process.env.FIXTURE_WORKSPACE === 'rejected') return { kind: 'rejected', code: 'workspace/path-invalid', message: 'Invalid path' }
-          return { kind: 'committed', value: { workspace: { workspaceId: 'ws', path, title: 'Project' }, created: process.env.FIXTURE_WORKSPACE !== 'existing' } }
+          const workspaceEnv = process.env.FIXTURE_WORKSPACE_ENV === '1' ? { environmentId: 'env-ws' } : {}
+          return { kind: 'committed', value: { workspace: { workspaceId: 'ws', path, title: 'Project', ...workspaceEnv }, created: process.env.FIXTURE_WORKSPACE !== 'existing' } }
         },
+        ...(fixtureApiVersion === 1 && process.env.FIXTURE_WORKSPACE_ENV_METHODS !== 'force-present'
+          || ['missing', 'missing-update'].includes(process.env.FIXTURE_WORKSPACE_ENV_METHODS) ? {} : {
+          async updateWorkspaceEnvironment(environmentId, resources) {
+            record('updateWorkspaceEnvironment', [environmentId, resources])
+            const mode = process.env.FIXTURE_WORKSPACE_ENV_RESULT
+            if (mode === 'rejected') return { kind: 'rejected', code: 'workspace/environment-invalid', message: 'Environment update refused' }
+            if (mode === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+            if (mode === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'Environment unavailable' }
+            return { kind: 'committed', value: { environmentId, resources } }
+          },
+        }),
+        ...(fixtureApiVersion === 1 && process.env.FIXTURE_WORKSPACE_ENV_METHODS !== 'force-present'
+          || ['missing', 'missing-check'].includes(process.env.FIXTURE_WORKSPACE_ENV_METHODS) ? {} : {
+          async checkWorkspaceEnvironmentResources(resources, { signal } = {}) {
+            record('checkWorkspaceEnvironmentResources', [resources, signal instanceof AbortSignal])
+            const mode = process.env.FIXTURE_WORKSPACE_ENV_RESULT
+            if (mode === 'rejected') return { kind: 'rejected', code: 'workspace/environment-invalid', message: 'Environment check refused' }
+            if (mode === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+            if (mode === 'unavailable') return { kind: 'unavailable', code: 'NATIVE_WORKSPACE_UNAVAILABLE', message: 'Environment unavailable' }
+            return { kind: 'ok', value: { unavailable: resources.filter(resource => resource.path === '.' || resource.path.includes('missing')) } }
+          },
+        }),
         async createSession(input) {
           record('createSession', [input])
           if (process.env.FIXTURE_CREATE === 'rejected-after-input') {
@@ -854,6 +881,15 @@ export function consumer({ remoteExports = [], localAttach = true } = {}) {
                 ? { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
                 : { kind: 'accepted', value: undefined }
             },
+            ...(process.env.FIXTURE_RESUME_QUEUE === 'missing' || fixtureApiVersion === 1 ? {} : {
+              async resumeQueue() {
+                record('resumeQueue', [])
+                const mode = process.env.FIXTURE_RESUME_QUEUE
+                if (mode === 'rejected') return { kind: 'rejected', code: 'session/agent-busy', message: 'Agent is busy' }
+                if (mode === 'unknown') return { kind: 'unknown', code: 'gateway/internal', message: 'Reply lost' }
+                return { kind: 'accepted', value: undefined }
+              },
+            }),
             observeSubagents(listener) {
               record('observeSubagents', childArgs(id))
               if (childCase) {

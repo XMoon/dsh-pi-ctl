@@ -93,9 +93,9 @@ dsh-pi-ctl --json mcp list
 
 Local `doctor --json` reports observed `value.nativeCapabilities.baseline`
 and `apiVersion` (`1` or `2`; Native API 1 for PiTUI 0.6.0–0.7.x, Native API 2 for
-PiTUI 0.8.0+), plus the 5 root feature probes `features["session.search.content"]` / `features["session.fork"]` /
-`features["file.list"]` / `features["mcp.manager"]` / `features["schedule"]`. `sdk-present` only means the root method
-exists (for `mcp.manager`, all three root MCP methods; for `schedule`, all eight Schedule root methods); it is not Host readiness or proof that the index or a Host operation is available. `doctor` does not open a Session and does not probe owned-handle capabilities such as live-query interaction methods; the actual invocation adjudicates those and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. Respect the actual operation result; `sdk-missing` or `not-verified` is not authorization to install, upgrade, or substitute a different operation. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and create a member Session.
+PiTUI 0.8.0+), plus the 6 root feature probes `features["session.search.content"]` / `features["session.fork"]` /
+`features["file.list"]` / `features["mcp.manager"]` / `features["schedule"]` / `features["workspace.environment"]`.
+`sdk-present` only means the root method exists (for `mcp.manager`, all three root MCP methods; for `schedule`, all eight Schedule root methods; for `workspace.environment`, `apiVersion >= 2` and both `updateWorkspaceEnvironment` and `checkWorkspaceEnvironmentResources` root methods); it is not Host readiness or proof that the index or a Host operation is available. `doctor` does not open a Session and does not probe owned-handle capabilities such as live-query interaction methods or `queue resume`'s `resumeQueue`; the actual invocation adjudicates those and returns `CTL_SDK_CAPABILITY` (exit 4) when the SDK lacks the method. Respect the actual operation result; `sdk-missing` or `not-verified` is not authorization to install, upgrade, or substitute a different operation. For a known absolute Host path, use `session create --cwd` to create or reuse its Workspace and create a member Session.
 `value.nativeCapabilities.remoteAttach` separately reports `sdk-present`,
 `sdk-missing` or `not-verified` for `attachRemoteNativeClient`, and
 `value.hostTarget` reports the resolved target. `doctor` reports the selected
@@ -110,10 +110,17 @@ Default search matches Session ID/title/cwd and member Workspace name/path
 without the content index. Use `--content` for indexed message content;
 `--all` returns separate result envelopes at `value.metadata` and
 `value.content`, with a nonzero exit if either fails. On Native API 2,
-`--content` passes through `available` and `complete`, and `available: false`
+`--content` passes through `available`, `complete` and `progressState`
+(omitted when absent), and `available: false`
 maps to `unavailable` / `CTL_SEARCH_UNAVAILABLE` (exit 4), never an empty
 result; `--all` keeps a successful `value.metadata` envelope when content is
 unavailable, and API 1 results without those fields stay unchanged.
+Content search accepts API 2 `--archived <exclude|include|only>`, `--expanded`,
+repeatable `--seen <id>` and `--continuation`; they require `--content` or `--all`
+(exit 2 before attach without either), and under `--all` apply only to the content
+leg. On API 1 any of them returns `unsupported` / `CTL_SDK_CAPABILITY` (exit 4)
+without calling `searchSessions`, while `--all` still preserves successful
+`value.metadata`; plain `--content`/`--all` stay unchanged on both APIs.
 
 ### Choose the right observation
 
@@ -407,9 +414,21 @@ methods return `CTL_SDK_CAPABILITY` (exit 4). `doctor` exposes `features["schedu
 `workspace list [--path <host-path>] [--no-sessions]` includes membership and global archive/pin sets.
 `--path` is validated before attach as a Host absolute path and compared by exact string to
 `item.path` (no resolve, case-fold, stat, or normalization; no match gives `items: []`).
-`--no-sessions` projects each item to `{workspaceId, path, title, sessionCount}` while keeping
-`archivedSessionIds` and `pinnedSessionIds` verbatim.
-`workspace create /absolute/host/path`;
+`--no-sessions` projects each item to `{workspaceId, path, title, sessionCount}`, preserving
+optional `environmentId` and `additionalPaths` when supplied by the Host and omitting both
+keys when absent, while keeping `archivedSessionIds` and `pinnedSessionIds` verbatim.
+`workspace create /absolute/host/path` preserves optional `environmentId` when supplied;
+`workspace env update <environment-id> <paths...>` replaces a saved environment directory
+list via official `updateWorkspaceEnvironment` (first path is main directory; id and paths
+must be nonempty; Local validates before attach and Remote validates after authenticated
+Host selection under the Workspace Host-path rules; paths are forwarded verbatim without
+Client stat/resolve/dedup; API 1 or a missing method returns `CTL_SDK_CAPABILITY` exit 4;
+`committed` 0, `rejected` 1, `unknown` 3 without retry).
+`workspace env check [paths...]` passively checks unavailable candidates via official
+`checkWorkspaceEnvironmentResources`, accepts an empty list (`resources: []` sent to the
+Host) and relative candidate paths such as `.` with no local/Remote absolute-path
+rejection, and returns `value.unavailable` verbatim; API 1 or a missing method returns
+`CTL_SDK_CAPABILITY` (exit 4).
 `session create --workspace ID` or
 `session create --cwd /absolute/host/path` (optional `--preset ID`, `--id ID`, `--title TEXT`).
 On Windows x64 use native absolute Host paths (e.g. `C:/work/project`).
@@ -450,6 +469,11 @@ Use `queue list ID` for passive queue state, then edit/remove/steer by actual
 queue item id, not rpcId. Recheck state after admission.
 Edit only currently queued text-only items; refuse attachment-bearing,
 nonqueued, missing or unreadable items. This is not a CAS.
+`queue resume ID` resumes a stopped pending inbox via official `resumeQueue`
+(admission only, not completion) as an archive-gated owned-handle write: archived
+Sessions are refused (`CTL_SESSION_ARCHIVED`, exit 1), API 1 or a missing
+`resumeQueue` returns `CTL_SDK_CAPABILITY` (exit 4), and `unknown` exits 3 without
+retry; it has no `--parent`.
 `job list ID` includes Session-owned and unowned jobs only. Under DSH
 `0.4.0-rc.1` / Native API 2, `observeJobs` omits attached foreground jobs and
 lists only non-attached (detached) Session-owned and unowned jobs; attached

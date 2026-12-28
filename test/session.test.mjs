@@ -334,6 +334,115 @@ test('all search keeps independent metadata and content results and reports inco
   expect(methods()).toHaveLength(15)
 })
 
+test('content search forwards API 2 filter and continuation options on --content and only to the content leg of --all', () => {
+  const options = { archived: 'only', expanded: true, seen: ['s1', 's2'], continuation: true }
+  const content = run(['search', 'needle', '--content', '--archived', 'only', '--expanded', '--seen', 's1', '--seen', 's2', '--continuation'])
+  expect(content.status, content.stdout + content.stderr).toBe(0)
+  expect(body(content)).toEqual({ kind: 'ok', value: {
+    items: [{ sessionId: 'one', snippet: 'needle' }], hasMore: false, available: true, complete: true,
+  } })
+  expect(scene.calls().filter(row => row.method === 'searchSessions').map(row => row.args))
+    .toEqual([['needle', options, true]])
+  const start = scene.calls().length
+  const all = run(['search', ' BUILD ', '--all', '--archived', 'include', '--seen', 's1'], { FIXTURE_SEARCH_ROSTER: 'metadata' })
+  expect(all.status, all.stdout + all.stderr).toBe(0)
+  expect(body(all)).toMatchObject({ kind: 'ok', value: {
+    metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+    content: { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: ' BUILD ' }], hasMore: false, available: true, complete: true } },
+  } })
+  expect(scene.calls().slice(start).map(row => row.method))
+    .toEqual(['attach', 'listSessions', 'listWorkspaces', 'searchSessions', 'close'])
+  expect(scene.calls().slice(start).find(row => row.method === 'searchSessions').args)
+    .toEqual([' BUILD ', { archived: 'include', seen: ['s1'] }, true])
+})
+
+test('content search passes through API 2 progressState on available and unavailable envelopes', () => {
+  for (const progress of ['indexing', 'settled', 'failed']) {
+    const ok = run(['search', 'marker', '--content'], { FIXTURE_SEARCH_PROGRESS: progress })
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0)
+    expect(body(ok).value).toMatchObject({ available: true, complete: true, progressState: progress })
+    const unavailable = run(['search', ' BUILD ', '--all'], {
+      FIXTURE_SEARCH_PROGRESS: progress, FIXTURE_SEARCH_ROSTER: 'metadata', FIXTURE_SEARCH: 'unavailable-flag',
+    })
+    expect(unavailable.status, unavailable.stdout + unavailable.stderr).toBe(4)
+    expect(body(unavailable)).toMatchObject({
+      kind: 'unavailable', code: 'CTL_SEARCH_UNAVAILABLE',
+      value: {
+        metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+        content: {
+          kind: 'unavailable', code: 'CTL_SEARCH_UNAVAILABLE',
+          value: { items: [], hasMore: false, available: false, complete: true, progressState: progress },
+        },
+      },
+    })
+  }
+  const omitted = run(['search', 'marker', '--content'])
+  expect(omitted.status, omitted.stdout + omitted.stderr).toBe(0)
+  expect(body(omitted).value).not.toHaveProperty('progressState')
+})
+
+test('search content options reject missing mode, invalid archive mode or empty seen ids before attach', () => {
+  for (const args of [
+    ['search', 'q', '--archived', 'include'],
+    ['search', 'q', '--expanded'],
+    ['search', 'q', '--seen', 's1'],
+    ['search', 'q', '--continuation'],
+    ['search', 'q', '--content', '--archived', 'all'],
+    ['search', 'q', '--content', '--seen', ''],
+    ['search', 'q', '--all', '--archived', 'ALL'],
+  ]) {
+    const result = run(args)
+    expect(result.status, args.join(' ')).toBe(2)
+    expect(body(result)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('API 1 rejects content search filter and continuation options before RPC while --all preserves metadata', () => {
+  for (const flags of [
+    ['--archived', 'include'],
+    ['--expanded'],
+    ['--seen', 's1'],
+    ['--continuation'],
+  ]) {
+    const startContent = scene.calls().length
+    const content = run(['search', 'marker', '--content', ...flags], { FIXTURE_API_VERSION: '1' })
+    expect(content.status, flags.join(' ')).toBe(4)
+    expect(body(content)).toMatchObject({ kind: 'unsupported', code: 'CTL_SDK_CAPABILITY' })
+    expect(scene.calls().slice(startContent).map(row => row.method)).toEqual(['attach', 'close'])
+    const startAll = scene.calls().length
+    const all = run(['search', ' BUILD ', '--all', ...flags], { FIXTURE_API_VERSION: '1', FIXTURE_SEARCH_ROSTER: 'metadata' })
+    expect(all.status, flags.join(' ')).toBe(4)
+    expect(body(all)).toMatchObject({
+      kind: 'unsupported', code: 'CTL_SDK_CAPABILITY',
+      value: {
+        metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+        content: { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY' },
+      },
+    })
+    expect(scene.calls().slice(startAll).map(row => row.method))
+      .toEqual(['attach', 'listSessions', 'listWorkspaces', 'close'])
+  }
+  const startPlain = scene.calls().length
+  const plainContent = run(['search', 'marker', '--content'], { FIXTURE_API_VERSION: '1' })
+  expect(plainContent.status, plainContent.stdout + plainContent.stderr).toBe(0)
+  expect(body(plainContent)).toEqual({ kind: 'ok', value: { items: [{ sessionId: 'one', snippet: 'marker' }], hasMore: false } })
+  expect(scene.calls().slice(startPlain).find(row => row.method === 'searchSessions').args).toEqual(['marker'])
+  const startPlainAll = scene.calls().length
+  const plainAll = run(['search', ' BUILD ', '--all'], { FIXTURE_API_VERSION: '1', FIXTURE_SEARCH_ROSTER: 'metadata' })
+  expect(plainAll.status, plainAll.stdout + plainAll.stderr).toBe(0)
+  expect(body(plainAll)).toMatchObject({
+    kind: 'ok',
+    value: {
+      metadata: { kind: 'ok', value: { items: [{ sessionId: 'one', title: 'Build Release' }] } },
+      content: { kind: 'ok', value: { items: [{ sessionId: 'one', snippet: ' BUILD ' }], hasMore: false } },
+    },
+  })
+  expect(scene.calls().slice(startPlainAll).map(row => row.method))
+    .toEqual(['attach', 'listSessions', 'listWorkspaces', 'searchSessions', 'close'])
+  expect(scene.calls().slice(startPlainAll).find(row => row.method === 'searchSessions').args).toEqual([' BUILD '])
+})
+
 test('wait keeps the official stopping reason and output and maps distinct exits', () => {
   for (const [reason, code] of [['idle', 0], ['timeout', 5], ['input-required', 6]]) {
     const result = run(['wait', 'one', '--timeout-ms', '20', '--after-seq', '-1', '--max-messages', '1'], { FIXTURE_WAIT: reason })

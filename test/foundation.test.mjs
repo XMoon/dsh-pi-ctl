@@ -93,6 +93,14 @@ test('completion follows registered commands and options without crossing delega
     ['an', ['interaction'], 'answer'],
     ['ap', ['interaction'], 'approve'],
     ['--wai', ['interaction', 'list', 'one'], '--wait-ms'],
+    ['re', ['queue'], 'resume'],
+    ['en', ['workspace'], 'env'],
+    ['up', ['workspace', 'env'], 'update'],
+    ['ch', ['workspace', 'env'], 'check'],
+    ['--arc', ['session', 'search', 'q'], '--archived'],
+    ['--exp', ['session', 'search', 'q'], '--expanded'],
+    ['--see', ['session', 'search', 'q'], '--seen'],
+    ['--conti', ['session', 'search', 'q'], '--continuation'],
   ]) expect(query('bash', prefix, ...words), JSON.stringify(words)).toContain(candidate)
   for (const words of [
     ['--profile'], ['--profile', '='], ['session', 'send', 'id', '--attachment'],
@@ -214,6 +222,30 @@ test('doctor reports schedule present only when all eight Schedule root methods 
     expect(JSON.parse(result.stdout)).toMatchObject({
       kind: 'ok', value: { nativeCapabilities: { baseline: 'admitted', features: { schedule: 'sdk-missing' } } },
     })
+  }
+})
+
+test('doctor reports workspace.environment only on API 2 when both environment root methods exist', () => {
+  const feature = env => {
+    const result = scene.run(['--config', scene.config, '--json', 'doctor'], env)
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    return JSON.parse(result.stdout).value.nativeCapabilities.features['workspace.environment']
+  }
+  expect(feature({})).toBe('sdk-present')
+  for (const env of [
+    { FIXTURE_WORKSPACE_ENV_METHODS: 'missing-update' },
+    { FIXTURE_WORKSPACE_ENV_METHODS: 'missing-check' },
+    { FIXTURE_WORKSPACE_ENV_METHODS: 'missing' },
+    { FIXTURE_API_VERSION: '1' },
+    { FIXTURE_API_VERSION: '1', FIXTURE_WORKSPACE_ENV_METHODS: 'force-present' },
+  ]) expect(feature(env), JSON.stringify(env)).toBe('sdk-missing')
+  for (const env of [
+    { FIXTURE_HOST: 'absent' },
+    { FIXTURE_API_VERSION: '3' },
+  ]) {
+    const result = scene.run(['--config', scene.config, '--json', 'doctor'], env)
+    expect(result.status, result.stdout + result.stderr).toBe(4)
+    expect(JSON.parse(result.stdout).value.nativeCapabilities.features['workspace.environment']).toBe('not-verified')
   }
 })
 

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute, posix, win32 } from 'node:path'
 import { addAbortSignal } from 'node:stream'
 import { text as streamText } from 'node:stream/consumers'
-import type { NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions, NativeWorkspaceRoster, NativeScheduleTargetRequest } from '@xmoon76/dsh-pi-tui/native-client'
+import type { NativeSession, NativeHistoryOptions, NativeSessionConfiguration, NativePromptPart, NativeSubagentModelSettings, NativeSubagentAllowedModelRoute, NativeCancellableReadResult, NativeSessionSummary, NativeNotDispatchedFailure, NativeSubagentSnapshot, NativePromptResult, NativeOpenSessionOptions, NativeWorkspaceRoster, NativeScheduleTargetRequest, NativeWorkspaceEnvironmentResource, NativeSessionSearchArchived, NativeSessionSearchOptions } from '@xmoon76/dsh-pi-tui/native-client'
 import { applyConfigSet, applyConfigUnset, configPath, configValue, configView, loadConfig, resolveCredentialTarget, resolveHostTarget, saveConfig, type Config, type GlobalOptions, type HostTarget } from './config.js'
 import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
@@ -85,21 +85,25 @@ function output(result: Result): void {
 
 type Action = (client: NativeRoot, status: NativeRootStatus, discovery: Discovery) => Promise<Result>
 async function executeCommand(action: Action, canSelect: boolean, lifetime: AbortSignal,
-  attachOptions?: AttachOptions, pathInput?: HostPathInput): Promise<Result> {
+  attachOptions?: AttachOptions, pathInput?: HostPathInput | readonly HostPathInput[]): Promise<Result> {
   const options = program.opts<GlobalOptions>()
   const loaded = loadConfig(options)
   const target = resolveHostTarget(loaded)
-  if (pathInput !== undefined && target.kind === 'local') hostPath(pathInput.value)
+  const pathInputs = pathInput === undefined ? [] : Array.isArray(pathInput) ? pathInput : [pathInput]
+  if (target.kind === 'local') for (const entry of pathInputs) hostPath(entry.value)
   const config = await selectProfile(loaded, canSelect && !streaming && interactive(Boolean(options.json)), lifetime)
   lifetime.throwIfAborted()
   const found = await discover(config)
   lifetime.throwIfAborted()
   return withClient(found, target, lifetime, async (client, status) => {
-    if (pathInput !== undefined && target.kind === 'remote') validateRemoteHostPath(remoteHostPlatform(status), pathInput)
+    if (pathInputs.length > 0 && target.kind === 'remote') {
+      const platform = remoteHostPlatform(status)
+      for (const entry of pathInputs) validateRemoteHostPath(platform, entry)
+    }
     return action(client, status, found)
   }, cleanupFailure, attachOptions)
 }
-async function runCommand(action: Action, canSelect = true, attachOptions?: AttachOptions, pathInput?: HostPathInput): Promise<void> {
+async function runCommand(action: Action, canSelect = true, attachOptions?: AttachOptions, pathInput?: HostPathInput | readonly HostPathInput[]): Promise<void> {
   output(await executeCommand(action, canSelect, controller.signal, attachOptions, pathInput))
 }
 
@@ -119,9 +123,10 @@ async function localDoctor(): Promise<void> {
       'file.list': 'sdk-present' | 'sdk-missing' | 'not-verified'
       'mcp.manager': 'sdk-present' | 'sdk-missing' | 'not-verified'
       schedule: 'sdk-present' | 'sdk-missing' | 'not-verified'
+      'workspace.environment': 'sdk-present' | 'sdk-missing' | 'not-verified'
     }
   } = { baseline: 'not-verified', remoteAttach: 'not-verified', features: {
-    'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified',
+    'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified', 'workspace.environment': 'not-verified',
   } }
   const facts: Record<string, unknown> = {
     configPath: config.configPath, profile: config.profile ?? null, nodeVersion: process.versions.node, nativeCapabilities,
@@ -156,6 +161,9 @@ async function localDoctor(): Promise<void> {
         && typeof client.probeMcpServer === 'function'
         && typeof client.restartMcpServer === 'function' ? 'sdk-present' : 'sdk-missing'
       nativeCapabilities.features.schedule = scheduleMethods.every(method => typeof client[method] === 'function') ? 'sdk-present' : 'sdk-missing'
+      nativeCapabilities.features['workspace.environment'] = found.apiVersion >= 2
+        && typeof client.updateWorkspaceEnvironment === 'function'
+        && typeof client.checkWorkspaceEnvironmentResources === 'function' ? 'sdk-present' : 'sdk-missing'
       return status
     }, cleanupFailure)
     output({ kind: 'ok', value: { ...facts, host: status } })
@@ -788,9 +796,29 @@ function unsupportedCapability(method: string): Result {
 function unsupportedLiveInteraction(): Result {
   return { kind: 'unsupported', code: 'CTL_SDK_CAPABILITY', message: 'Installed Native Client does not support live-query interactions' }
 }
-async function searchContent(client: NativeRoot, query: string): Promise<Result> {
+function searchArchived(value: string): NativeSessionSearchArchived {
+  if (value === 'exclude' || value === 'include' || value === 'only') return value
+  throw inputError(`Expected --archived to be exclude, include, or only, got ${JSON.stringify(value)}`)
+}
+function collectSeen(value: string, previous: string[]): string[] {
+  nonempty(value, '--seen Session id')
+  return [...previous, value]
+}
+async function searchContent(
+  client: NativeRoot,
+  discovery: Discovery,
+  query: string,
+  options: Omit<NativeSessionSearchOptions, 'signal'>,
+): Promise<Result> {
   if (typeof client.searchSessions !== 'function') return unsupportedCapability('searchSessions')
-  const result = await client.searchSessions(query, { signal })
+  if (discovery.apiVersion < 2 && Object.keys(options).length > 0) {
+    return {
+      kind: 'unsupported',
+      code: 'CTL_SDK_CAPABILITY',
+      message: 'Installed Native Client API 1 does not support content search filter or continuation options; Native API 2 is required.',
+    }
+  }
+  const result = await client.searchSessions(query, Object.keys(options).length > 0 ? { ...options, signal } : { signal })
   if (result.kind === 'ok' && result.value.available === false) {
     return {
       kind: 'unavailable',
@@ -805,13 +833,25 @@ async function searchContent(client: NativeRoot, query: string): Promise<Result>
 session.command('search <query>').description('Search Session metadata (no content index required)')
   .addOption(new Option('--content', 'Search indexed message content only').conflicts('all'))
   .addOption(new Option('--all', 'Search metadata and indexed content separately').conflicts('content'))
-  .action(async (query: string, opts: { content?: boolean; all?: boolean }) => {
+  .option('--archived <mode>', 'Content search archive filter: exclude, include (default), or only (API 2; requires --content or --all)', searchArchived)
+  .option('--expanded', 'Request the larger official bounded content search window (API 2; requires --content or --all)')
+  .option('--seen <id>', 'Skip a previously returned Session id when paging content search (repeatable; API 2; requires --content or --all)', collectSeen, [])
+  .option('--continuation', 'Continue an existing content search without a new discovery sweep (API 2; requires --content or --all)')
+  .action(async (query: string, opts: { content?: boolean; all?: boolean; archived?: NativeSessionSearchArchived; expanded?: boolean; seen: string[]; continuation?: boolean }) => {
     nonempty(query, 'query')
-    await runCommand(async client => {
-      if (opts.content) return searchContent(client, query)
+    const hasContentOptions = opts.archived !== undefined || opts.expanded === true || opts.seen.length > 0 || opts.continuation === true
+    if (hasContentOptions && !opts.content && !opts.all) throw inputError('--archived, --expanded, --seen and --continuation require --content or --all')
+    const contentOptions: Omit<NativeSessionSearchOptions, 'signal'> = {
+      ...(opts.archived === undefined ? {} : { archived: opts.archived }),
+      ...(opts.expanded === true ? { expanded: true } : {}),
+      ...(opts.seen.length > 0 ? { seen: [...opts.seen] } : {}),
+      ...(opts.continuation === true ? { continuation: true } : {}),
+    }
+    await runCommand(async (client, _status, discovery) => {
+      if (opts.content) return searchContent(client, discovery, query, contentOptions)
       const metadata = await searchMetadata(client, query)
       if (!opts.all) return metadata
-      const content = signal.aborted ? notDispatched() : await searchContent(client, query)
+      const content = signal.aborted ? notDispatched() : await searchContent(client, discovery, query, contentOptions)
       const outcome = metadata.kind !== 'ok' ? metadata : content
       return { ...outcome, value: { metadata, content } }
     })
@@ -850,6 +890,17 @@ for (const kind of ['remove', 'steer'] as const) {
       }))
     })
 }
+queue.command('resume <id>').description('Resume a stopped pending inbox on an idle Agent (admission only)')
+  .action(async (id: string) => {
+    nonempty(id, 'Session id')
+    await runCommand((client, _status, discovery) => {
+      if (discovery.apiVersion < 2) return Promise.resolve(unsupportedCapability('resumeQueue'))
+      return ownedWrite(client, id, handle => {
+        if (typeof handle.resumeQueue !== 'function') return Promise.resolve(unsupportedCapability('resumeQueue'))
+        return invoke(client, () => handle.resumeQueue())
+      })
+    })
+  })
 const job = program.command('job').description('Observe Session-owned and unowned Jobs')
 job.command('list <id>').description('Read one official whole-set Job roster')
   .action(async (id: string) => {
@@ -1061,7 +1112,14 @@ workspace.command('list').description('Read Workspaces, membership and global ar
       return { kind: 'ok', value: {
         ...roster,
         items: noSessions
-          ? items.map(item => ({ workspaceId: item.workspaceId, path: item.path, title: item.title, sessionCount: item.sessionIds.length }))
+          ? items.map(item => ({
+            workspaceId: item.workspaceId,
+            path: item.path,
+            title: item.title,
+            ...(item.environmentId === undefined ? {} : { environmentId: item.environmentId }),
+            ...(item.additionalPaths === undefined ? {} : { additionalPaths: item.additionalPaths }),
+            sessionCount: item.sessionIds.length,
+          }))
           : items,
       } }
     }, true, undefined, path === undefined ? undefined : { value: path, class: 'workspace' })
@@ -1071,6 +1129,37 @@ workspace.command('create <path>').description('Create a Workspace at an absolut
     await runCommand(client => {
       return invoke(client, () => client.createWorkspace(path))
     }, true, undefined, { value: path, class: 'workspace' })
+  })
+function nonemptyHostPath(value: string): string {
+  if (!value.trim() || value.includes('\0')) throw inputError('Directory path must not be empty or contain NUL bytes')
+  return value
+}
+const workspaceEnv = workspace.command('env').description('Update or check Host Workspace environment directories')
+workspaceEnv.command('update <environment-id> <paths...>')
+  .description('Replace a saved environment directory list (first path is main directory)')
+  .action(async (environmentId: string, paths: string[]) => {
+    nonempty(environmentId, 'environment id')
+    if (paths.length === 0) throw inputError('At least one Host directory path is required')
+    const validated = paths.map(nonemptyHostPath)
+    const resources: NativeWorkspaceEnvironmentResource[] = validated.map(path => ({ kind: 'dir', path }))
+    await runCommand(async (client, _status, discovery) => {
+      if (discovery.apiVersion < 2 || typeof client.updateWorkspaceEnvironment !== 'function') {
+        return unsupportedCapability('updateWorkspaceEnvironment')
+      }
+      return invoke(client, () => client.updateWorkspaceEnvironment(environmentId, resources))
+    }, true, undefined, validated.map(value => ({ value, class: 'workspace' as const })))
+  })
+workspaceEnv.command('check [paths...]')
+  .description('Check which candidate Host directory paths are currently unavailable')
+  .action(async (paths: string[]) => {
+    const validated = paths.map(nonemptyHostPath)
+    const resources: NativeWorkspaceEnvironmentResource[] = validated.map(path => ({ kind: 'dir', path }))
+    await runCommand(async (client, _status, discovery) => {
+      if (discovery.apiVersion < 2 || typeof client.checkWorkspaceEnvironmentResources !== 'function') {
+        return unsupportedCapability('checkWorkspaceEnvironmentResources')
+      }
+      return client.checkWorkspaceEnvironmentResources(resources, { signal })
+    })
   })
 session.command('info <id>').description('Read passive Session metadata')
   .option('--parent <id>', parentOption)

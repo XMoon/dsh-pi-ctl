@@ -584,6 +584,77 @@ test('Remote Host platform decides path classes after authenticated selection an
   }
 })
 
+test('Remote Hosts route workspace env, queue resume and content search options with Host-platform path rules', () => {
+  writeBase(scene, '[hosts.lab]\nurl = "https://lab.example/"\n')
+  const resources = paths => paths.map(path => ({ kind: 'dir', path }))
+  const startUpdate = scene.calls().length
+  const updated = runJson(scene, ['--host', 'lab', 'workspace', 'env', 'update', 'env-ws', '/host/a', '/host/b'])
+  expect(updated.status, updated.stdout + updated.stderr).toBe(0)
+  expect(body(updated)).toEqual({ kind: 'committed', value: {
+    environmentId: 'env-ws', resources: resources(['/host/a', '/host/b']),
+  } })
+  expect(methods(scene.calls().slice(startUpdate))).toEqual(['attachRemote', 'updateWorkspaceEnvironment', 'close'])
+  expect(scene.calls().slice(startUpdate).find(row => row.method === 'updateWorkspaceEnvironment').args)
+    .toEqual(['env-ws', resources(['/host/a', '/host/b'])])
+  const startInvalid = scene.calls().length
+  const invalid = runJson(scene, ['--host', 'lab', 'workspace', 'env', 'update', 'env-ws', '/host/a', 'relative'])
+  expect(invalid.status, invalid.stdout + invalid.stderr).toBe(2)
+  expect(body(invalid)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+  expect(methods(scene.calls().slice(startInvalid))).toEqual(['attachRemote', 'close'])
+  expect(scene.calls().slice(startInvalid).some(row => row.method === 'updateWorkspaceEnvironment')).toBe(false)
+  expect(scene.calls().some(row => row.method === 'attach')).toBe(false)
+
+  const startCheck = scene.calls().length
+  const checked = runJson(scene, ['--host', 'lab', 'workspace', 'env', 'check', '.'])
+  expect(checked.status, checked.stdout + checked.stderr).toBe(0)
+  expect(body(checked)).toEqual({ kind: 'ok', value: { unavailable: [{ kind: 'dir', path: '.' }] } })
+  expect(methods(scene.calls().slice(startCheck))).toEqual(['attachRemote', 'checkWorkspaceEnvironmentResources', 'close'])
+  expect(scene.calls().slice(startCheck).find(row => row.method === 'checkWorkspaceEnvironmentResources').args)
+    .toEqual([[{ kind: 'dir', path: '.' }], true])
+  expect(scene.calls().some(row => row.method === 'attach')).toBe(false)
+
+  const startResume = scene.calls().length
+  const resumed = runJson(scene, ['--host', 'lab', 'queue', 'resume', 'one'])
+  expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0)
+  expect(body(resumed)).toEqual({ kind: 'accepted' })
+  expect(methods(scene.calls().slice(startResume)))
+    .toEqual(['attachRemote', 'listWorkspaces', 'openSession', 'resumeQueue', 'session.close', 'close'])
+  expect(scene.calls().some(row => row.method === 'attach')).toBe(false)
+
+  const startSearch = scene.calls().length
+  const searched = runJson(scene, ['--host', 'lab', 'session', 'search', 'needle', '--content', '--archived', 'only', '--seen', 's1', '--continuation'])
+  expect(searched.status, searched.stdout + searched.stderr).toBe(0)
+  expect(body(searched).value).toMatchObject({ available: true, complete: true })
+  expect(methods(scene.calls().slice(startSearch))).toEqual(['attachRemote', 'searchSessions', 'close'])
+  expect(scene.calls().slice(startSearch).find(row => row.method === 'searchSessions').args)
+    .toEqual(['needle', { archived: 'only', seen: ['s1'], continuation: true }, true])
+  expect(scene.calls().some(row => row.method === 'attach')).toBe(false)
+
+  const win = remoteScene()
+  try {
+    writeBase(win, '[hosts.lab]\nurl = "https://lab.example/"\n')
+    const env = { FIXTURE_HOST_PLATFORM: 'win32' }
+    for (const path of ['C:\\work\\a', '\\\\server\\share\\b']) {
+      const start = win.calls().length
+      const result = runJson(win, ['--host', 'lab', 'workspace', 'env', 'update', 'env-ws', path], env)
+      expect(result.status, result.stdout + result.stderr).toBe(0)
+      expect(win.calls().slice(start).find(row => row.method === 'updateWorkspaceEnvironment').args)
+        .toEqual(['env-ws', resources([path])])
+    }
+    for (const path of ['\\rooted', '/rooted', 'relative']) {
+      const start = win.calls().length
+      const result = runJson(win, ['--host', 'lab', 'workspace', 'env', 'update', 'env-ws', path], env)
+      expect(result.status, path).toBe(2)
+      expect(body(result)).toMatchObject({ kind: 'error', code: 'CTL_INVALID_INPUT' })
+      expect(methods(win.calls().slice(start))).toEqual(['attachRemote', 'close'])
+      expect(win.calls().slice(start).some(row => row.method === 'updateWorkspaceEnvironment')).toBe(false)
+    }
+    expect(win.calls().some(row => row.method === 'attach')).toBe(false)
+  } finally {
+    win.close()
+  }
+})
+
 test('remote pending and late attaches close once, restore DSH_HOME and preserve interrupted exit', async () => {
   writeFileSync(scene.config, `profile = ${JSON.stringify(scene.profile)}\ndsh_home = ${JSON.stringify(scene.dshHome)}\ndsh_anchor = ${JSON.stringify(scene.anchor)}\n[hosts.lab]\nurl = "https://lab.example/"\n`)
   const start = scene.calls().length
