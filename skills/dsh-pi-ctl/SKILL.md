@@ -67,9 +67,10 @@ Local `doctor --json` reports `value.nativeCapabilities.baseline`, `apiVersion` 
 `features["mcp.manager"]`, `features["schedule"]`, `features["workspace.environment"]`
 (`sdk-present` means root method exists, not Host readiness), plus
 `value.nativeCapabilities.remoteAttach` and `value.hostTarget`. `doctor` opens no Session;
-owned-handle capabilities are adjudicated by invocation (`CTL_SDK_CAPABILITY`, exit 4). Use
-`session create --cwd` for a known absolute Host path. Probe definitions, Remote diagnostics
-and single-root `wait-any` scope:
+owned-handle capabilities are adjudicated by invocation (`CTL_SDK_CAPABILITY`, exit 4).
+Prefer reusing an existing repository Workspace via `workspace list --no-sessions` + `session create --workspace ID`
+instead of passing `--cwd` for temporary worktrees (see [references/management.md](references/management.md)).
+Probe definitions, Remote diagnostics and single-root `wait-any` scope:
 [references/files-and-runtime.md](references/files-and-runtime.md).
 
 Default search matches Session ID/title/cwd and member Workspace name/path without the content
