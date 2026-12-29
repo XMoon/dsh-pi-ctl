@@ -121,6 +121,16 @@ On Windows x64 use native absolute Host paths (e.g. `C:/work/project`).
 With cwd, the Host creates or reuses the Workspace and creates a member Session.
 Keep the returned Workspace receipt even if Session creation fails; do not retry
 an unknown Workspace or Session result. An omitted location has no membership guarantee.
+Before creating a Session, inspect existing Workspaces with
+`workspace list --path <repo-root> --no-sessions` (or `workspace list --no-sessions`) and prefer
+`session create --workspace ID` to reuse an existing project/repository Workspace. Avoid passing
+`--cwd` with an ephemeral git worktree or one-off subdirectory path: the Host matches `--cwd` by
+exact path string and creates a persistent Workspace for each unseen path (and there is no
+Workspace delete command), so temporary worktree paths leave orphan entries in the Host Workspace
+roster. For worktree-based tasks, create the Session in the existing repository Workspace
+(`--workspace ID` or the canonical repository root `--cwd`) and switch into or create the git
+worktree inside the Session (e.g., via native worktree tools). Use a new `--cwd` (or
+`workspace create`) only for a distinct long-lived repository or project root.
 `--title` is validated nonempty before attach. Only when create returns `committed` does the same
 Client rename the actual `sessionId` (may differ from `--id`) through the existing owned-write
 path: archive admission still applies, only that Session is opened, with no retry or rollback.
