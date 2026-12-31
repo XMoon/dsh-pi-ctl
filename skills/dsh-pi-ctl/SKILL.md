@@ -34,8 +34,10 @@ never restarts the Host; non-interactive untested in-window DSH `install`/`upgra
 `--registry <url>` and `--compat-matrix-root <url>` (or `DSH_PI_CTL_REGISTRY` /
 `DSH_PI_CTL_COMPAT_MATRIX_ROOT`; CLI wins) only for user-authorized HTTP(S) sources, never
 credentials or an untrusted mirror. Full rules: [references/management.md](references/management.md).
-Local interactive TUI launch defaults to fast startup only on qualified exact DSH/PiTUI/Node/platform
-versions; global `--no-fast` before the route forces full startup. Details: [references/management.md](references/management.md).
+Local interactive TUI launch on macOS and Linux defaults to fast startup when the selected
+Profile's installed PiTUI exposes the required internal capabilities and its live read-only
+projection succeeds (including `link:`/`file:` local installs, without exact version pins);
+global `--no-fast` before the route forces full startup. Details: [references/management.md](references/management.md).
 
 Use `--json` for one-shot commands, even in a PTY; non-TTY stdout defaults to JSON and TTY
 stdout to human-readable text. Retain the actual result kind and exit status. The following

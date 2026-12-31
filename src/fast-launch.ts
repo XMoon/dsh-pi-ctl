@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import {
   closeSync,
   constants,
@@ -14,22 +14,13 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import semver from 'semver'
 import { configPath, type HostTarget, type SelectedConfig } from './config.js'
 import type { Delegation } from './delegation.js'
-import { launcherNodeVersion, manifest, profileEnvironment, profileInstallation, SDK, type Runtime } from './discovery.js'
+import { manifest, profileEnvironment, profileInstallation, SDK, type Runtime } from './discovery.js'
 import { codeOf } from './errors.js'
 import { interactive } from './profiles.js'
 
-export const QUALIFIED_DSH_VERSIONS = new Set(['0.4.0-rc.2'])
-export const QUALIFIED_PITUI_VERSIONS = new Set(['0.8.0'])
-export const QUALIFIED_NODE_VERSIONS = new Set(['24.22.3'])
-
 const FAST_LAUNCH_RETAINED_HINT = 'dsh-pi-ctl: fast startup retained custom or user-patched rows; if a custom plugin fails to start, retry with: dsh-pi-ctl --no-fast (keeping your original arguments).\n'
-const MAX_MANAGED_OVERLAY_BYTES = 512 * 1024
-const SHA256_PATTERN = /^[0-9a-f]{64}$/u
-const SOURCE_DSH_DEPENDENCY = /^(?:workspace:|link:|file:|portal:|patch:)/iu
-const NON_RELEASE_DEPENDENCY = /^(?:file:|link:|workspace:|portal:|patch:|git(?:\+[a-z]+)?:|https?:|github:|npm:)/iu
 
 export type ParsedLocalTuiFastArgs =
   | { readonly eligible: true; readonly userOverlayPaths: readonly string[] }
@@ -93,14 +84,6 @@ export function parseLocalTuiFastArgs(args: readonly string[], cwd: string = pro
   return { eligible: true, userOverlayPaths }
 }
 
-function isQualifiedReleaseDependencySpec(depSpec: unknown): depSpec is string {
-  if (typeof depSpec !== 'string') return false
-  const trimmed = depSpec.trim()
-  if (trimmed === '') return false
-  if (NON_RELEASE_DEPENDENCY.test(trimmed) || /^[./\\~]/u.test(trimmed)) return false
-  return semver.validRange(trimmed) !== null
-}
-
 function strictlyInside(root: string, candidate: string): boolean {
   const rel = relative(root, candidate)
   return rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
@@ -130,7 +113,7 @@ function verifyExistingOverlayFile(targetPath: string, expectedBytes: Buffer): '
     const ownerOnly = process.platform === 'win32' || typeof process.getuid !== 'function'
       ? true
       : stat.uid === process.getuid() && (stat.mode & 0o077) === 0
-    if (!stat.isFile() || !ownerOnly || stat.size !== expectedBytes.length || stat.size > MAX_MANAGED_OVERLAY_BYTES) {
+    if (!stat.isFile() || !ownerOnly || stat.size !== expectedBytes.length) {
       throw new FastLaunchCacheError('managed overlay cache conflict')
     }
     const bytes = readFileSync(fd)
@@ -175,8 +158,9 @@ export function publishManagedOverlay(
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       throw new FastLaunchCacheError('managed overlay cache directory is not a regular directory')
     }
+    const writeMask = dir === ctlDir ? 0o022 : 0o077
     if (process.platform !== 'win32' && typeof process.getuid === 'function'
-      && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0)) {
+      && (stat.uid !== process.getuid() || (stat.mode & writeMask) !== 0)) {
       throw new FastLaunchCacheError('unsafe managed overlay cache permissions')
     }
   }
@@ -245,8 +229,6 @@ export interface PrepareFastTuiLaunchInput {
   readonly cwd?: string
   readonly isTTY?: boolean
   readonly platform?: NodeJS.Platform
-  readonly arch?: string
-  readonly nodeVersion?: string
   readonly writeStderr?: (text: string) => void
 }
 
@@ -264,14 +246,21 @@ interface ProjectionInput {
   readonly platform: NodeJS.Platform
 }
 
-type ComputeProjection = (input: ProjectionInput) => unknown
+interface ProjectionResult {
+  readonly kind: string
+  readonly filename?: string
+  readonly content?: string
+  readonly retainedUnknownIds: readonly string[]
+  readonly protectedUserTouchedIds: readonly string[]
+}
+
+type ComputeProjection = (input: ProjectionInput) => ProjectionResult
 
 export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Promise<FastTuiLaunchResult> {
   const { route, config, target, runtime } = input
   const env = input.env ?? process.env
   const cwd = input.cwd ?? process.cwd()
   const platform = input.platform ?? process.platform
-  const arch = input.arch ?? process.arch
   const isTTY = input.isTTY ?? interactive(false)
   const writeStderr = input.writeStderr ?? ((text: string) => { process.stderr.write(text) })
   const full: FastTuiLaunchResult = { kind: 'full', runtime }
@@ -281,41 +270,22 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
 
   if (route.entry !== 'tui' || target.kind !== 'local') return full
   if (isTTY !== true) return full
-  if (!(platform === 'darwin' || (platform === 'linux' && arch === 'x64'))) return full
-  if (!QUALIFIED_DSH_VERSIONS.has(runtime.dshVersion)) return full
+  if (!(platform === 'darwin' || platform === 'linux')) return full
   const parsedArgs = parseLocalTuiFastArgs(route.args, cwd)
   if (!parsedArgs.eligible) return full
-  let nodeVersion: string
-  if (input.nodeVersion !== undefined) nodeVersion = input.nodeVersion
-  else {
-    try {
-      nodeVersion = launcherNodeVersion(config, runtime)
-    } catch {
-      return full
-    }
-  }
-  if (!QUALIFIED_NODE_VERSIONS.has(nodeVersion)) return full
 
   let environment: Awaited<ReturnType<typeof profileEnvironment>>
   let local: ReturnType<typeof profileInstallation>
   let installation: NonNullable<ReturnType<typeof profileInstallation>['installation']>
   let pituiPackageRoot: string
   try {
-    const dshPkg = manifest(runtime.dshAnchor)
-    if (Object.values(dshPkg.dependencies ?? {}).some(spec => SOURCE_DSH_DEPENDENCY.test(spec))) return full
     environment = await profileEnvironment(config, runtime)
     local = profileInstallation(environment, config.profile)
     if (!local.declared || !local.enabled || local.installation === undefined) return full
     installation = local.installation
-    const profilePkg = environment.readProfileManifest('dsh-pi-ctl', local.profileDir)
-    if (!isQualifiedReleaseDependencySpec(profilePkg.dependencies?.[SDK])) return full
     pituiPackageRoot = dirname(installation.sdkManifest)
     if (realpathSync(installation.profileRequire.resolve(SDK + '/package.json')) !== installation.sdkManifest) return full
-    const realNodeModules = realpathSync(join(local.profileDir, 'node_modules'))
-    if (!strictlyInside(realNodeModules, pituiPackageRoot)) return full
     const pituiPkg = manifest(installation.sdkManifest)
-    if (pituiPkg.name !== SDK || pituiPkg.version !== installation.sdkVersion
-      || !QUALIFIED_PITUI_VERSIONS.has(installation.sdkVersion)) return full
     const caps = pituiPkg.dshPiTuiInternalCapabilities
     if (caps === null || typeof caps !== 'object'
       || caps.supervisorFastOverlay !== 1 || caps.osc7577ManagedOverlayHandoff !== 1) return full
@@ -341,10 +311,10 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
     return full
   }
 
-  let projection: unknown
+  let result: ProjectionResult
   try {
     const compute = mod.computeSupervisorOverlayProjection as ComputeProjection
-    projection = compute({
+    result = compute({
       installAnchor: runtime.dshAnchor,
       dshHome: environment.dshHome,
       profileName: config.profile,
@@ -357,30 +327,14 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
     diagnostic('projection')
     return full
   }
-  if (typeof projection !== 'object' || projection === null) {
-    diagnostic('overlay-validation')
-    return full
-  }
-  const result = projection as Record<string, unknown>
   if (result.kind === 'ineligible') return full
-  if (result.kind !== 'eligible') {
+  if (result.kind !== 'eligible'
+    || typeof result.filename !== 'string' || result.filename === ''
+    || typeof result.content !== 'string' || result.content === '') {
     diagnostic('overlay-validation')
     return full
   }
-  const { schemaVersion, dshVersion, pituiVersion, filename, sha256, content, retainedUnknownIds, protectedUserTouchedIds } = result
-  if (schemaVersion !== 1
-    || dshVersion !== runtime.dshVersion
-    || pituiVersion !== installation.sdkVersion
-    || typeof sha256 !== 'string' || !SHA256_PATTERN.test(sha256)
-    || typeof content !== 'string' || content.length === 0
-    || Buffer.byteLength(content, 'utf8') > MAX_MANAGED_OVERLAY_BYTES
-    || createHash('sha256').update(content, 'utf8').digest('hex') !== sha256
-    || typeof filename !== 'string'
-    || filename !== `v1-dsh-${dshVersion}-pitui-${pituiVersion}-${sha256}.json`
-    || !Array.isArray(retainedUnknownIds) || !Array.isArray(protectedUserTouchedIds)) {
-    diagnostic('overlay-validation')
-    return full
-  }
+  const { filename, content, retainedUnknownIds, protectedUserTouchedIds } = result
 
   let published: { readonly path: string; readonly reused: boolean }
   try {

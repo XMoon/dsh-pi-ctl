@@ -4,12 +4,12 @@
 
 ### English
 
-- Local interactive TUI launches now default to managed fast startup on qualified macOS/Linux x64 hosts using exact DSH `0.4.0-rc.2`, PiTUI `0.8.0` and Node `24.22.3`, non-source release installs and the required PiTUI internal capabilities; unqualified environments and unrecognized arguments fall back silently to full official launch. Global `--no-fast` before the route forces full startup; there is no `--fast` flag, subcommand or TOML key.
+- Local interactive TUI launches on macOS and Linux now default to managed fast startup whenever the selected Profile's installed PiTUI exposes the required internal capabilities and passes the live read-only projection; there is no exact DSH/PiTUI/Node version or release-install restriction, and `link:`/`file:`/`workspace:` local development installs are supported. Other platforms (such as Windows), non-TTY runs, missing capabilities, ineligible projections and unrecognized arguments fall back silently to full official launch. Global `--no-fast` before the route forces full startup; there is no `--fast` flag, subcommand or TOML key.
 - Fast startup preserves official launcher-prefix `--patch` precedence and argument order, prints one upfront notice when custom or user-patched rows remain (with a `--no-fast` retry hint), and keeps durable immutable owner-only cache files at `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/` (independent of `--config`, reusable across launches and relied on by OSC 7577 Program Resume; clean up only manually when no resume depends on it). Preflight cache/helper failures emit one short secret-free diagnostic and fall through once to full launch.
 
 ### 简体中文
 
-- 本地交互 TUI 启动现在在限定条件下的 macOS/Linux x64 主机上默认使用受管快速启动：精确 DSH `0.4.0-rc.2`、PiTUI `0.8.0` 与 Node `24.22.3`、非源码发布安装并具备所需 PiTUI 内部能力；不满足条件或参数无法安全识别时静默回退完整官方启动。放在路由前的全局 `--no-fast` 强制完整启动；不新增 `--fast`、子命令或 TOML 配置键。
+- 本地交互 TUI 启动现在在 macOS 与 Linux 上默认使用受管快速启动：只要所选 Profile 已安装的 PiTUI 具备所需内部能力并通过实时只读投影即可，不再限定精确 DSH/PiTUI/Node 版本或发布安装来源，并支持 `link:`/`file:`/`workspace:` 本地开发安装。Windows 等其他平台、非 TTY、缺少能力、投影不适用或参数无法安全识别时静默回退完整官方启动。放在路由前的全局 `--no-fast` 强制完整启动；不新增 `--fast`、子命令或 TOML 配置键。
 - 快速启动保留官方 launcher 前缀 `--patch` 优先级与参数顺序；若保留自定义或用户 patch 触及的插件行，会提前输出一次提示及 `--no-fast` 重试指引。受管缓存持久保存在 `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/`（不受 `--config` 影响、内容寻址不可变、仅属主可读写、可跨启动复用，OSC 7577 Program Resume 依赖并校验它；仅在确认无依赖后手动清理）。预检缓存/辅助模块失败只输出一次简短且不含路径/密钥的诊断，并单次回退完整启动。
 
 ## 0.2.0

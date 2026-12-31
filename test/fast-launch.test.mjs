@@ -14,7 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { consumer } from './support/consumer.mjs'
@@ -24,9 +24,6 @@ import { locateRuntime } from '../dist/discovery.js'
 import { delegationArguments } from '../dist/delegation.js'
 import {
   FastLaunchCacheError,
-  QUALIFIED_DSH_VERSIONS,
-  QUALIFIED_NODE_VERSIONS,
-  QUALIFIED_PITUI_VERSIONS,
   managedOverlayCacheDir,
   parseLocalTuiFastArgs,
   prepareFastTuiLaunch,
@@ -35,8 +32,8 @@ import {
 
 const SAMPLE_CONTENT = JSON.stringify([{ id: 'row-a', name: '@fixture/row-a', disabled: true }]) + '\n'
 const SAMPLE_SHA = createHash('sha256').update(SAMPLE_CONTENT, 'utf8').digest('hex')
-const SAMPLE_FILENAME = 'v1-dsh-0.4.0-rc.2-pitui-0.8.0-' + SAMPLE_SHA + '.json'
-const ELIGIBLE_HOST = { platform: 'linux', arch: 'x64', nodeVersion: '24.22.3' }
+const SAMPLE_FILENAME = 'overlay-' + SAMPLE_SHA.slice(0, 16) + '.json'
+const ELIGIBLE_HOST = { platform: 'linux' }
 const RETAINED_HINT = 'dsh-pi-ctl: fast startup retained custom or user-patched rows; if a custom plugin fails to start, retry with: dsh-pi-ctl --no-fast (keeping your original arguments).\n'
 const cacheDirOf = env => join(env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays', 'v1')
 const launcherSource = trace => `import { appendFileSync } from 'node:fs'
@@ -65,10 +62,7 @@ export function computeSupervisorOverlayProjection(input) {
   const result = {
     kind: 'eligible',
     schemaVersion: 1,
-    dshVersion: '0.4.0-rc.2',
-    pituiVersion: '0.8.0',
-    filename: 'v1-dsh-0.4.0-rc.2-pitui-0.8.0-' + sha256 + '.json',
-    sha256,
+    filename: 'overlay-' + sha256.slice(0, 16) + '.json',
     content,
     entries: [{ id: 'row-a', name: '@fixture/row-a', disabled: true }],
     retainedUnknownIds: mode.retainedUnknownIds ?? [],
@@ -83,17 +77,17 @@ function fastScene() {
   const trace = join(scene.root, 'fast-trace.jsonl')
   const launchTrace = join(scene.root, 'launch.jsonl')
   const modePath = join(scene.root, 'projection-mode.json')
-  writeFileSync(scene.anchor, JSON.stringify({ ...JSON.parse(readFileSync(scene.anchor, 'utf8')), version: '0.4.0-rc.2' }))
+  writeFileSync(scene.anchor, JSON.stringify({ ...JSON.parse(readFileSync(scene.anchor, 'utf8')), version: '0.5.0-local' }))
   const profilePkgPath = join(scene.profileDir, 'package.json')
   writeFileSync(profilePkgPath, JSON.stringify({
     ...JSON.parse(readFileSync(profilePkgPath, 'utf8')),
-    dependencies: { '@xmoon76/dsh-pi-tui': '0.8.0' },
+    dependencies: { '@xmoon76/dsh-pi-tui': 'file:../pitui-local' },
   }))
   const sdkManifestPath = join(scene.sdkDir, 'package.json')
   const pkg = JSON.parse(readFileSync(sdkManifestPath, 'utf8'))
   writeFileSync(sdkManifestPath, JSON.stringify({
     ...pkg,
-    version: '0.8.0',
+    version: '0.9.0-local',
     dshPiTuiInternalCapabilities: {
       osc7577ClientHandoff: 1,
       hostReplacementClientHandoff: 1,
@@ -158,9 +152,6 @@ beforeEach(() => { scene = fastScene() })
 afterEach(() => scene.close())
 
 test('parseLocalTuiFastArgs accepts only the positive launcher prefix and known interactive args', () => {
-  expect(QUALIFIED_DSH_VERSIONS.has('0.4.0-rc.2')).toBe(true)
-  expect(QUALIFIED_PITUI_VERSIONS.has('0.8.0')).toBe(true)
-  expect(QUALIFIED_NODE_VERSIONS.has('24.22.3')).toBe(true)
   const cwd = resolve('.ctl-test', 'parse-cwd')
   const positive = [
     [[], []],
@@ -270,9 +261,8 @@ test('prepareFastTuiLaunch qualifies the stock fixture and publishes a canonical
   expect(traceOf(scene)).toHaveLength(2)
 })
 
-test('prepareFastTuiLaunch uses the real host facts and stays full silently when unqualified', async () => {
-  const eligible = QUALIFIED_NODE_VERSIONS.has(process.versions.node)
-    && (process.platform === 'darwin' || (process.platform === 'linux' && process.arch === 'x64'))
+test('prepareFastTuiLaunch uses the real host facts and qualifies on macOS and Linux', async () => {
+  const eligible = process.platform === 'darwin' || process.platform === 'linux'
   const stderr = []
   const result = await prepareFastTuiLaunch({
     route: { prefix: [], entry: 'tui', args: [], implicit: true },
@@ -293,51 +283,31 @@ test('prepareFastTuiLaunch uses the real host facts and stays full silently when
   }
 })
 
-test.skipIf(process.platform === 'win32')('launcher Node authority decides fast qualification without dsh_anchor in both directions', async () => {
-  const originalPath = process.env.PATH
-  const fakeDir = join(scene.root, 'fake-node-bin')
-  mkdirSync(fakeDir)
-  const fakeNode = join(fakeDir, 'node')
-  try {
-    process.env.PATH = fakeDir + delimiter + (originalPath ?? '')
-    writeFileSync(fakeNode, '#!/bin/sh\nprintf \'%s\\n\' "26.13.1"\n', { mode: 0o755 })
-    chmodSync(fakeNode, 0o755)
-    const unqualifiedEnv = { ...scene.env, XDG_CONFIG_HOME: join(scene.root, 'xdg-26') }
-    const unqualified = await prepare(scene, {
-      config: { ...scene.selected, dshAnchor: undefined },
-      nodeVersion: undefined,
-      env: unqualifiedEnv,
-    })
-    expect(unqualified.result.kind).toBe('full')
-    expect(unqualified.stderr).toBe('')
-    expect(traceOf(scene)).toEqual([])
-    expect(existsSync(cacheDirOf(unqualifiedEnv))).toBe(false)
-
-    writeFileSync(fakeNode, '#!/bin/sh\nprintf \'%s\\n\' "24.22.3"\n', { mode: 0o755 })
-    chmodSync(fakeNode, 0o755)
-    const qualifiedEnv = { ...scene.env, XDG_CONFIG_HOME: join(scene.root, 'xdg-24') }
-    const qualified = await prepare(scene, {
-      config: { ...scene.selected, dshAnchor: undefined },
-      nodeVersion: undefined,
-      env: qualifiedEnv,
-    })
-    expect(qualified.result.kind).toBe('fast')
-    expect(qualified.stderr).toBe('')
-    expect(traceOf(scene)).toHaveLength(1)
-    expect(existsSync(cacheDirOf(qualifiedEnv))).toBe(true)
-  } finally {
-    process.env.PATH = originalPath
+test('local link/file/workspace installs and arbitrary DSH/PiTUI versions qualify', async () => {
+  const anchorPackage = JSON.parse(readFileSync(scene.anchor, 'utf8'))
+  writeFileSync(scene.anchor, JSON.stringify({ ...anchorPackage, version: '9.9.9-local' }))
+  const runtime = locateRuntime(scene.selected)
+  expect(runtime.dshVersion).toBe('9.9.9-local')
+  const sdkPackage = JSON.parse(readFileSync(scene.sdkManifestPath, 'utf8'))
+  writeFileSync(scene.sdkManifestPath, JSON.stringify({ ...sdkPackage, version: '0.9.9-local' }))
+  const profilePackage = JSON.parse(readFileSync(scene.profilePkgPath, 'utf8'))
+  for (const spec of ['link:../pitui', 'file:../pitui.tgz', 'workspace:*', '>=0.9.0 <1.0.0', 'latest']) {
+    writeFileSync(scene.profilePkgPath, JSON.stringify({
+      ...profilePackage,
+      dependencies: { '@xmoon76/dsh-pi-tui': spec },
+    }))
+    const { result, stderr } = await prepare(scene, { runtime })
+    expect(result.kind, spec).toBe('fast')
+    expect(stderr, spec).toBe('')
   }
+  expect(traceOf(scene)).toHaveLength(5)
 })
 
-test.skipIf(process.platform === 'win32')('CTL Node differing from the actual launcher Node follows the launcher authority', () => {
-  const fakeDir = join(scene.root, 'fake-node-bin')
-  mkdirSync(fakeDir)
-  const fakeNode = join(fakeDir, 'node')
-  writeFileSync(fakeNode, '#!/bin/sh\nprintf \'%s\\n\' "24.22.3"\n', { mode: 0o755 })
-  chmodSync(fakeNode, 0o755)
-  const preload = join(scene.root, 'force-ctl-node.mjs')
-  writeFileSync(preload, 'Object.defineProperty(process.versions, "node", { value: "26.13.1", enumerable: true, configurable: true })\n')
+test.skipIf(process.platform === 'win32')('Linux arm64 qualifies with arbitrary Node, DSH and PiTUI versions without launcher Node probing', () => {
+  const preload = join(scene.root, 'force-host-runtime.mjs')
+  writeFileSync(preload, `Object.defineProperty(process, 'arch', { value: 'arm64', enumerable: true, configurable: true })
+Object.defineProperty(process.versions, 'node', { value: '26.13.1', enumerable: true, configurable: true })
+`)
   const worker = join(scene.root, 'prepare-worker.mjs')
   writeFileSync(worker, `import { readFileSync } from 'node:fs'
 import { prepareFastTuiLaunch } from ${JSON.stringify(pathToFileURL(resolve('dist/fast-launch.js')).href)}
@@ -346,22 +316,26 @@ const stderr = []
 const result = await prepareFastTuiLaunch({ ...input, writeStderr: text => stderr.push(text) })
 process.stdout.write(JSON.stringify({ kind: result.kind, stderr }))
 `)
+  const anchorPackage = JSON.parse(readFileSync(scene.anchor, 'utf8'))
+  writeFileSync(scene.anchor, JSON.stringify({ ...anchorPackage, version: '9.9.9-local' }))
+  const runtime = locateRuntime(scene.selected)
+  const sdkPackage = JSON.parse(readFileSync(scene.sdkManifestPath, 'utf8'))
+  writeFileSync(scene.sdkManifestPath, JSON.stringify({ ...sdkPackage, version: '9.9.9-local' }))
   const env = { ...scene.env, XDG_CONFIG_HOME: join(scene.root, 'child-xdg') }
   const request = join(scene.root, 'prepare-request.json')
   writeFileSync(request, JSON.stringify({
     route: { prefix: [], entry: 'tui', args: [], implicit: true },
     config: { ...scene.selected, dshAnchor: undefined },
     target: { kind: 'local' },
-    runtime: scene.runtime,
+    runtime,
     env,
     cwd: scene.root,
     isTTY: true,
     platform: 'linux',
-    arch: 'x64',
   }))
   const childEnv = {
     ...Object.fromEntries(Object.entries(scene.env).filter(([, value]) => value !== undefined)),
-    PATH: fakeDir + delimiter + (process.env.PATH ?? ''),
+    PATH: join(scene.root, 'no-node-on-path'),
   }
   const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, worker, request], {
     encoding: 'utf8',
@@ -375,15 +349,11 @@ process.stdout.write(JSON.stringify({ kind: result.kind, stderr }))
   expect(existsSync(cacheDirOf(env))).toBe(true)
 })
 
-test('platform, arch, Node, DSH and PiTUI version gates fall back silently without projection or cache', async () => {
+test('unsupported platform, non-TTY, routes, args and capabilities fall back silently without projection or cache', async () => {
   const cases = [
-    ['windows', { platform: 'win32', arch: 'x64' }],
-    ['linux arm64', { platform: 'linux', arch: 'arm64' }],
-    ['freebsd', { platform: 'freebsd', arch: 'x64' }],
-    ['node 26', { nodeVersion: '26.13.1' }],
-    ['node 24 patch', { nodeVersion: '24.21.0' }],
+    ['windows', { platform: 'win32' }],
+    ['freebsd', { platform: 'freebsd' }],
     ['non-tty', { isTTY: false }],
-    ['DSH mismatch', { runtime: { ...scene.runtime, dshVersion: '0.4.0-rc.1' } }],
     ['remote target', { target: { kind: 'remote', baseUrl: 'https://lab.example.invalid/dsh/' } }],
     ['daemon route', { route: { prefix: [], entry: 'daemon', args: [], implicit: false } }],
     ['web route', { route: { prefix: [], entry: 'web', args: [], implicit: false } }],
@@ -402,7 +372,6 @@ test('platform, arch, Node, DSH and PiTUI version gates fall back silently witho
 
   const pituiPackage = JSON.parse(readFileSync(scene.sdkManifestPath, 'utf8'))
   for (const [name, mutate] of [
-    ['pitui version', pkg => { pkg.version = '0.7.9' }],
     ['missing fast capability', pkg => { delete pkg.dshPiTuiInternalCapabilities.supervisorFastOverlay }],
     ['missing handoff capability', pkg => { pkg.dshPiTuiInternalCapabilities.osc7577ManagedOverlayHandoff = 0 }],
     ['missing capabilities', pkg => { delete pkg.dshPiTuiInternalCapabilities }],
@@ -417,44 +386,46 @@ test('platform, arch, Node, DSH and PiTUI version gates fall back silently witho
   }
   expect(traceOf(scene)).toEqual([])
   expect(existsSync(cacheDirOf(scene.env))).toBe(false)
+
+  const profilePackage = JSON.parse(readFileSync(scene.profilePkgPath, 'utf8'))
+  writeFileSync(scene.profilePkgPath, JSON.stringify({ ...profilePackage, dependencies: {} }))
+  const undeclared = await prepare(scene)
+  expect(undeclared.result.kind).toBe('full')
+  expect(undeclared.stderr).toBe('')
+  expect(traceOf(scene)).toEqual([])
+  expect(existsSync(cacheDirOf(scene.env))).toBe(false)
 })
 
-test('profile dependency specs must be release ranges and DSH must not be a source dependency', async () => {
-  const profilePkg = JSON.parse(readFileSync(scene.profilePkgPath, 'utf8'))
-  for (const spec of ['file:../pitui', 'link:../pitui', 'workspace:*', 'portal:../x', 'patch:x', 'git+https://example.invalid/x.git', 'git+ssh://example.invalid/x', 'https://example.invalid/x.tgz', 'github:user/repo', 'npm:other@1.0.0', './local', '../local', '/absolute', '~/local', '', '   ', 'latest', 'not-a-range']) {
-    writeFileSync(scene.profilePkgPath, JSON.stringify({ ...profilePkg, dependencies: { '@xmoon76/dsh-pi-tui': spec } }))
-    const { result, stderr } = await prepare(scene)
-    expect(result.kind, spec).toBe('full')
-    expect(stderr, spec).toBe('')
-  }
-  writeFileSync(scene.profilePkgPath, JSON.stringify({ ...profilePkg, dependencies: {} }))
-  expect((await prepare(scene)).result.kind).toBe('full')
-  for (const spec of ['0.8.0', '^0.8.0', '>=0.8.0 <0.9.0']) {
-    writeFileSync(scene.profilePkgPath, JSON.stringify({ ...profilePkg, dependencies: { '@xmoon76/dsh-pi-tui': spec } }))
+test('DSH source dependencies do not block fast startup', async () => {
+  const dshPackage = JSON.parse(readFileSync(scene.runtime.dshAnchor, 'utf8'))
+  for (const spec of ['workspace:*', 'file:../dsh', 'link:../dsh', 'portal:../dsh', 'patch:../dsh.patch']) {
+    writeFileSync(scene.runtime.dshAnchor, JSON.stringify({
+      ...dshPackage,
+      dependencies: { '@deepseek-ai/dsh-base': spec },
+    }))
     const { result, stderr } = await prepare(scene)
     expect(result.kind, spec).toBe('fast')
     expect(stderr, spec).toBe('')
   }
-  expect(traceOf(scene)).toHaveLength(3)
-  const dshPkg = JSON.parse(readFileSync(scene.runtime.dshAnchor, 'utf8'))
-  for (const spec of ['workspace:*', 'file:../dsh', 'link:../dsh', 'portal:../dsh', 'patch:../dsh.patch']) {
-    writeFileSync(scene.runtime.dshAnchor, JSON.stringify({ ...dshPkg, dependencies: { '@deepseek-ai/dsh-base': spec } }))
-    const { result, stderr } = await prepare(scene)
-    expect(result.kind, spec).toBe('full')
-    expect(stderr, spec).toBe('')
-  }
-  expect(traceOf(scene)).toHaveLength(3)
+  expect(traceOf(scene)).toHaveLength(5)
 })
 
-test.skipIf(process.platform === 'win32')('outside-profile PiTUI symlink falls back silently without projection or cache', async () => {
+test.skipIf(process.platform === 'win32')('link: and file: PiTUI packages linked outside profile node_modules qualify', async () => {
   const external = join(scene.root, 'external-pitui')
   renameSync(scene.sdkDir, external)
   symlinkSync(external, scene.sdkDir, 'dir')
-  const outsideProfile = await prepare(scene)
-  expect(outsideProfile.result.kind).toBe('full')
-  expect(outsideProfile.stderr).toBe('')
-  expect(traceOf(scene)).toEqual([])
-  expect(existsSync(cacheDirOf(scene.env))).toBe(false)
+  const profilePackage = JSON.parse(readFileSync(scene.profilePkgPath, 'utf8'))
+  for (const spec of ['link:../external-pitui', 'file:../external-pitui.tgz']) {
+    writeFileSync(scene.profilePkgPath, JSON.stringify({
+      ...profilePackage,
+      dependencies: { '@xmoon76/dsh-pi-tui': spec },
+    }))
+    const linked = await prepare(scene)
+    expect(linked.result.kind, spec).toBe('fast')
+    expect(linked.stderr, spec).toBe('')
+  }
+  expect(traceOf(scene)).toHaveLength(2)
+  expect(existsSync(join(cacheDirOf(scene.env), SAMPLE_FILENAME))).toBe(true)
 })
 
 test.skipIf(process.platform === 'win32')('outside-package supervisor-overlay symlink fails closed with a secret-free diagnostic', async () => {
@@ -496,7 +467,7 @@ test('missing export and invalid helper exports emit one secret-free helper-impo
   expect(existsSync(cacheDirOf(scene.env))).toBe(false)
 })
 
-test('projection errors and invalid projection outputs emit one secret-free diagnostic and fall back', async () => {
+test('projection ineligible falls back silently; thrown errors and invalid shapes diagnose once', async () => {
   writeFileSync(scene.modePath, JSON.stringify({ ineligible: true }))
   const ineligible = await prepare(scene)
   expect(ineligible.result.kind).toBe('full')
@@ -511,17 +482,11 @@ test('projection errors and invalid projection outputs emit one secret-free diag
   expect(existsSync(cacheDirOf(scene.env))).toBe(false)
 
   const overrides = [
-    { schemaVersion: 2 },
-    { dshVersion: '0.4.0-rc.1' },
-    { pituiVersion: '0.7.9' },
-    { sha256: 'ABC' },
-    { sha256: '0'.repeat(64) },
-    { content: '' },
-    { content: 'a'.repeat(512 * 1024 + 1) },
-    { filename: 'v1-dsh-0.4.0-rc.2-pitui-0.8.0-' + '0'.repeat(64) + '.json' },
-    { retainedUnknownIds: 'none' },
-    { protectedUserTouchedIds: null },
     { kind: 'other' },
+    { content: '' },
+    { content: null },
+    { filename: '' },
+    { filename: 7 },
   ]
   for (const override of overrides) {
     writeFileSync(scene.modePath, JSON.stringify({ override }))
@@ -530,10 +495,21 @@ test('projection errors and invalid projection outputs emit one secret-free diag
     expect(stderr, JSON.stringify(override).slice(0, 80)).toBe('dsh-pi-ctl: fast startup unavailable (overlay-validation); continuing with full launch.\n')
     expect(existsSync(cacheDirOf(scene.env))).toBe(false)
   }
-  writeFileSync(scene.modePath, '{"raw":null}')
-  const nullResult = await prepare(scene)
-  expect(nullResult.result.kind).toBe('full')
-  expect(nullResult.stderr).toBe('dsh-pi-ctl: fast startup unavailable (overlay-validation); continuing with full launch.\n')
+
+  const largeContent = 'a'.repeat(512 * 1024 + 1)
+  writeFileSync(scene.modePath, JSON.stringify({
+    override: {
+      schemaVersion: 2,
+      dshVersion: 'ignored-dsh',
+      pituiVersion: 'ignored-pitui',
+      sha256: 'not-a-hash',
+      content: largeContent,
+    },
+  }))
+  const accepted = await prepare(scene)
+  expect(accepted.result.kind).toBe('fast')
+  expect(accepted.stderr).toBe('')
+  expect(readFileSync(accepted.result.overlayPath, 'utf8')).toBe(largeContent)
 })
 
 test('retained unknown or user-touched rows emit exactly one upfront --no-fast hint without leaking inputs', async () => {
@@ -542,7 +518,7 @@ test('retained unknown or user-touched rows emit exactly one upfront --no-fast h
   const unknown = await prepare(scene, { route: sensitiveRoute })
   expect(unknown.result.kind).toBe('fast')
   expect(unknown.stderr).toBe(RETAINED_HINT)
-  expect(unknown.stderr).not.toMatch(/secret|\.ctl-test|chosen|0\.4\.0-rc\.2/)
+  expect(unknown.stderr).not.toMatch(/secret|\.ctl-test|chosen/)
 
   const firstPath = unknown.result.overlayPath
   rmSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays'), { recursive: true })
@@ -666,13 +642,40 @@ test.skipIf(process.platform === 'win32')('publisher fails closed on symlinked c
   expect(readdirSync(fileDir)).toEqual([SAMPLE_FILENAME])
 })
 
-test.skipIf(process.platform === 'win32')('publisher fails closed on unsafe directory or file modes without clobbering', () => {
-  const unsafeDirEnv = { XDG_CONFIG_HOME: join(scene.root, 'mode-xdg') }
-  const ctlDir = join(unsafeDirEnv.XDG_CONFIG_HOME, 'dsh-pi-ctl')
-  mkdirSync(ctlDir, { recursive: true, mode: 0o755 })
-  chmodSync(ctlDir, 0o755)
-  expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, unsafeDirEnv)).toThrowError('unsafe managed overlay cache permissions')
-  expect(existsSync(join(ctlDir, 'startup-overlays'))).toBe(false)
+test.skipIf(process.platform === 'win32')('publisher allows 0755 ctlDir but rejects group/world-writable ctlDir and loose cache modes without clobbering', () => {
+  const allowedEnv = { XDG_CONFIG_HOME: join(scene.root, 'mode-allowed-xdg') }
+  const allowedCtl = join(allowedEnv.XDG_CONFIG_HOME, 'dsh-pi-ctl')
+  mkdirSync(allowedCtl, { recursive: true, mode: 0o755 })
+  chmodSync(allowedCtl, 0o755)
+  const published = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, allowedEnv)
+  expect(published.reused).toBe(false)
+  expect(statSync(allowedCtl).mode & 0o777).toBe(0o755)
+  expect(statSync(published.path).mode & 0o777).toBe(0o600)
+  expect(statSync(join(allowedCtl, 'startup-overlays')).mode & 0o777).toBe(0o700)
+  expect(statSync(join(allowedCtl, 'startup-overlays', 'v1')).mode & 0o777).toBe(0o700)
+
+  for (const mode of [0o775, 0o777]) {
+    const unsafeDirEnv = { XDG_CONFIG_HOME: join(scene.root, `mode-${mode.toString(8)}-xdg`) }
+    const ctlDir = join(unsafeDirEnv.XDG_CONFIG_HOME, 'dsh-pi-ctl')
+    mkdirSync(ctlDir, { recursive: true, mode })
+    chmodSync(ctlDir, mode)
+    expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, unsafeDirEnv)).toThrowError('unsafe managed overlay cache permissions')
+    expect(existsSync(join(ctlDir, 'startup-overlays'))).toBe(false)
+  }
+
+  for (const [name, looseDir] of [
+    ['overlays', 'startup-overlays'],
+    ['v1', join('startup-overlays', 'v1')],
+  ]) {
+    const looseEnv = { XDG_CONFIG_HOME: join(scene.root, `loose-${name}-xdg`) }
+    const ctlDir = join(looseEnv.XDG_CONFIG_HOME, 'dsh-pi-ctl')
+    const targetDir = join(ctlDir, looseDir)
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    for (const dir of [ctlDir, ...(name === 'v1' ? [join(ctlDir, 'startup-overlays')] : [])]) chmodSync(dir, 0o700)
+    chmodSync(targetDir, 0o755)
+    expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, looseEnv), name).toThrowError('unsafe managed overlay cache permissions')
+    expect(readdirSync(targetDir), name).toEqual([])
+  }
 
   const fileEnv = { XDG_CONFIG_HOME: join(scene.root, 'mode-file-xdg') }
   const fileDir = cacheDirOf(fileEnv)
@@ -696,14 +699,7 @@ test('publisher rejects pre-existing mismatched bytes without overwriting', () =
   expect(readdirSync(dirname(first.path))).toEqual([SAMPLE_FILENAME])
 })
 
-test('all eligible node versions and qualified release constants match the frozen contract', () => {
-  expect([...QUALIFIED_DSH_VERSIONS]).toEqual(['0.4.0-rc.2'])
-  expect([...QUALIFIED_PITUI_VERSIONS]).toEqual(['0.8.0'])
-  expect([...QUALIFIED_NODE_VERSIONS]).toEqual(['24.22.3'])
-})
-
-const ptyOsEligible = process.platform === 'darwin' || (process.platform === 'linux' && process.arch === 'x64')
-const ptyNodeEligible = process.versions.node === '24.22.3'
+const ptyOsEligible = process.platform === 'darwin' || process.platform === 'linux'
 
 function runCliPty(target, args, extra = {}) {
   return runInPty([process.execPath, resolve('dist/cli.js'), ...args], {
@@ -713,7 +709,7 @@ function runCliPty(target, args, extra = {}) {
   })
 }
 
-test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI in a real PTY inserts the managed overlay, preserves argv/PID and reuses the cache', { timeout: 60_000 }, () => {
+test.runIf(ptyOsEligible)('real CLI in a real PTY inserts the managed overlay, preserves argv/PID and reuses the cache', { timeout: 60_000 }, () => {
   scene.close()
   scene = fastScene()
   const expectedOverlay = join(cacheDirOf(scene.env), SAMPLE_FILENAME)
@@ -743,7 +739,7 @@ test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI in a real PTY inserts the
   expect(launchesOf(scene)).toHaveLength(3)
 })
 
-test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI --no-fast in a real PTY bypasses cache and helper IO and forwards exact argv', { timeout: 60_000 }, () => {
+test.runIf(ptyOsEligible)('real CLI --no-fast in a real PTY bypasses cache and helper IO and forwards exact argv', { timeout: 60_000 }, () => {
   scene.close()
   scene = fastScene()
   const base = ['--profile', scene.profile, '--patch', 'u1.yml', '--session', 'abc']
@@ -769,7 +765,7 @@ test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI --no-fast in a real PTY b
   expect(readdirSync(outside)).toEqual([])
 })
 
-test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI keeps non-fast TUI args on the full launch path in a real PTY', { timeout: 60_000 }, () => {
+test.runIf(ptyOsEligible)('real CLI keeps non-fast TUI args on the full launch path in a real PTY', { timeout: 60_000 }, () => {
   scene.close()
   scene = fastScene()
   for (const [args, forwarded] of [
@@ -787,7 +783,7 @@ test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI keeps non-fast TUI args o
   expect(existsSync(cacheDirOf(scene.env))).toBe(false)
 })
 
-test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI PTY cache failure prints one secret-free diagnostic and falls through once', { timeout: 60_000 }, () => {
+test.runIf(ptyOsEligible)('real CLI PTY cache failure prints one secret-free diagnostic and falls through once', { timeout: 60_000 }, () => {
   scene.close()
   scene = fastScene()
   const ctlDir = join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl')
@@ -808,18 +804,6 @@ test.runIf(ptyOsEligible && ptyNodeEligible)('real CLI PTY cache failure prints 
   expect(launchesOf(scene)).toHaveLength(1)
   expect(traceOf(scene)).toHaveLength(1)
   expect(readdirSync(outside).sort()).toEqual(['sentinel'])
-})
-
-test.runIf(ptyOsEligible && !ptyNodeEligible)('real CLI in a PTY stays full with zero overlay when Node is not qualified', { timeout: 60_000 }, () => {
-  scene.close()
-  scene = fastScene()
-  const result = runCliPty(scene, ['--config', scene.config, 'tui', '-c'])
-  expect(result.timedOut, result.stderr).toBe(false)
-  expect(result.status, result.stderr + result.stdout).toBe(7)
-  expect(result.stderr).toBe('')
-  expect(JSON.parse(result.stdout.trim()).argv).toEqual(['--profile', scene.profile, '-c'])
-  expect(traceOf(scene)).toEqual([])
-  expect(existsSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays'))).toBe(false)
 })
 
 test('real CLI outside a TTY stays full with zero overlay on every platform', () => {
