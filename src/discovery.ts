@@ -17,6 +17,7 @@ export interface PackageManifest {
   bin?: Record<string, string>
   dependencies?: Record<string, string>
   dsh?: { profile?: { bundles?: string[] } }
+  dshPiTuiInternalCapabilities?: Record<string, unknown>
 }
 
 export function manifest(path: string): PackageManifest {
@@ -83,7 +84,7 @@ function windowsWrapper(wrapper: string) {
   return { anchor, bin, aube: script.includes('\\.mise\\node_modules') }
 }
 
-interface Runtime {
+export interface Runtime {
   dshAnchor: string
   dshVersion: string
   launcher: string
@@ -176,7 +177,10 @@ export function launcherNodeVersion(config: Config, runtime: ReturnType<typeof l
   if (basename(runtime.entry) === 'dsh' && basename(dirname(runtime.entry)) === '.bin') {
     try {
       accessSync(sibling, constants.X_OK)
-      if (statSync(sibling).isFile()) return execFileSync(sibling, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
+      if (statSync(sibling).isFile()) {
+        if (realpathSync(sibling) === realpathSync(process.execPath)) return process.versions.node
+        return execFileSync(sibling, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
+      }
     } catch (error) {
       if (codeOf(error) !== 'ENOENT' && codeOf(error) !== 'EACCES') throw error
     }
@@ -185,6 +189,7 @@ export function launcherNodeVersion(config: Config, runtime: ReturnType<typeof l
   const mise = resolveMisePosixBinary(runtime.launcher, realLauncher)
   if (mise !== undefined) return execFileSync(mise, ['exec', '--', 'node', '-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
   if (!node) throw new Error('No Node executable available to the selected DSH launcher')
+  if (realpathSync(node) === realpathSync(process.execPath)) return process.versions.node
   return execFileSync(node, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
 }
 

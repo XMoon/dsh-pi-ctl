@@ -10,6 +10,7 @@ export interface GlobalOptions {
   config?: string
   json?: boolean
   host?: string
+  fast?: boolean
 }
 
 export interface StoredRemoteHost {

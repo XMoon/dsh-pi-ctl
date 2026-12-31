@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import type { Command } from 'commander'
 import type { HostTarget, SelectedConfig } from './config.js'
-import { locateRuntime, windowsNode } from './discovery.js'
+import { locateRuntime, windowsNode, type Runtime } from './discovery.js'
 import { CliError, inputError } from './errors.js'
 
 export interface Delegation {
@@ -14,12 +14,20 @@ export interface Delegation {
 
 export const tuiShortcuts = ['-c', '--continue', '--session', '--preset']
 
-export function delegationArguments(route: Delegation, profile: string, target: HostTarget = { kind: 'local' }): string[] {
+export function delegationArguments(
+  route: Delegation,
+  profile: string,
+  target: HostTarget = { kind: 'local' },
+  managedOverlayPath?: string,
+): string[] {
   if (route.entry === 'plugin') return ['plugin', '--profile', profile, '--', ...route.args]
   const entryArgs = route.entry === 'tui'
     ? target.kind === 'remote' ? ['remote', target.baseUrl] : []
     : [route.entry]
-  return ['--profile', profile, ...entryArgs, ...route.args]
+  const managedOverlayArgs = route.entry === 'tui' && target.kind === 'local' && managedOverlayPath !== undefined
+    ? ['--patch', managedOverlayPath]
+    : []
+  return ['--profile', profile, ...managedOverlayArgs, ...entryArgs, ...route.args]
 }
 
 // Find the ownership boundary, not the upstream grammar. Commander still
@@ -65,8 +73,13 @@ export function officialInvocation(config: SelectedConfig, args: string[], runti
     : { file: process.execPath, args: [runtime.launcher, ...args], env }
 }
 
-export async function delegate(config: SelectedConfig, args: string[], signal: AbortSignal): Promise<number> {
-  const invocation = officialInvocation(config, args)
+export async function delegate(
+  config: SelectedConfig,
+  args: string[],
+  signal: AbortSignal,
+  runtime: Runtime = locateRuntime(config),
+): Promise<number> {
+  const invocation = officialInvocation(config, args, runtime)
   // Finish local onboarding diagnostics before replacing the process.
   await new Promise<void>((resolve, reject) => process.stderr.write('', error => error ? reject(error) : resolve()))
   if (signal.aborted) throw inputError('Interrupted before official command dispatch.')
