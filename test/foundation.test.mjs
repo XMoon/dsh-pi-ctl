@@ -66,6 +66,8 @@ test('completion follows registered commands and options without crossing delega
     ['--pa', ['workspace', 'list'], '--path'],
     ['--no-s', ['workspace', 'list'], '--no-sessions'],
     ['--no-', ['workspace', 'list', '--path', '/host/project'], '--no-sessions'],
+    ['--no-f', [], '--no-fast'],
+    ['se', ['--no-fast'], 'session'],
     ['--tit', ['session', 'create'], '--title'],
     ['--run', ['subagent', 'list', 'one'], '--running'],
     ['--no-', ['session', 'wait', 'one'], '--no-output'],
@@ -112,6 +114,7 @@ test('completion follows registered commands and options without crossing delega
     expect(query(shell, 'sen', '--profile=chosen', 'session')).toContain('send')
   }
   expect(query('bash', '')).not.toContain('__complete')
+  expect(query('bash', '--fa')).toEqual([])
   expect(query('bash', '--run', 'subagent', 'follow', 'one')).toEqual([])
   expect(query('bash', '', 'schedule')).toEqual(expect.arrayContaining(['catalog', 'create', 'edit', 'history', 'limits', 'list', 'read', 'run']))
   expect(query('bash', '', 'schedule')).not.toContain('delete')
@@ -149,6 +152,20 @@ test('local config manages an explicit file without DSH, preserves other fields 
   writeFileSync(file, 'profile = [')
   expect(run(['set', 'profile', 'chosen']).status).toBe(2)
   expect(readFileSync(file, 'utf8')).toBe('profile = [')
+  expect(scene.calls()).toEqual([])
+})
+
+test('--fast and --no-fast=1 are rejected with exit 2 before dispatch', () => {
+  for (const args of [
+    ['--fast', 'tui'],
+    ['--no-fast=1'],
+    ['--fast'],
+  ]) {
+    const result = scene.run(['--config', join(scene.root, 'missing.toml'), ...args], { PATH: '/nonexistent' })
+    expect(result.status, JSON.stringify(args)).toBe(2)
+    expect(result.stdout + result.stderr).not.toBe('')
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error' })
+  }
   expect(scene.calls()).toEqual([])
 })
 

@@ -57,6 +57,39 @@ user explicitly approves the untested-version warning and rollback risk.
 HTTP(S) package/matrix sources authorized by the user; never include
 credentials or silently substitute an untrusted mirror.
 
+## Fast local TUI launch
+
+Local interactive TUI delegation defaults to managed fast startup only when all
+of these hold: macOS or Linux x64; stdin/stdout/stderr are all TTYs; the local
+(not Remote) `tui` route uses only recognized interactive arguments; exact
+qualified DSH `0.4.0-rc.2`, PiTUI `0.8.0` and Node `24.22.3`; non-source release
+install specs; PiTUI resolves in-profile by realpath with
+`supervisorFastOverlay === 1` and `osc7577ManagedOverlayHandoff === 1`. Otherwise
+launch falls back silently to full official startup. Fast startup performs a
+read-only projection through the installed PiTUI `./supervisor-overlay` module;
+it never attaches the Native SDK or edits Profile/Home/patch files.
+
+Global `--no-fast` before the route forces full startup; there is no `--fast`,
+subcommand or TOML key. Repeatable official launcher-prefix `--patch <path>` /
+`--patch=<path>` values stay byte-for-byte in order after the inserted managed
+`--patch`, so user patches retain precedence over the managed overlay. A late
+`--patch` after app arguments, `--`, help/version, config dumps, `--profile`,
+`--from-default-profile`, `--relogin`, conflicting `--session`/`-c`, Remote
+targets and unknown arguments stay full. When fast startup retains unknown or
+custom rows or rows protected by user patches, it prints one upfront stderr
+notice; if a custom plugin fails, retry `dsh-pi-ctl --no-fast` with the original
+arguments. Clean stock Profiles stay silent.
+
+The durable immutable cache lives at
+`$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/` (or
+`~/.config/dsh-pi-ctl/startup-overlays/v1/`), independent of `--config`.
+Cache files are content-addressed, owner-only and reusable across launches;
+OSC 7577 Program Resume depends on and verifies them. Never manually delete
+them while any Program Resume may rely on it; clean up only manually after
+confirming no dependency. Unexpected cache-security/IO, helper-import or
+output-validation failures print one short secret-free diagnostic and fall
+through once to full launch.
+
 ## Host MCP manager
 
 These are root Host manager operations, separate from the per-handle

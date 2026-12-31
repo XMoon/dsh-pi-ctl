@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { existsSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
-import { dirname, join, delimiter } from 'node:path'
+import { existsSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
+import { dirname, join, delimiter, resolve } from 'node:path'
 import { consumer } from './support/consumer.mjs'
+import { runInPty } from './support/pty.mjs'
 import { officialInvocation } from '../dist/delegation.js'
 
 let scene
@@ -295,3 +296,102 @@ test('failed Remote TUI delegation returns the launcher exit without retrying Lo
   expect(result.stderr).toBe('')
   expect(scene.calls()).toEqual([])
 })
+
+test('--no-fast prefix preserves baseline argv, environment, exit status and process identity', () => {
+  for (const [args, forwarded] of [
+    [['--no-fast', 'tui'], []],
+    [['--no-fast', 'tui', '-c'], ['-c']],
+  ]) {
+    const result = scene.run(['--config', scene.config, ...args])
+    expect(result.status, result.stdout + result.stderr).toBe(7)
+    const { pid, ...output } = JSON.parse(result.stdout)
+    expect(output).toEqual({ argv: ['--profile', scene.profile, ...forwarded], cwd: process.cwd(), home: scene.dshHome })
+    if (process.platform === 'win32') expect(pid).not.toBe(result.pid)
+    else expect(pid).toBe(result.pid)
+    expect(result.stderr).toBe('')
+  }
+  expect(existsSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays'))).toBe(false)
+  expect(scene.calls()).toEqual([])
+})
+
+test('tui --no-fast forwards --no-fast to the official launcher unchanged', () => {
+  for (const forwardedArgs of [['--no-fast'], ['--no-fast', '-c']]) {
+    const result = scene.run(['--config', scene.config, 'tui', ...forwardedArgs])
+    expect(result.status, result.stderr + result.stdout).toBe(7)
+    expect(JSON.parse(result.stdout).argv).toEqual(['--profile', scene.profile, ...forwardedArgs])
+    expect(result.stderr).toBe('')
+  }
+  expect(scene.calls()).toEqual([])
+})
+
+test('--no-fast on non-TUI routes is consumed by the CTL prefix without forwarding or side effects', () => {
+  for (const entry of ['daemon', 'web', 'acp', 'plugin']) {
+    const args = ['status', '--unknown', 'a b']
+    const result = scene.run(['--config', scene.config, '--no-fast', entry, ...args])
+    expect(result.status, entry + result.stderr).toBe(7)
+    const expected = entry === 'plugin'
+      ? ['plugin', '--profile', scene.profile, '--', ...args]
+      : ['--profile', scene.profile, entry, ...args]
+    expect(JSON.parse(result.stdout).argv).toEqual(expected)
+    expect(result.stderr).toBe('')
+  }
+  expect(existsSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays'))).toBe(false)
+  expect(scene.calls()).toEqual([])
+})
+
+test('--fast exits 2 before any official dispatch', () => {
+  const result = scene.run(['--config', scene.config, '--fast', 'tui', '-c'])
+  expect(result.status).toBe(2)
+  expect(result.stdout + result.stderr).not.toBe('')
+  expect(scene.calls()).toEqual([])
+})
+
+test.runIf((process.platform === 'darwin' || (process.platform === 'linux' && process.arch === 'x64')) && process.versions.node === '24.22.3')(
+  'real PTY --no-fast bypasses qualified fast preflight, helper import and cache IO', { timeout: 60_000 }, () => {
+    const marker = join(scene.root, 'fast-helper-called')
+    writeFileSync(scene.anchor, JSON.stringify({ ...JSON.parse(readFileSync(scene.anchor, 'utf8')), version: '0.4.0-rc.2' }))
+    writeFileSync(join(scene.profileDir, 'package.json'), JSON.stringify({
+      dependencies: { '@xmoon76/dsh-pi-tui': '0.8.0' },
+      dsh: { profile: { bundles: ['@xmoon76/dsh-pi-tui'] } },
+    }))
+    writeFileSync(join(scene.sdkDir, 'package.json'), JSON.stringify({
+      name: '@xmoon76/dsh-pi-tui',
+      version: '0.8.0',
+      type: 'module',
+      exports: { './package.json': './package.json', './native-client': './index.mjs', './supervisor-overlay': './supervisor-overlay.mjs' },
+      dshPiTuiInternalCapabilities: {
+        osc7577ClientHandoff: 1,
+        hostReplacementClientHandoff: 1,
+        osc7577ManagedOverlayHandoff: 1,
+        supervisorFastOverlay: 1,
+      },
+    }))
+    writeFileSync(join(scene.sdkDir, 'supervisor-overlay.mjs'), `import { writeFileSync } from 'node:fs'
+export const SUPERVISOR_OVERLAY_SCHEMA_VERSION = 1
+export function computeSupervisorOverlayProjection() {
+  writeFileSync(${JSON.stringify(marker)}, 'called')
+  throw new Error('secret fast helper path')
+}
+`)
+    const env = Object.fromEntries(Object.entries(scene.env).filter(([, value]) => value !== undefined))
+    const run = args => runInPty([process.execPath, resolve('dist/cli.js'), '--config', scene.config, ...args], {
+      env, cwd: scene.root, timeout: 30_000,
+    })
+    const control = run(['tui', '-c'])
+    expect(control.status, control.stderr + control.stdout).toBe(7)
+    expect(existsSync(marker)).toBe(true)
+    expect(control.stderr).toBe('dsh-pi-ctl: fast startup unavailable (projection); continuing with full launch.\n')
+    rmSync(marker)
+    rmSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl'), { recursive: true, force: true })
+
+    const bypassed = run(['--no-fast', 'tui', '-c'])
+    expect(bypassed.status, bypassed.stderr + bypassed.stdout).toBe(7)
+    expect(bypassed.stderr).toBe('')
+    expect(existsSync(marker)).toBe(false)
+    expect(existsSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl'))).toBe(false)
+    const record = JSON.parse(bypassed.stdout.trim())
+    expect(record.argv).toEqual(['--profile', scene.profile, '-c'])
+    expect(record.pid).toBe(bypassed.pid)
+    expect(record.home).toBe(scene.dshHome)
+  },
+)

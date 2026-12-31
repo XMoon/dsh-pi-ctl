@@ -10,7 +10,8 @@ import { interactive, profileInventory, selectProfile } from './profiles.js'
 import { delegationRoute, delegationArguments, delegate } from './delegation.js'
 import { completionCandidates, completionScripts, completionShells, type CompletionShell } from './completion.js'
 import { smartInstall } from './install.js'
-import { discover, locateRuntime, profileEnvironment, profileInstallation, requireRemoteLogin, requireRemoteLogout, type Discovery } from './discovery.js'
+import { discover, locateRuntime, profileEnvironment, profileInstallation, requireRemoteLogin, requireRemoteLogout, type Discovery, type Runtime } from './discovery.js'
+import { prepareFastTuiLaunch } from './fast-launch.js'
 import { withClient, withCredentialHome, withSession, type AttachOptions, type NativeRoot, type NativeRootStatus } from './client.js'
 import { errorExit, errorResult, exitFor, formatResult, isWriteReceipt, type Result } from './output.js'
 import { compactReadResult, compactWaitResult, omitWaitOutput } from './compact.js'
@@ -199,6 +200,7 @@ program
   .option('--host <key|base-url>', 'Global prefix: select a configured Host key, HTTP(S) URL, or local')
   .option('--dsh-home <path>', 'DSH home override')
   .option('--config <path>', 'TOML configuration file')
+  .option('--no-fast', 'Use full official startup without the managed fast overlay')
   .option('--json', 'Emit machine-readable JSON')
   .exitOverride()
   .configureOutput({ outputError: () => {} })
@@ -1632,7 +1634,22 @@ try {
       }
     }
     const config = await selectProfile(loaded, canSelect, controller.signal)
-    delegatedExit = await delegate(config, delegationArguments(route, config.profile, target ?? { kind: 'local' }), controller.signal)
+    let runtime: Runtime | undefined
+    let managedOverlayPath: string | undefined
+    if (route.entry === 'tui' && target?.kind === 'local' && options.fast !== false && interactive(Boolean(options.json))) {
+      if (controller.signal.aborted) throw inputError('Interrupted before official command dispatch.')
+      const located = locateRuntime(config)
+      const prepared = await prepareFastTuiLaunch({ route, config, target, runtime: located })
+      if (controller.signal.aborted) throw inputError('Interrupted before official command dispatch.')
+      runtime = prepared.runtime
+      if (prepared.kind === 'fast') managedOverlayPath = prepared.overlayPath
+    }
+    delegatedExit = await delegate(
+      config,
+      delegationArguments(route, config.profile, target ?? { kind: 'local' }, managedOverlayPath),
+      controller.signal,
+      runtime,
+    )
   }
 } catch (error) {
   if (error instanceof CommanderError) {

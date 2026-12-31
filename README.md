@@ -104,6 +104,26 @@ dsh-pi-ctl tui --session my-project --preset standard
 无参数时仅在交互终端启动。将 CTL 全局选项放在 `tui` 前，后续参数原样交给官方
 DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于委派命令。
 
+在 macOS 或 Linux x64 的交互终端中，且所选 Profile 使用已限定的精确 DSH/PiTUI/Node 版本
+（当前为 DSH `0.4.0-rc.2`、PiTUI `0.8.0`、Node `24.22.3`）、非源码安装并满足相应内部能力时，
+本地 TUI 启动默认使用受管快速启动：通过所选 Profile 已安装 PiTUI 的只读投影计算并发布
+不可变 overlay，再委派官方 DSH 启动；不附加 Native SDK、不修改用户 Profile/Home/patch。
+其他平台、非 TTY、版本/能力不满足或参数不属于可安全识别的本地交互形态时，静默回退完整启动。
+全局 `--no-fast` 必须放在路由前，强制完整启动；不提供 `--fast` 或 TOML 配置键。
+
+官方 launcher 前缀中可重复的 `--patch <path>` / `--patch=<path>` 原样保留并继续优先于
+受管 overlay（受管 `--patch` 插在用户参数之前）；只有前缀位置的 `--patch` 才允许快速启动。
+`--`、帮助/版本、配置转储、`--from-default-profile`、`--profile`、迟到的 `--patch`、
+冲突的 `--session`/`-c`、`--relogin`、Remote 和其他未知参数均保持完整启动。若快速启动保留了
+未知/自定义或用户 patch 触及的插件行，启动前在 stderr 提示一次；如自定义插件启动失败，
+保留原参数重试 `dsh-pi-ctl --no-fast`。干净的 stock Profile 不输出额外提示。
+
+受管缓存持久保存在 `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/`（未设置时
+`~/.config/dsh-pi-ctl/startup-overlays/v1/`），不受 `--config` 影响；文件内容寻址、不可变、
+仅属主可读写，可跨启动复用，且 OSC 7577 Program Resume 依赖并校验它。不要在有 Program
+Resume 依赖时手动清理；仅在确认无依赖后自行删除该缓存目录，CLI 不自动清理。预检缓存/辅助模块
+失败只输出简短、不含路径/密钥/完整参数或 Profile 名的诊断，并单次回退完整启动。
+
 ## 配置和连接
 
 `daemon`、`web`、`acp`、`plugin` 也使用官方 CLI 委派。CTL 全局选项放在前面，

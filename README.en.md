@@ -122,6 +122,39 @@ No-argument launch requires an interactive terminal. Put CTL global options
 before `tui`; following arguments are passed unchanged to official DSH/PiTUI.
 Use `tui --help` for upstream help. CTL `--json` is not for delegated commands.
 
+In an interactive terminal on macOS or Linux x64, a selected Profile using the
+qualified exact DSH/PiTUI/Node versions (currently DSH `0.4.0-rc.2`, PiTUI
+`0.8.0`, Node `24.22.3`), a non-source release install and the required internal
+capabilities defaults to managed fast startup: it computes and publishes an
+immutable overlay through the installed PiTUI package's read-only projection,
+then delegates to official DSH launch without Native SDK attach or changes to
+the user Profile, Home or patches. Other platforms, non-TTY runs, unqualified
+versions/capabilities, and arguments outside the safely recognized local
+interactive form fall back silently to full launch. Global `--no-fast` must
+precede the route and forces full startup; there is no `--fast` flag or TOML
+configuration key.
+
+Repeatable official launcher-prefix `--patch <path>` / `--patch=<path>` values
+are kept unchanged and still take precedence over the managed overlay (the
+managed `--patch` is inserted before user arguments); only prefix-position
+`--patch` enables fast startup. `--`, help/version, config dumps,
+`--from-default-profile`, `--profile`, a late `--patch`, conflicting
+`--session`/`-c`, `--relogin`, Remote targets and other unknown arguments keep
+full launch. When fast startup retains unknown/custom or user-patched rows, it
+prints one upfront stderr notice; if a custom plugin fails to start, retry
+`dsh-pi-ctl --no-fast` with the original arguments. A clean stock Profile emits
+no extra notice.
+
+The managed cache is durable at `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/`
+(or `~/.config/dsh-pi-ctl/startup-overlays/v1/` when XDG is unset) and is
+independent of `--config`; files are content-addressed, immutable and
+owner-only, reusable across launches, and inspected/reused by OSC 7577 Program
+Resume. Do not manually remove it while any Program Resume may depend on it;
+delete the cache directory yourself only after confirming no such dependency,
+since CTL never cleans it automatically. Preflight cache/helper failures print
+one short secret-free diagnostic (no paths, keys, full argv or Profile names)
+and fall through once to full launch.
+
 `daemon`, `web`, `acp` and `plugin` also delegate to the official CLI. Put CTL
 global options first; the remaining arguments and exit status belong to DSH.
 `plugin` forwards its arguments through DSH's pnpm entry. `acp stdio` requires
