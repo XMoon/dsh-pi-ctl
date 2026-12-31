@@ -122,17 +122,20 @@ No-argument launch requires an interactive terminal. Put CTL global options
 before `tui`; following arguments are passed unchanged to official DSH/PiTUI.
 Use `tui --help` for upstream help. CTL `--json` is not for delegated commands.
 
-In an interactive terminal on macOS or Linux x64, a selected Profile using the
-qualified exact DSH/PiTUI/Node versions (currently DSH `0.4.0-rc.2`, PiTUI
-`0.8.0`, Node `24.22.3`), a non-source release install and the required internal
-capabilities defaults to managed fast startup: it computes and publishes an
+In an interactive terminal on macOS or Linux, local TUI launches default to
+managed fast startup whenever the selected Profile has PiTUI installed and
+enabled, it exposes the required internal capabilities
+(`supervisorFastOverlay === 1` and `osc7577ManagedOverlayHandoff === 1`), and
+its live read-only projection succeeds. Local development and local package
+installs via `link:`, `file:` and `workspace:` are supported, with no exact DSH,
+PiTUI or Node version restriction. Fast startup computes and publishes an
 immutable overlay through the installed PiTUI package's read-only projection,
 then delegates to official DSH launch without Native SDK attach or changes to
-the user Profile, Home or patches. Other platforms, non-TTY runs, unqualified
-versions/capabilities, and arguments outside the safely recognized local
-interactive form fall back silently to full launch. Global `--no-fast` must
-precede the route and forces full startup; there is no `--fast` flag or TOML
-configuration key.
+the user Profile, Home or patches. Other platforms (such as Windows), non-TTY
+runs, missing capabilities, ineligible projections, and arguments outside the
+safely recognized local interactive form fall back silently to full launch.
+Global `--no-fast` must precede the route and forces full startup; there is no
+`--fast` flag or TOML configuration key.
 
 Repeatable official launcher-prefix `--patch <path>` / `--patch=<path>` values
 are kept unchanged and still take precedence over the managed overlay (the

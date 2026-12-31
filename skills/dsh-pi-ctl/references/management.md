@@ -59,15 +59,17 @@ credentials or silently substitute an untrusted mirror.
 
 ## Fast local TUI launch
 
-Local interactive TUI delegation defaults to managed fast startup only when all
-of these hold: macOS or Linux x64; stdin/stdout/stderr are all TTYs; the local
-(not Remote) `tui` route uses only recognized interactive arguments; exact
-qualified DSH `0.4.0-rc.2`, PiTUI `0.8.0` and Node `24.22.3`; non-source release
-install specs; PiTUI resolves in-profile by realpath with
-`supervisorFastOverlay === 1` and `osc7577ManagedOverlayHandoff === 1`. Otherwise
-launch falls back silently to full official startup. Fast startup performs a
-read-only projection through the installed PiTUI `./supervisor-overlay` module;
-it never attaches the Native SDK or edits Profile/Home/patch files.
+Local interactive TUI delegation on macOS or Linux defaults to managed fast startup only
+when stdin/stdout/stderr are all TTYs; the local (not Remote) `tui` route uses only
+recognized interactive arguments; the selected Profile declares and enables PiTUI, whose
+package resolves from the Profile and exposes `supervisorFastOverlay === 1` and
+`osc7577ManagedOverlayHandoff === 1`; the helper module exports schema version 1 and a
+supported projection; and the live read-only projection returns an eligible overlay.
+There is no exact DSH/PiTUI/Node version or release-install restriction (`link:`, `file:`
+and `workspace:` local installs are accepted). Otherwise launch falls back silently to
+full official startup. Fast startup performs a read-only projection through the installed
+PiTUI `./supervisor-overlay` module; it never attaches the Native SDK or edits
+Profile/Home/patch files.
 
 Global `--no-fast` before the route forces full startup; there is no `--fast`,
 subcommand or TOML key. Repeatable official launcher-prefix `--patch <path>` /

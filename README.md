@@ -104,11 +104,13 @@ dsh-pi-ctl tui --session my-project --preset standard
 无参数时仅在交互终端启动。将 CTL 全局选项放在 `tui` 前，后续参数原样交给官方
 DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于委派命令。
 
-在 macOS 或 Linux x64 的交互终端中，且所选 Profile 使用已限定的精确 DSH/PiTUI/Node 版本
-（当前为 DSH `0.4.0-rc.2`、PiTUI `0.8.0`、Node `24.22.3`）、非源码安装并满足相应内部能力时，
-本地 TUI 启动默认使用受管快速启动：通过所选 Profile 已安装 PiTUI 的只读投影计算并发布
-不可变 overlay，再委派官方 DSH 启动；不附加 Native SDK、不修改用户 Profile/Home/patch。
-其他平台、非 TTY、版本/能力不满足或参数不属于可安全识别的本地交互形态时，静默回退完整启动。
+在 macOS 或 Linux 的交互终端中，本地 TUI 启动默认使用受管快速启动：只要所选 Profile
+已安装并启用 PiTUI、具备所需内部能力（`supervisorFastOverlay === 1` 与
+`osc7577ManagedOverlayHandoff === 1`）且实时只读投影通过即可；支持 `link:`、`file:`、
+`workspace:` 本地开发与本地包安装，不限定 DSH、PiTUI 或 Node 的精确版本。快启动通过
+所选 Profile 已安装 PiTUI 的只读投影计算并发布不可变 overlay，再委派官方 DSH 启动；
+不附加 Native SDK、不修改用户 Profile/Home/patch。Windows 等其他平台、非 TTY、缺少
+所需能力、投影不适用或参数不属于可安全识别的本地交互形态时，静默回退完整启动。
 全局 `--no-fast` 必须放在路由前，强制完整启动；不提供 `--fast` 或 TOML 配置键。
 
 官方 launcher 前缀中可重复的 `--patch <path>` / `--patch=<path>` 原样保留并继续优先于

@@ -346,17 +346,17 @@ test('--fast exits 2 before any official dispatch', () => {
   expect(scene.calls()).toEqual([])
 })
 
-test.runIf((process.platform === 'darwin' || (process.platform === 'linux' && process.arch === 'x64')) && process.versions.node === '24.22.3')(
-  'real PTY --no-fast bypasses qualified fast preflight, helper import and cache IO', { timeout: 60_000 }, () => {
+test.runIf(process.platform === 'darwin' || process.platform === 'linux')(
+  'real PTY --no-fast bypasses fast preflight, helper import and cache IO', { timeout: 60_000 }, () => {
     const marker = join(scene.root, 'fast-helper-called')
-    writeFileSync(scene.anchor, JSON.stringify({ ...JSON.parse(readFileSync(scene.anchor, 'utf8')), version: '0.4.0-rc.2' }))
+    writeFileSync(scene.anchor, JSON.stringify({ ...JSON.parse(readFileSync(scene.anchor, 'utf8')), version: '0.5.0-local' }))
     writeFileSync(join(scene.profileDir, 'package.json'), JSON.stringify({
-      dependencies: { '@xmoon76/dsh-pi-tui': '0.8.0' },
+      dependencies: { '@xmoon76/dsh-pi-tui': 'file:../pitui-local' },
       dsh: { profile: { bundles: ['@xmoon76/dsh-pi-tui'] } },
     }))
     writeFileSync(join(scene.sdkDir, 'package.json'), JSON.stringify({
       name: '@xmoon76/dsh-pi-tui',
-      version: '0.8.0',
+      version: '0.9.0-local',
       type: 'module',
       exports: { './package.json': './package.json', './native-client': './index.mjs', './supervisor-overlay': './supervisor-overlay.mjs' },
       dshPiTuiInternalCapabilities: {
