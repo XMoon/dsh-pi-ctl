@@ -261,8 +261,8 @@ test('prepareFastTuiLaunch qualifies the stock fixture and publishes a canonical
   expect(traceOf(scene)).toHaveLength(2)
 })
 
-test('prepareFastTuiLaunch uses the real host facts and qualifies on macOS and Linux', async () => {
-  const eligible = process.platform === 'darwin' || process.platform === 'linux'
+test('prepareFastTuiLaunch uses the real host facts and qualifies on macOS, Linux and Windows', async () => {
+  const eligible = process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32'
   const stderr = []
   const result = await prepareFastTuiLaunch({
     route: { prefix: [], entry: 'tui', args: [], implicit: true },
@@ -275,12 +275,33 @@ test('prepareFastTuiLaunch uses the real host facts and qualifies on macOS and L
     writeStderr: text => stderr.push(text),
   })
   expect(stderr).toEqual([])
-  if (eligible) expect(result.kind).toBe('fast')
+  if (eligible) {
+    expect(result).toMatchObject({ kind: 'fast', runtime: scene.runtime, reused: false })
+    expect(result.overlayPath).toBe(join(realpathSync(cacheDirOf(scene.env)), SAMPLE_FILENAME))
+    expect(readFileSync(result.overlayPath, 'utf8')).toBe(SAMPLE_CONTENT)
+    expect(traceOf(scene)).toHaveLength(1)
+    expect(traceOf(scene)[0].input.platform).toBe(process.platform)
+  }
   else {
     expect(result.kind).toBe('full')
     expect(existsSync(cacheDirOf(scene.env))).toBe(false)
     expect(traceOf(scene)).toEqual([])
   }
+})
+
+test('platform win32 qualifies and publishes the managed overlay', async () => {
+  const { result, stderr } = await prepare(scene, { platform: 'win32' })
+  expect(stderr).toBe('')
+  expect(result).toMatchObject({ kind: 'fast', runtime: scene.runtime, reused: false })
+  expect(result.overlayPath).toBe(join(realpathSync(cacheDirOf(scene.env)), SAMPLE_FILENAME))
+  expect(realpathSync(result.overlayPath)).toBe(result.overlayPath)
+  expect(readFileSync(result.overlayPath, 'utf8')).toBe(SAMPLE_CONTENT)
+  const trace = traceOf(scene)
+  expect(trace).toHaveLength(1)
+  expect(trace[0].input.platform).toBe('win32')
+  const reused = await prepare(scene, { platform: 'win32' })
+  expect(reused.result).toMatchObject({ kind: 'fast', reused: true, overlayPath: result.overlayPath })
+  expect(reused.stderr).toBe('')
 })
 
 test('local link/file/workspace installs and arbitrary DSH/PiTUI versions qualify', async () => {
@@ -351,7 +372,6 @@ process.stdout.write(JSON.stringify({ kind: result.kind, stderr }))
 
 test('unsupported platform, non-TTY, routes, args and capabilities fall back silently without projection or cache', async () => {
   const cases = [
-    ['windows', { platform: 'win32' }],
     ['freebsd', { platform: 'freebsd' }],
     ['non-tty', { isTTY: false }],
     ['remote target', { target: { kind: 'remote', baseUrl: 'https://lab.example.invalid/dsh/' } }],
