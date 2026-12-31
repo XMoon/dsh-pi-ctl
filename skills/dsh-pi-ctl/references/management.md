@@ -66,8 +66,8 @@ package resolves from the Profile and exposes `supervisorFastOverlay === 1` (PiT
 module exports schema version 1 and a supported projection; and the live read-only
 projection returns an eligible overlay.
 There is no exact DSH/PiTUI/Node version or release-install restriction (`link:`, `file:`
-and `workspace:` local installs are accepted). Otherwise launch falls back silently to
-full official startup. Fast startup performs a read-only projection through the installed
+and `workspace:` local installs are accepted). Otherwise launch falls back to full official
+startup (silent for ineligible cases unless `DSH_PI_CTL_DEBUG=1`). Fast startup performs a read-only projection through the installed
 PiTUI `./supervisor-overlay` module; it never attaches the Native SDK or edits
 Profile/Home/patch files.
 
@@ -87,12 +87,19 @@ needs those rows.
 The durable immutable cache lives at
 `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/` (or
 `~/.config/dsh-pi-ctl/startup-overlays/v1/`), independent of `--config`.
-Cache files are content-addressed, owner-only and reusable across launches;
-OSC 7577 Program Resume depends on and verifies them. Never manually delete
-them while any Program Resume may rely on it; clean up only manually after
-confirming no dependency. Unexpected cache-security/IO, helper-import or
-output-validation failures print one short secret-free diagnostic and fall
-through once to full launch.
+Cache files are content-addressed and reusable across launches; new directories
+use `0700`, same-directory temporary files use `0600`, and atomic `rename`
+publishes or self-heals mismatched/corrupt content. Dotfiles/stow symlinks and
+existing `0755` directories or `0644` files are tolerated; POSIX rejects only
+group/world-writable cache directories (and non-directories). OSC 7577 Program
+Resume depends on and verifies them. Never manually delete them while any
+Program Resume may rely on it; clean up only manually after confirming no
+dependency. Unexpected cache/IO, helper-import or output-validation failures
+print one short secret-free diagnostic preserving a sanitized error code (such
+as `cache:eacces`, `cache:unsafe-permissions` or
+`helper-import:err_module_not_found`) and fall through once to full launch.
+`DSH_PI_CTL_DEBUG=1` additionally prints sanitized skipped reasons for silent
+ineligible fallbacks (default remains silent).
 
 ## Host MCP manager
 

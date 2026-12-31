@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
-import { writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { consumer } from './support/consumer.mjs'
 
 let scene
@@ -420,6 +420,45 @@ test('malformed local contribution files fail before attach; schema errors come 
     })
   }
   expect(methods()).toEqual(['attach', 'openSession', 'close', 'attach', 'openSession', 'close'])
+})
+
+test('contribution I/O errors keep errno and AbortError is not misreported as UTF-8', async () => {
+  const directory = join(scene.root, 'contribution-dir')
+  mkdirSync(directory)
+  const failure = result => JSON.parse(result.stdout).result.message
+  const missing = scene.run(args(['--system-prompt-file', join(scene.root, 'missing')]))
+  expect(missing.status).toBe(2)
+  expect(failure(missing)).toMatch(/ENOENT/)
+  expect(failure(missing)).not.toMatch(/UTF-8/)
+  const notFile = scene.run(args(['--system-prompt-file', directory]))
+  expect(notFile.status).toBe(2)
+  expect(failure(notFile)).toMatch(/not a regular file/)
+  expect(failure(notFile)).not.toMatch(/UTF-8/)
+  const invalid = join(scene.root, 'invalid-utf8.txt')
+  writeFileSync(invalid, Buffer.from([0xff]))
+  const malformed = scene.run(args(['--system-prompt-file', invalid]))
+  expect(malformed.status).toBe(2)
+  expect(failure(malformed)).toMatch(/UTF-8/)
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const unreadable = join(scene.root, 'unreadable.txt')
+    writeFileSync(unreadable, 'secret-sentinel', { mode: 0o600 })
+    chmodSync(unreadable, 0o000)
+    try {
+      const denied = scene.run(args(['--system-prompt-file', unreadable]))
+      expect(denied.status).toBe(2)
+      expect(failure(denied)).toMatch(/EACCES/)
+      expect(failure(denied)).not.toContain('secret-sentinel')
+    } finally {
+      chmodSync(unreadable, 0o600)
+    }
+  }
+  expect(methods()).toEqual([])
+  const { readContributionOptions } = await import('../dist/contributions.js')
+  const controller = new AbortController()
+  controller.abort()
+  await expect(readContributionOptions({ systemPromptFile: join(scene.root, 'missing') }, controller.signal))
+    .rejects.toMatchObject({ name: 'AbortError' })
+  expect(methods()).toEqual([])
 })
 
 test('SDK scoped acquisition refusal never falls back or submits, and diagnostics do not leak configuration', async () => {

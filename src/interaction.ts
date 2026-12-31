@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import type { NativeApprovalOutcome, NativeApprovalRequest, NativeAttachOptions, NativeQuestionAnswer, NativeQuestionRequest } from '@xmoon76/dsh-pi-tui/native-client'
-import type { Result } from './output.js'
+import { codeOf, messageOf } from './errors.js'
+import { terminalText, type Result } from './output.js'
 
 type CallbackOptions = Pick<NativeAttachOptions, 'onQuestion' | 'onApproval'>
 type Input = Record<string, unknown>
@@ -55,7 +56,16 @@ export function interaction(sessionId: string, enabled: { questions?: boolean; a
   }
   const interrupt = () => stop(end('interrupted'))
   const eof = () => stop(end('eof'))
-  const inputFailure = () => stop({ kind: 'unavailable', code: 'CTL_INTERACTION_INPUT_FAILED', message: 'Interaction input failed.' })
+  const inputFailure = (error: unknown) => {
+    const code = codeOf(error)
+    const message = error === undefined ? '' : messageOf(error)
+    const detail = code === undefined ? message : message.includes(code) ? message : `${code}: ${message}`
+    stop({
+      kind: 'unavailable',
+      code: 'CTL_INTERACTION_INPUT_FAILED',
+      message: detail === '' ? 'Interaction input failed.' : `Interaction input failed (${terminalText(detail)}).`,
+    })
+  }
   input.on('close', eof)
   input.on('error', inputFailure)
   parent.addEventListener('abort', interrupt, { once: true })

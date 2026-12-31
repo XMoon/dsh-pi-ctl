@@ -68,13 +68,11 @@ export function validHostKey(value: string): boolean {
 }
 
 function parseRemoteBaseUrl(value: string): string | undefined {
-  if (typeof value !== 'string' || value === '' || /[\u0000-\u0020\u007f]/u.test(value)) return undefined
-  if (value.includes('?') || value.includes('#') || value.includes('@')) return undefined
-  if (!/^https?:\/\//iu.test(value)) return undefined
+  if (value === '' || /[\u0000-\u0020\u007f?#]/u.test(value)) return undefined
   let url: URL
   try { url = new URL(value) } catch { return undefined }
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.hostname === ''
-    || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined
+    || url.username !== '' || url.password !== '') return undefined
   if (!url.pathname.endsWith('/')) url.pathname += '/'
   return url.href
 }
@@ -118,15 +116,20 @@ function readConfig(path: string, explicit: boolean): StoredConfig {
   let parsed: unknown
   try {
     parsed = parse(source)
-  } catch {
-    throw new CliError('CTL_CONFIG_PARSE', `${path}: invalid TOML configuration`, 2)
+  } catch (error) {
+    const line = typeof error === 'object' && error !== null && 'line' in error && typeof error.line === 'number' ? error.line : undefined
+    const column = typeof error === 'object' && error !== null && 'column' in error && typeof error.column === 'number' ? error.column : undefined
+    const rawReason = messageOf(error).split('\n', 1)[0]!.replace(/^Invalid TOML document:\s*/i, '').trim()
+    const reason = rawReason.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 160)
+    const location = line === undefined ? '' : column === undefined ? ` at line ${line}` : ` at line ${line}, column ${column}`
+    throw new CliError('CTL_CONFIG_PARSE', `${path}: invalid TOML configuration${location}${reason === '' ? '' : `: ${reason}`}`, 2)
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw configFieldError(`${path}: invalid configuration`)
   const result: StoredConfig = {}
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (key === 'profile' || key === 'dsh_home' || key === 'dsh_anchor') {
       if (typeof value !== 'string' || value.trim() === '') throw configFieldError(`${path}: invalid configuration field`)
-      result[key] = key === 'profile' ? validProfile(value) : value
+      result[key] = value
     } else if (key === 'default_host') {
       if (typeof value !== 'string' || !validHostKey(value)) throw configFieldError(`${path}: invalid configuration field`)
       result.default_host = value

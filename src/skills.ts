@@ -36,8 +36,8 @@ function bundleError(message: string): CliError {
   return new CliError('CTL_SKILL_BUNDLE', `Invalid bundled skill: ${message}`)
 }
 
-function bundle(): Bundle {
-  const files: BundleFile[] = []
+function listBundleFiles(): string[] {
+  const files: string[] = []
   const visit = (dir: string, prefix: string): void => {
     let names: string[]
     try { names = readdirSync(dir) } catch (error) { throw bundleError(messageOf(error)) }
@@ -49,32 +49,33 @@ function bundle(): Bundle {
       }
       const path = join(dir, entry)
       let stat: Stats
-      try { stat = lstatSync(path) } catch (error) { throw bundleError(messageOf(error)) }
-      if (stat.isSymbolicLink()) throw bundleError(`symbolic link ${rel}.`)
+      try { stat = statSync(path) } catch (error) { throw bundleError(messageOf(error)) }
       if (stat.isDirectory()) { visit(path, rel); continue }
       if (!stat.isFile()) throw bundleError(`not a regular file or directory: ${rel}.`)
-      let bytes: Buffer
-      let text: string
-      try {
-        bytes = readFileSync(path)
-        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-      } catch (error) {
-        throw bundleError(`${rel}: ${messageOf(error)}`)
-      }
-      files.push({ path: rel, bytes, text, sha256: sha(bytes) })
+      files.push(rel)
     }
   }
-  try {
-    const root = lstatSync(bundleRoot, { throwIfNoEntry: false })
-    if (root?.isSymbolicLink()) throw bundleError('skill directory is a symbolic link.')
-    if (!root?.isDirectory()) throw bundleError('missing skill directory.')
-    visit(bundleRoot, '')
-  } catch (error) {
-    if (error instanceof CliError && error.code === 'CTL_SKILL_BUNDLE') throw error
-    throw bundleError(messageOf(error))
-  }
-  files.sort((a, b) => lexical(a.path, b.path))
-  if (!files.some(file => file.path === skillFile)) throw bundleError(`missing ${skillFile}.`)
+  let root: Stats
+  try { root = statSync(bundleRoot) } catch (error) { throw bundleError(messageOf(error)) }
+  if (!root.isDirectory()) throw bundleError('missing skill directory.')
+  visit(bundleRoot, '')
+  files.sort(lexical)
+  if (!files.includes(skillFile)) throw bundleError(`missing ${skillFile}.`)
+  return files
+}
+
+function bundle(): Bundle {
+  const files: BundleFile[] = listBundleFiles().map(rel => {
+    let bytes: Buffer
+    let text: string
+    try {
+      bytes = readFileSync(join(bundleRoot, ...rel.split('/')))
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    } catch (error) {
+      throw bundleError(`${rel}: ${messageOf(error)}`)
+    }
+    return { path: rel, bytes, text, sha256: sha(bytes) }
+  })
   return { files, byPath: new Map(files.map(file => [file.path, file])) }
 }
 
@@ -86,14 +87,25 @@ function isSafeRelativePath(path: string): boolean {
 
 export function showSkill(path: string | undefined, list: boolean, json: boolean): Result | string {
   if (list && path !== undefined) throw inputError('Choose a file or --files, not both.')
-  const bundled = bundle()
-  if (list) return { kind: 'ok', value: { name, files: bundled.files.map(file => file.path) } }
+  if (list) return { kind: 'ok', value: { name, files: listBundleFiles() } }
   const requested = path ?? skillFile
   if (!isSafeRelativePath(requested)) throw inputError('Expected a relative file path from skills show --files.')
-  const file = bundled.byPath.get(requested)
-  if (!file) throw inputError(`No bundled skill file: ${requested}. Use skills show --files.`)
-  if (json) return { kind: 'ok', value: { path: requested, encoding: 'utf8', data: file.text } }
-  return file.text
+  const target = join(bundleRoot, ...requested.split('/'))
+  let stat: Stats
+  try { stat = statSync(target) } catch (error) {
+    const code = codeOf(error)
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw inputError(`No bundled skill file: ${requested}. Use skills show --files.`)
+    throw bundleError(`${requested}: ${messageOf(error)}`)
+  }
+  if (!stat.isFile()) throw inputError(`No bundled skill file: ${requested}. Use skills show --files.`)
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(target))
+  } catch (error) {
+    throw bundleError(`${requested}: ${messageOf(error)}`)
+  }
+  if (json) return { kind: 'ok', value: { path: requested, encoding: 'utf8', data: text } }
+  return text
 }
 
 function projectRoot(): string {
@@ -152,8 +164,9 @@ const plainObject = (value: unknown): value is Record<string, unknown> => typeof
 function readRecord(path: string): MarkerRecord | undefined {
   const stat = lstatSync(path, { throwIfNoEntry: false })
   if (!stat?.isFile()) return undefined
+  const bytes = readFileSync(path)
   let value: unknown
-  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path))) } catch { return undefined }
+  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) } catch { return undefined }
   if (!plainObject(value)) return undefined
   if (value.schema !== 1 || value.source !== source || typeof value.version !== 'string' || !value.version) return undefined
   const hasDigest = Object.hasOwn(value, 'digest')

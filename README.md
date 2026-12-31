@@ -109,7 +109,8 @@ DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于�
 支持 `link:`、`file:`、`workspace:` 本地开发与本地包安装，不限定 DSH、PiTUI 或 Node 的精确版本。
 快启动通过所选 Profile 已安装 PiTUI 的只读投影计算并发布不可变 overlay，再委派官方 DSH 启动；
 不附加 Native SDK、不修改用户 Profile/Home/patch。其他不支持平台、非 TTY、缺少所需能力、
-投影不适用或参数不属于可安全识别的本地交互形态时，静默回退完整启动。
+投影不适用或参数不属于可安全识别的本地交互形态时，静默回退完整启动；设置
+`DSH_PI_CTL_DEBUG=1` 可在这些回退时向 stderr 打印脱敏的跳过原因（默认静默）。
 全局 `--no-fast` 必须放在路由前，强制完整启动；不提供 `--fast` 或 TOML 配置键。
 
 官方 launcher 前缀中可重复的 `--patch <path>` / `--patch=<path>` 原样保留并继续优先于
@@ -121,10 +122,14 @@ Supervisor 侧会关闭除启动行与显式 CLI `--patch` 触及行外的所有
 请保留原参数使用 `dsh-pi-ctl --no-fast`。成功的快速启动不输出额外 stderr 提示。
 
 受管缓存持久保存在 `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/`（未设置时
-`~/.config/dsh-pi-ctl/startup-overlays/v1/`），不受 `--config` 影响；文件内容寻址、不可变、
-仅属主可读写，可跨启动复用，且 OSC 7577 Program Resume 依赖并校验它。不要在有 Program
-Resume 依赖时手动清理；仅在确认无依赖后自行删除该缓存目录，CLI 不自动清理。预检缓存/辅助模块
-失败只输出简短、不含路径/密钥/完整参数或 Profile 名的诊断，并单次回退完整启动。Windows 支持快速启动，但不使用 OSC 7577。
+`~/.config/dsh-pi-ctl/startup-overlays/v1/`），不受 `--config` 影响；文件内容寻址、可跨启动复用，
+且 OSC 7577 Program Resume 依赖并校验它。新目录以 `0700`、临时文件以 `0600` 创建，并在同目录写入
+临时文件后以原子 `rename` 发布；现有内容不匹配或损坏的缓存会被原子覆盖自愈。作为用户私有缓存，
+兼容 dotfiles/stow 符号链接以及既有的 `0755` 目录与 `0644` 文件，POSIX 下仅拒绝组/其他用户可写的
+缓存目录（及非目录）。不要在有 Program Resume 依赖时手动清理；仅在确认无依赖后自行删除该缓存目录，
+CLI 不自动清理。预检缓存/辅助模块失败只输出简短、不含路径/密钥/完整参数或 Profile 名的诊断，
+并保留脱敏错误码（如 `cache:eacces`、`cache:unsafe-permissions`、`helper-import:err_module_not_found`），
+单次回退完整启动。Windows 支持快速启动，但不使用 OSC 7577。
 
 ## 配置和连接
 
@@ -152,6 +157,7 @@ url = "https://lab.example.invalid/dsh/"
 `--profile` > `DSH_PI_CTL_PROFILE` > `profile`；
 `--dsh-home` > `DSH_HOME` > `dsh_home` > DSH 默认 Home。
 `--config <path>` 指定其他 TOML 文件（普通读取时文件必须存在）。
+配置语法错误会报告所在行列与脱敏原因，不回显 TOML 内容或凭据。
 显式相对路径以调用时的 cwd 解析。未配置 `dsh_anchor` 时从 PATH 上实际选中的
 `dsh` launcher 发现 Runtime；支持合格的包入口 symlink、mise shim、常见 POSIX
 shell shim 和已识别的包管理器 wrapper。不识别的 wrapper 请显式配置 anchor，不会尝试其他安装。
@@ -636,7 +642,8 @@ dsh-pi-ctl skills show --files
 
 `skills show --files` 列出 `SKILL.md` 与 `references/*.md`；`skills show <relative-file>`
 可读取任意已列出的相对文件（省略参数默认 `SKILL.md`），统一按 UTF-8 文本输出；显式
-`--json` 返回 `{ path, encoding: 'utf8', data }`。安装和更新管理该多文件 Skill 目录及
+`--json` 返回 `{ path, encoding: 'utf8', data }`。`show`/`--files` 按需读取目标文件或目录列表，
+不预先哈希全部内容，并允许随包发布的合法符号链接。安装和更新管理该多文件 Skill 目录及
 `files` 安装标记，支持从既有单文件安装通过 `skills update` 平滑迁移，使用当前 CLI
 自带的内容，不联网、不依赖 DSH，也不保证运行中的 Agent 自动加载。
 默认用户级根目录为 `~/.agents/skills`（Universal）或 `~/.claude/skills`（Claude Code）；

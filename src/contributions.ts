@@ -1,13 +1,26 @@
 import { readFile, stat } from 'node:fs/promises'
 import type { NativeOpenSessionOptions, NativeScopedMcpServer } from '@xmoon76/dsh-pi-tui/native-client'
-import { inputError } from './errors.js'
+import { codeOf, inputError, messageOf } from './errors.js'
 
 export type ContributionFiles = { systemPromptFile?: string; mcpServersFile?: string }
 
+function readFailure(label: string, error: unknown): unknown {
+  if (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError') return error
+  const code = codeOf(error)
+  const message = messageOf(error)
+  const detail = code !== undefined && !message.includes(code) ? `${code}: ${message}` : message
+  return inputError(`Cannot read ${label} file: ${detail}`)
+}
+
 async function literal(path: string, label: string, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted()
+  let info
+  try { info = await stat(path) } catch (error) { throw readFailure(label, error) }
+  if (!info.isFile()) throw inputError(`Cannot read ${label} file: not a regular file.`)
+  let bytes: Buffer
+  try { bytes = await readFile(path, { signal }) } catch (error) { throw readFailure(label, error) }
   try {
-    if (!(await stat(path)).isFile()) throw Error('Not a file')
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(path, { signal }))
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     throw inputError('Cannot read ' + label + ' file as UTF-8.')
   }

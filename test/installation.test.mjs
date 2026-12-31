@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { consumer } from './support/consumer.mjs'
@@ -214,6 +214,44 @@ test('prerelease DSH peer ranges are evaluated with prereleases', () => {
   const result = run(['--json', 'upgrade', '--check'])
   expect(result.status, result.stdout + result.stderr).toBe(0)
   expect(body(result).value).toMatchObject({ target: '0.5.9', compatible: true, problems: [] })
+})
+
+test('manifestProblems distinguishes missing optional peers from corrupt peer metadata', () => {
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.pack.versions['0.5.9'].peerDependencies = { '@deepseek-ai/dsh-agent': '>=0.2.2-rc.3' }
+  data.pack.versions['0.5.9'].peerDependenciesMeta = { '@deepseek-ai/dsh-agent': { optional: true } }
+  writeFileSync(metadata, JSON.stringify(data))
+  const missingOptional = run(['--json', 'upgrade', '--check'])
+  expect(missingOptional.status, missingOptional.stdout + missingOptional.stderr).toBe(0)
+  expect(body(missingOptional).value).toMatchObject({ target: '0.5.9', compatible: true, problems: [] })
+
+  const peer = join(dirname(dirname(scene.anchor)), 'dsh-agent')
+  mkdirSync(peer, { recursive: true })
+  writeFileSync(join(peer, 'package.json'), '{broken')
+  const corrupt = run(['--json', 'upgrade', '--check'])
+  expect(corrupt.status, corrupt.stdout + corrupt.stderr).toBe(1)
+  expect(body(corrupt).value.compatible).toBe(false)
+  expect(body(corrupt).value.problems).toEqual(expect.arrayContaining([
+    expect.stringMatching(/DSH peer @deepseek-ai\/dsh-agent could not be read/),
+  ]))
+
+  delete data.pack.versions['0.5.9'].peerDependenciesMeta
+  writeFileSync(metadata, JSON.stringify(data))
+  rmSync(peer, { recursive: true, force: true })
+  const missingRequired = run(['--json', 'upgrade', '--check'])
+  expect(missingRequired.status).toBe(1)
+  expect(body(missingRequired).value.problems).toEqual(expect.arrayContaining([
+    expect.stringMatching(/Required DSH peer unavailable: @deepseek-ai\/dsh-agent/),
+  ]))
+})
+
+test('smartInstall rejects --force with --check before selecting a Profile or network IO', async () => {
+  await expect(smartInstall({ configPath: scene.config, stored: {}, sources: {} }, {
+    check: true, force: true, upgrade: false, human: false, extra: [],
+  }, new AbortController().signal)).rejects.toMatchObject({
+    code: 'CTL_INVALID_INPUT', message: '--force cannot be used with --check.',
+  })
+  expect(installerCalls()).toEqual([])
 })
 
 test('registry and matrix overrides prefer CLI over environment, allow CDN tarballs and forward the normalized registry', () => {

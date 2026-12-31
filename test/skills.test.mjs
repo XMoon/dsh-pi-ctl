@@ -415,36 +415,77 @@ test('refuses install, update and uninstall writes for representative forged mar
   }
 })
 
-test('rejects symlinked, hidden or marker-bearing bundled skill trees with CTL_SKILL_BUNDLE', () => {
-  const cases = [
-    ['symlink', (skill, outsideDir) => symlinkSync(outsideDir, join(skill, 'references/link'), process.platform === 'win32' ? 'junction' : 'dir')],
+test('rejects hidden or marker-bearing bundled skill trees with CTL_SKILL_BUNDLE', () => {
+  rejectInvalidBundles([
     ['hidden', skill => write(join(skill, '.hidden'), 'hidden')],
     ['marker', skill => write(join(skill, marker), '{}')],
-  ]
-  rejectInvalidBundles(cases)
-})
-
-test('rejects non-UTF-8 or SKILL.md-less bundled skill trees with CTL_SKILL_BUNDLE', () => {
-  rejectInvalidBundles([
-    ['non-utf8', skill => write(join(skill, 'references/bad.md'), Buffer.from([0xff, 0xfe]))],
-    ['missing-skill', skill => rmSync(join(skill, 'SKILL.md'))],
   ])
 })
 
-test('rejects a symlinked bundled skill root with CTL_SKILL_BUNDLE', () => {
+test('validates bundled UTF-8 on demand and requires SKILL.md for listing and management', () => {
+  {
+    const { skill } = copiedPackage('candidate-bundle-nonutf8')
+    write(join(skill, 'references/bad.md'), Buffer.from([0xff, 0xfe]))
+    expect(result(['show', '--files']).value.files).toContain('references/bad.md')
+    expect(result(['show', 'SKILL.md']).value.path).toBe('SKILL.md')
+    for (const args of [['show', 'references/bad.md'], ['install', '--agent', 'universal'], []]) {
+      expect(result(args, 4), args.join(' ')).toMatchObject({ kind: 'error', code: 'CTL_SKILL_BUNDLE' })
+    }
+  }
+  {
+    const { skill } = copiedPackage('candidate-bundle-missing')
+    rmSync(join(skill, 'SKILL.md'))
+    for (const args of [['show', '--files'], ['install', '--agent', 'universal'], []]) {
+      expect(result(args, 4), args.join(' ')).toMatchObject({ kind: 'error', code: 'CTL_SKILL_BUNDLE' })
+    }
+  }
+})
+
+test.skipIf(process.platform === 'win32')('allows packaged symlinks in bundled skill files and directories', () => {
+  const { skill } = copiedPackage('candidate-bundle-link')
+  const outsideDir = join(root, 'outside-bundle-link')
+  write(join(outsideDir, 'linked.md'), '# linked reference\n')
+  symlinkSync(join(outsideDir, 'linked.md'), join(skill, 'references/linked.md'))
+  symlinkSync(outsideDir, join(skill, 'references/external'), 'dir')
+  const files = result(['show', '--files']).value.files
+  expect(files).toEqual(expect.arrayContaining(['references/linked.md', 'references/external/linked.md']))
+  expect(run(['skills', 'show', 'references/linked.md']).stdout.toString()).toBe('# linked reference\n')
+  expect(result(['show', 'references/external/linked.md']).value.data).toBe('# linked reference\n')
+  expect(result(['install', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'up-to-date', action: 'installed' })
+  expect(readFileSync(join(universal, 'references/linked.md'), 'utf8')).toBe('# linked reference\n')
+  expect(readFileSync(join(universal, 'references/external/linked.md'), 'utf8')).toBe('# linked reference\n')
+  const installedMarker = JSON.parse(readFileSync(join(universal, marker), 'utf8'))
+  expect(installedMarker.files['references/linked.md']).toBe(hash('# linked reference\n'))
+  expect(installedMarker.files['references/external/linked.md']).toBe(hash('# linked reference\n'))
+})
+
+test.skipIf(process.platform === 'win32')('allows a symlinked bundled skill root', () => {
   const { skill } = copiedPackage('candidate-bundle-root-link')
   const outsideDir = join(root, 'outside-bundle-root')
   write(join(outsideDir, 'SKILL.md'), 'external sentinel')
   write(join(outsideDir, 'references/guide.md'), 'external reference')
   rmSync(skill, { recursive: true })
   symlinkSync(outsideDir, skill, process.platform === 'win32' ? 'junction' : 'dir')
-  const before = tree(outsideDir)
-  for (const args of [['show', '--files'], ['install', '--agent', 'universal'], []]) {
-    expect(result(args, 4)).toMatchObject({ kind: 'error', code: 'CTL_SKILL_BUNDLE' })
-  }
-  expect(tree(outsideDir)).toEqual(before)
+  expect(result(['show', '--files']).value.files).toEqual(['SKILL.md', 'references/guide.md'])
+  expect(result(['show', 'SKILL.md']).value.data).toBe('external sentinel')
+  expect(result(['install', '--agent', 'universal']).value.items[0]).toMatchObject({ state: 'up-to-date', action: 'installed' })
+  expect(readFileSync(join(universal, 'SKILL.md'), 'utf8')).toBe('external sentinel')
+  expect(readFileSync(join(universal, 'references/guide.md'), 'utf8')).toBe('external reference')
   expect(lstatSync(skill).isSymbolicLink()).toBe(true)
-  expect(existsSync(universal)).toBe(false)
+})
+
+test.skipIf(process.platform === 'win32' || typeof process.getuid !== 'function' || process.getuid() === 0)('reports unreadable markers as filesystem errors instead of unmanaged', () => {
+  result(['install', '--agent', 'universal'])
+  const recordPath = join(universal, marker)
+  chmodSync(recordPath, 0o000)
+  try {
+    const item = result([], 4).value.items.find(item => item.agent === 'universal')
+    expect(item).toMatchObject({ state: 'error', code: 'EACCES' })
+    expect(item.message).toMatch(/EACCES/)
+  } finally {
+    chmodSync(recordPath, 0o600)
+  }
+  expect(result([]).value.items.find(item => item.agent === 'universal').state).toBe('up-to-date')
 })
 
 function rejectInvalidBundles(cases) {

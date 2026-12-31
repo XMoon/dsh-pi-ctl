@@ -114,6 +114,14 @@ test('malformed config, URLs and TOML never echo secrets or dispatch; dangling d
   }
   expect(scene.calls()).toEqual([])
 
+  writeFileSync(scene.config, base + '[hosts.lab]\nurl = "https://secret-token@lab.example/"\nbroken = [\n')
+  const parseError = runJson(scene, ['config'])
+  expect(parseError.status).toBe(2)
+  const parseBody = body(parseError)
+  expect(parseBody.code).toBe('CTL_CONFIG_PARSE')
+  expect(parseBody.message).toMatch(/invalid TOML configuration at line \d+, column \d+: /)
+  expect(parseBody.message).not.toContain('secret-token')
+
   writeBase(scene, 'default_host = "lab"\n')
   expect(body(runJson(scene, ['config', 'get', 'default_host'])).value).toEqual({ value: 'lab', source: 'file' })
   expect(body(runJson(scene, ['config', 'get', 'hosts'])).value).toEqual({ value: { local: {} }, source: 'default' })
@@ -134,6 +142,29 @@ test('malformed config, URLs and TOML never echo secrets or dispatch; dangling d
   expect(localStatus.status, localStatus.stderr).toBe(0)
   expect(body(localStatus).value.identity.hostPid).toBe(123)
   expect(scene.calls().slice(startLocal).filter(row => row.method === 'attach')).toHaveLength(1)
+})
+
+test('Remote URLs accept @ in path segments while still rejecting credentials', () => {
+  const set = runJson(scene, ['config', 'set', 'hosts.team.url', 'https://Host.Example/team@v1'])
+  expect(set.status, set.stderr + set.stdout).toBe(0)
+  expect(body(set).value).toMatchObject({ key: 'hosts.team.url', stored: 'https://host.example/team@v1/' })
+  expect(body(runJson(scene, ['config', 'get', 'hosts.team.url'])).value).toEqual({
+    value: 'https://host.example/team@v1/', source: 'file',
+  })
+  for (const args of [
+    ['--host', 'https://host.example/team@v1', 'host', 'status'],
+    ['--host', 'team', 'host', 'status'],
+  ]) {
+    const start = scene.calls().length
+    const result = runJson(scene, args)
+    expect(result.status, args.join(' ') + result.stderr).toBe(0)
+    expect(scene.calls().slice(start).filter(row => row.method === 'attachRemote').at(-1).args.slice(0, 4)).toEqual([
+      scene.profile, scene.anchor, scene.dshHome, 'https://host.example/team@v1/',
+    ])
+  }
+  const credentials = runJson(scene, ['config', 'set', 'hosts.team.url', 'https://user:secret-token@host.example/team'])
+  expect(credentials.status).toBe(2)
+  expect(credentials.stdout + credentials.stderr).not.toContain('secret-token')
 })
 
 test('explicit --config isolates Host targets, alias and raw canonical URLs agree, and no default stays Local', () => {

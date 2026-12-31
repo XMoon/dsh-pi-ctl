@@ -198,6 +198,24 @@ test('Profile discovery selects only declared enabled owned installations, witho
   expect(scene.calls()).toEqual([])
 })
 
+test('Profile discovery surfaces unexpected optional-export resolution errors', () => {
+  const broken = join(scene.dshHome, 'profiles', 'broken')
+  cpSync(scene.profileDir, broken, { recursive: true })
+  const manifest = join(broken, 'node_modules', '@xmoon76', 'dsh-pi-tui', 'package.json')
+  writeFileSync(manifest, JSON.stringify({
+    name: '@xmoon76/dsh-pi-tui', version: '1.0.0',
+    exports: { './package.json': './package.json', './native-client': '../outside.mjs' },
+  }))
+  const file = join(scene.root, 'broken-profile.toml')
+  writeFileSync(file, `dsh_home=${JSON.stringify(scene.dshHome)}\ndsh_anchor=${JSON.stringify(scene.anchor)}\n`)
+  const result = scene.run(['--config', file, '--json', 'config', 'profiles'])
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  const item = JSON.parse(result.stdout).value.items.find(item => item.name === 'broken')
+  expect(item).toMatchObject({ selectable: false })
+  expect(item.reason).toContain('ERR_INVALID_PACKAGE_TARGET')
+  expect(scene.calls()).toEqual([])
+})
+
 test('the selected TOML profile owns the SDK and doctor closes the authenticated client', () => {
   const manifest = join(scene.sdkDir, 'package.json')
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version: '0.6.0' }))
@@ -321,17 +339,18 @@ test('the selected package must export the public Native Client entry', () => {
   expect(scene.calls()).toEqual([])
 })
 
-test.skipIf(process.platform === 'win32')('a public Native entry must resolve inside its installed package', () => {
+test.skipIf(process.platform === 'win32')('a public Native entry symlink in the installed package is accepted', () => {
   const entry = join(scene.sdkDir, 'index.mjs')
   const outside = join(scene.root, 'outside.mjs')
   renameSync(entry, outside)
   symlinkSync(outside, entry)
   const result = scene.run(['--config', scene.config, '--json', 'doctor'])
-  expect(result.status).toBe(4)
-  expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_DISCOVERY_FAILED', value: {
-    nativeCapabilities: { baseline: 'not-verified', features: { 'session.search.content': 'not-verified', 'session.fork': 'not-verified', 'file.list': 'not-verified', 'mcp.manager': 'not-verified', schedule: 'not-verified' } },
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'ok', value: {
+    sdkVersion: '1.0.0',
+    nativeCapabilities: { baseline: 'admitted' },
   } })
-  expect(scene.calls()).toEqual([])
+  expect(scene.calls().map(row => row.method)).toEqual(['attach', 'close'])
 })
 
 test('Native admission requires a stable semantic baseline, API 1 or 2 and a callable attach export', () => {

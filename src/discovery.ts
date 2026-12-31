@@ -1,7 +1,7 @@
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import semver from 'semver'
 import type * as NativeSdk from '@xmoon76/dsh-pi-tui/native-client'
@@ -44,12 +44,12 @@ function executable(name: string): string | undefined {
   }
 }
 
-function packageAnchor(entry: string): string {
+function packageAnchor(entry: string): { anchor: string; pkg: PackageManifest } {
   const anchor = realpathSync(createRequire(entry).resolve(DSH + '/package.json'))
   const pkg = manifest(anchor)
   if (pkg.name !== DSH || typeof pkg.bin?.dsh !== 'string') throw new Error('Invalid DSH package manifest')
   const bin = realpathSync(join(dirname(anchor), pkg.bin.dsh))
-  if (entry === bin) return anchor
+  if (entry === bin) return { anchor, pkg }
 
   // Shell shims must reference the exact relative package bin. Do not accept
   // a nearby package simply because Node can resolve it.
@@ -63,7 +63,7 @@ function packageAnchor(entry: string): string {
   const valid = referenced.filter(target => target.trim() !== '' && !isAbsolute(target) && !/[\u0000-\u001f\u007f]/.test(target))
   if (!script.includes('\0') && valid.some(target => {
     try { return realpathSync(resolve(dirname(entry), target)) === bin } catch { return false }
-  })) return anchor
+  })) return { anchor, pkg }
   throw new Error('Unrecognized DSH launcher; configure dsh_anchor with the installed DSH package.json')
 }
 
@@ -81,7 +81,7 @@ function windowsWrapper(wrapper: string) {
   if (!valid.some(target => {
     try { return realpathSync(resolve(dirname(wrapper), target)) === bin } catch { return false }
   })) throw new Error('Windows DSH launcher target does not match its package; configure dsh_anchor')
-  return { anchor, bin, aube: script.includes('\\.mise\\node_modules') }
+  return { anchor, bin, aube: script.includes('\\.mise\\node_modules'), pkg }
 }
 
 export interface Runtime {
@@ -89,6 +89,7 @@ export interface Runtime {
   dshVersion: string
   launcher: string
   entry: string
+  mise?: string
   windows?: { wrapper: string; mise?: string; aube: boolean }
 }
 
@@ -107,8 +108,8 @@ function windowsLauncher(launcher: string) {
     wrapper = realpathSync(basename(selected).toLowerCase() === 'dsh' ? selected + '.cmd' : selected)
   }
   if (basename(wrapper).toLowerCase() !== 'dsh.cmd') throw new Error('Unrecognized Windows DSH launcher; configure dsh_anchor')
-  const { anchor, bin, aube } = windowsWrapper(wrapper)
-  return { anchor, entry: bin, windows: { wrapper, mise, aube } }
+  const { anchor, bin, aube, pkg } = windowsWrapper(wrapper)
+  return { anchor, entry: bin, windows: { wrapper, mise, aube }, pkg }
 }
 
 export function locateRuntime(config: Config): Runtime {
@@ -116,9 +117,11 @@ export function locateRuntime(config: Config): Runtime {
   let anchor: string
   let launcher: string
   let windows: Runtime['windows']
+  let pkg: PackageManifest
+  let mise: string | undefined
   if (config.dshAnchor !== undefined) {
     anchor = realpathSync(config.dshAnchor)
-    const pkg = manifest(anchor)
+    pkg = manifest(anchor)
     if (typeof pkg.bin?.dsh !== 'string') throw new Error('Invalid DSH package manifest')
     entry = realpathSync(join(dirname(anchor), pkg.bin.dsh))
     launcher = entry
@@ -127,18 +130,21 @@ export function locateRuntime(config: Config): Runtime {
     if (found === undefined) throw new Error('No executable dsh found on PATH; configure dsh_anchor')
     launcher = found
     if (process.platform === 'win32') {
-      ({ anchor, entry, windows } = windowsLauncher(launcher))
+      ({ anchor, entry, windows, pkg } = windowsLauncher(launcher))
     } else {
       const realLauncher = realpathSync(launcher)
-      const mise = resolveMisePosixBinary(launcher, realLauncher)
+      mise = resolveMisePosixBinary(launcher, realLauncher)
       entry = mise === undefined ? realLauncher
         : realpathSync(execFileSync(mise, ['which', 'dsh'], { encoding: 'utf8', timeout: 15_000 }).trim())
-      anchor = packageAnchor(entry)
+      ;({ anchor, pkg } = packageAnchor(entry))
     }
   }
-  const dsh = manifest(anchor)
-  if (basename(anchor) !== 'package.json' || dsh.name !== DSH || typeof dsh.version !== 'string') throw new Error('Invalid DSH package manifest')
-  return { dshAnchor: anchor, dshVersion: dsh.version, launcher, entry, ...(windows === undefined ? {} : { windows }) }
+  if (basename(anchor) !== 'package.json' || pkg.name !== DSH || typeof pkg.version !== 'string') throw new Error('Invalid DSH package manifest')
+  return {
+    dshAnchor: anchor, dshVersion: pkg.version, launcher, entry,
+    ...(mise === undefined ? {} : { mise }),
+    ...(windows === undefined ? {} : { windows }),
+  }
 }
 
 function resolveMisePosixBinary(launcher: string, realLauncher: string): string | undefined {
@@ -185,9 +191,7 @@ export function launcherNodeVersion(config: Config, runtime: ReturnType<typeof l
       if (codeOf(error) !== 'ENOENT' && codeOf(error) !== 'EACCES') throw error
     }
   }
-  const realLauncher = realpathSync(runtime.launcher)
-  const mise = resolveMisePosixBinary(runtime.launcher, realLauncher)
-  if (mise !== undefined) return execFileSync(mise, ['exec', '--', 'node', '-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
+  if (runtime.mise !== undefined) return execFileSync(runtime.mise, ['exec', '--', 'node', '-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
   if (!node) throw new Error('No Node executable available to the selected DSH launcher')
   if (realpathSync(node) === realpathSync(process.execPath)) return process.versions.node
   return execFileSync(node, ['-p', 'process.versions.node'], { encoding: 'utf8', timeout: 15_000 }).trim()
@@ -212,7 +216,7 @@ export function installedPiTui(profileDir: string) {
   const sdkManifest = realpathSync(join(profileDir, 'node_modules', SDK, 'package.json'))
   const pkg = manifest(sdkManifest)
   if (pkg.name !== SDK || typeof pkg.version !== 'string') throw new Error('Invalid PiTUI package manifest')
-  return { profileRequire, sdkManifest, sdkVersion: pkg.version }
+  return { profileRequire, sdkManifest, sdkVersion: pkg.version, sdkPackage: pkg }
 }
 
 function present(path: string): boolean {
@@ -276,12 +280,9 @@ export async function discover(config: SelectedConfig, inspected?: ReturnType<ty
     const { dshHome } = local.environment
     if (!declared) throw new Error(`${config.profile} does not declare ${SDK}`)
     if (!installation) throw new Error(`${SDK} is not installed in the selected Profile`)
-    const { profileRequire, sdkManifest, sdkVersion } = installation
-    if (realpathSync(profileRequire.resolve(SDK + '/package.json')) !== sdkManifest) throw new Error('SDK resolution is outside the selected Profile installation')
+    const { profileRequire, sdkVersion } = installation
     if (!semver.satisfies(sdkVersion, '>=0.6.0')) throw new CliError('CTL_SDK_INCOMPATIBLE', 'Native commands require stable PiTUI 0.6.0 or later in the selected Profile')
     const sdkEntry = realpathSync(profileRequire.resolve(SDK + '/native-client'))
-    const path = relative(dirname(sdkManifest), sdkEntry)
-    if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Native Client entry is outside its installed package')
     const sdk = await import(pathToFileURL(sdkEntry).href) as DiscoveredSdk
     const apiVersion: unknown = sdk.NATIVE_CLIENT_API_VERSION
     if ((apiVersion !== 1 && apiVersion !== 2) || (mode === 'native' && typeof sdk.attachNativeClient !== 'function')) {

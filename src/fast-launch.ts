@@ -1,22 +1,18 @@
 import { randomBytes } from 'node:crypto'
 import {
-  closeSync,
-  constants,
-  fstatSync,
-  linkSync,
-  lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
-  writeSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { configPath, type HostTarget, type SelectedConfig } from './config.js'
 import type { Delegation } from './delegation.js'
-import { manifest, profileEnvironment, profileInstallation, SDK, type Runtime } from './discovery.js'
+import { profileEnvironment, profileInstallation, SDK, type Runtime } from './discovery.js'
 import { codeOf } from './errors.js'
 import { interactive } from './profiles.js'
 
@@ -82,50 +78,42 @@ export function parseLocalTuiFastArgs(args: readonly string[], cwd: string = pro
   return { eligible: true, userOverlayPaths }
 }
 
-function strictlyInside(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate)
-  return rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
+export class FastLaunchCacheError extends Error {
+  readonly code: string
+
+  constructor(code: string, message = code, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'FastLaunchCacheError'
+    this.code = code
+  }
 }
 
-export class FastLaunchCacheError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'FastLaunchCacheError'
-  }
+function cacheError(error: unknown, fallback: string, message: string): FastLaunchCacheError {
+  const code = codeOf(error)
+  const safe = code !== undefined && /^[A-Za-z0-9_-]+$/.test(code) ? code.toLowerCase() : fallback
+  return new FastLaunchCacheError(safe, message, { cause: error })
 }
 
 export function managedOverlayCacheDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(dirname(configPath({}, env)), 'startup-overlays', 'v1')
 }
 
-function verifyExistingOverlayFile(targetPath: string, expectedBytes: Buffer): 'missing' | 'match' {
-  let fd: number
+function existingOverlayMatches(targetPath: string, expectedBytes: Buffer): boolean {
+  let stat
   try {
-    fd = openSync(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    stat = statSync(targetPath)
   } catch (error) {
-    if (codeOf(error) === 'ENOENT') return 'missing'
-    throw new FastLaunchCacheError('managed overlay cache conflict')
+    if (codeOf(error) === 'ENOENT') return false
+    throw cacheError(error, 'inspect', 'failed to inspect managed overlay cache')
   }
+  if (!stat.isFile() || stat.size !== expectedBytes.length) return false
+  let bytes: Buffer
   try {
-    const stat = fstatSync(fd)
-    const ownerOnly = process.platform === 'win32' || typeof process.getuid !== 'function'
-      ? true
-      : stat.uid === process.getuid() && (stat.mode & 0o077) === 0
-    if (!stat.isFile() || !ownerOnly || stat.size !== expectedBytes.length) {
-      throw new FastLaunchCacheError('managed overlay cache conflict')
-    }
-    const bytes = readFileSync(fd)
-    if (Buffer.compare(bytes, expectedBytes) !== 0) throw new FastLaunchCacheError('managed overlay cache conflict')
-  } finally {
-    closeSync(fd)
-  }
-  try {
-    if (realpathSync(targetPath) !== targetPath) throw new FastLaunchCacheError('managed overlay cache conflict')
+    bytes = readFileSync(targetPath)
   } catch (error) {
-    if (error instanceof FastLaunchCacheError) throw error
-    throw new FastLaunchCacheError('managed overlay cache conflict')
+    throw cacheError(error, 'inspect', 'failed to inspect managed overlay cache')
   }
-  return 'match'
+  return Buffer.compare(bytes, expectedBytes) === 0
 }
 
 export function publishManagedOverlay(
@@ -134,75 +122,40 @@ export function publishManagedOverlay(
   env: NodeJS.ProcessEnv = process.env,
 ): { readonly path: string; readonly reused: boolean } {
   const v1Dir = managedOverlayCacheDir(env)
-  const overlaysDir = dirname(v1Dir)
-  const ctlDir = dirname(overlaysDir)
   try {
-    mkdirSync(dirname(ctlDir), { recursive: true })
-  } catch {
-    throw new FastLaunchCacheError('failed to prepare managed overlay cache')
+    mkdirSync(v1Dir, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    throw cacheError(error, 'prepare', 'failed to prepare managed overlay cache')
   }
-  for (const dir of [ctlDir, overlaysDir, v1Dir]) {
-    try {
-      mkdirSync(dir, { mode: 0o700 })
-    } catch (error) {
-      if (codeOf(error) !== 'EEXIST') throw new FastLaunchCacheError('failed to prepare managed overlay cache')
-    }
-    let stat
-    try {
-      stat = lstatSync(dir)
-    } catch {
-      throw new FastLaunchCacheError('failed to inspect managed overlay cache')
-    }
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      throw new FastLaunchCacheError('managed overlay cache directory is not a regular directory')
-    }
-    const writeMask = dir === ctlDir ? 0o022 : 0o077
-    if (process.platform !== 'win32' && typeof process.getuid === 'function'
-      && (stat.uid !== process.getuid() || (stat.mode & writeMask) !== 0)) {
-      throw new FastLaunchCacheError('unsafe managed overlay cache permissions')
-    }
+  let dirStat
+  try {
+    dirStat = statSync(v1Dir)
+  } catch (error) {
+    throw cacheError(error, 'inspect', 'failed to inspect managed overlay cache')
+  }
+  const unsafeWriteBits = process.platform !== 'win32' && typeof process.getuid === 'function'
+    && (dirStat.mode & 0o022) !== 0
+  if (!dirStat.isDirectory() || unsafeWriteBits) {
+    throw new FastLaunchCacheError('unsafe-permissions', 'unsafe managed overlay cache permissions')
   }
   let canonicalV1Dir: string
   try {
     canonicalV1Dir = realpathSync(v1Dir)
-  } catch {
-    throw new FastLaunchCacheError('failed to inspect managed overlay cache')
+  } catch (error) {
+    throw cacheError(error, 'inspect', 'failed to inspect managed overlay cache')
   }
   const targetPath = join(canonicalV1Dir, filename)
   const expectedBytes = Buffer.from(content, 'utf8')
-  if (verifyExistingOverlayFile(targetPath, expectedBytes) === 'match') return { path: targetPath, reused: true }
+  if (existingOverlayMatches(targetPath, expectedBytes)) return { path: targetPath, reused: true }
 
   const tempPath = join(canonicalV1Dir, '.tmp-' + process.pid + '-' + randomBytes(8).toString('hex'))
-  let fd: number | undefined
   try {
-    try {
-      fd = openSync(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
-    } catch {
-      throw new FastLaunchCacheError('failed to publish managed overlay')
-    }
-    try {
-      let offset = 0
-      while (offset < expectedBytes.length) {
-        offset += writeSync(fd, expectedBytes, offset, expectedBytes.length - offset)
-      }
-    } catch {
-      throw new FastLaunchCacheError('failed to publish managed overlay')
-    } finally {
-      closeSync(fd)
-      fd = undefined
-    }
-    try {
-      linkSync(tempPath, targetPath)
-    } catch (error) {
-      if (codeOf(error) === 'EEXIST') {
-        if (verifyExistingOverlayFile(targetPath, expectedBytes) === 'match') return { path: targetPath, reused: true }
-        throw new FastLaunchCacheError('managed overlay cache conflict')
-      }
-      throw new FastLaunchCacheError('failed to publish managed overlay')
-    }
+    writeFileSync(tempPath, expectedBytes, { mode: 0o600, flag: 'wx' })
+    renameSync(tempPath, targetPath)
     return { path: targetPath, reused: false }
+  } catch (error) {
+    throw cacheError(error, 'publish', 'failed to publish managed overlay')
   } finally {
-    if (fd !== undefined) closeSync(fd)
     rmSync(tempPath, { force: true })
   }
 }
@@ -235,6 +188,7 @@ interface ProjectionInput {
 
 interface ProjectionResult {
   readonly kind: string
+  readonly reason?: string
   readonly filename?: string
   readonly content?: string
 }
@@ -249,45 +203,50 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
   const isTTY = input.isTTY ?? interactive(false)
   const writeStderr = input.writeStderr ?? ((text: string) => { process.stderr.write(text) })
   const full: FastTuiLaunchResult = { kind: 'full', runtime }
-  const diagnostic = (category: string): void => {
-    writeStderr(`dsh-pi-ctl: fast startup unavailable (${category}); continuing with full launch.\n`)
+  const diagnostic = (category: string, error?: unknown): void => {
+    const rawCode = error === undefined ? undefined : codeOf(error)
+    const code = rawCode !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode.toLowerCase() : undefined
+    writeStderr(`dsh-pi-ctl: fast startup unavailable (${code === undefined ? category : `${category}:${code}`}); continuing with full launch.\n`)
+  }
+  const skipped = (reason: string): FastTuiLaunchResult => {
+    if (env.DSH_PI_CTL_DEBUG === '1') {
+      writeStderr(`dsh-pi-ctl: fast startup skipped (${reason}); continuing with full launch.\n`)
+    }
+    return full
   }
 
-  if (route.entry !== 'tui' || target.kind !== 'local') return full
-  if (isTTY !== true) return full
-  if (!(platform === 'darwin' || platform === 'linux' || platform === 'win32')) return full
+  if (route.entry !== 'tui') return skipped('route')
+  if (target.kind !== 'local') return skipped('target')
+  if (isTTY !== true) return skipped('non-tty')
+  if (!(platform === 'darwin' || platform === 'linux' || platform === 'win32')) return skipped('platform')
   const parsedArgs = parseLocalTuiFastArgs(route.args, cwd)
-  if (!parsedArgs.eligible) return full
+  if (!parsedArgs.eligible) return skipped('args')
 
   let environment: Awaited<ReturnType<typeof profileEnvironment>>
   let local: ReturnType<typeof profileInstallation>
   let installation: NonNullable<ReturnType<typeof profileInstallation>['installation']>
-  let pituiPackageRoot: string
   try {
     environment = await profileEnvironment(config, runtime)
     local = profileInstallation(environment, config.profile)
-    if (!local.declared || !local.enabled || local.installation === undefined) return full
-    installation = local.installation
-    pituiPackageRoot = dirname(installation.sdkManifest)
-    if (realpathSync(installation.profileRequire.resolve(SDK + '/package.json')) !== installation.sdkManifest) return full
-    const pituiPkg = manifest(installation.sdkManifest)
-    const caps = pituiPkg.dshPiTuiInternalCapabilities
-    if (caps === null || typeof caps !== 'object' || caps.supervisorFastOverlay !== 1) return full
-  } catch {
+  } catch (error) {
+    diagnostic('profile', error)
     return full
   }
+  if (!local.declared) return skipped('undeclared')
+  if (!local.enabled) return skipped('disabled')
+  if (local.installation === undefined) return skipped('not-installed')
+  installation = local.installation
+  const pituiPackageRoot = dirname(installation.sdkManifest)
+  const caps = installation.sdkPackage.dshPiTuiInternalCapabilities
+  if (caps === null || typeof caps !== 'object' || caps.supervisorFastOverlay !== 1) return skipped('capability')
 
   let entry: string
   let mod: Record<string, unknown>
   try {
-    entry = realpathSync(installation.profileRequire.resolve(SDK + '/supervisor-overlay'))
-    if (!strictlyInside(pituiPackageRoot, entry)) {
-      diagnostic('helper-import')
-      return full
-    }
+    entry = installation.profileRequire.resolve(SDK + '/supervisor-overlay')
     mod = await import(pathToFileURL(entry).href) as Record<string, unknown>
-  } catch {
-    diagnostic('helper-import')
+  } catch (error) {
+    diagnostic('helper-import', error)
     return full
   }
   if (mod.SUPERVISOR_OVERLAY_SCHEMA_VERSION !== 1 || typeof mod.computeSupervisorOverlayProjection !== 'function') {
@@ -307,11 +266,16 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
       userOverlayPaths: parsedArgs.userOverlayPaths,
       platform,
     })
-  } catch {
-    diagnostic('projection')
+  } catch (error) {
+    diagnostic('projection', error)
     return full
   }
-  if (result.kind === 'ineligible') return full
+  if (result.kind === 'ineligible') {
+    const reason = typeof result.reason === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(result.reason)
+      ? result.reason
+      : 'projection-ineligible'
+    return skipped(reason)
+  }
   if (result.kind !== 'eligible'
     || typeof result.filename !== 'string' || result.filename === ''
     || typeof result.content !== 'string' || result.content === '') {
@@ -323,8 +287,8 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
   let published: { readonly path: string; readonly reused: boolean }
   try {
     published = publishManagedOverlay(filename, content, env)
-  } catch {
-    diagnostic('cache')
+  } catch (error) {
+    diagnostic('cache', error)
     return full
   }
   return { kind: 'fast', runtime, overlayPath: published.path, reused: published.reused }
