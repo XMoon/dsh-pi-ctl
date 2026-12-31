@@ -106,7 +106,11 @@ function existingOverlayMatches(targetPath: string, expectedBytes: Buffer): bool
     if (codeOf(error) === 'ENOENT') return false
     throw cacheError(error, 'inspect', 'failed to inspect managed overlay cache')
   }
-  if (!stat.isFile() || stat.size !== expectedBytes.length) return false
+  // The PiTUI overlay verifier rejects POSIX group/world-writable overlay
+  // files; reusing one would loop fast startup through reuse -> rejection.
+  const unsafeWriteBits = process.platform !== 'win32' && typeof process.getuid === 'function'
+    && (stat.mode & 0o022) !== 0
+  if (!stat.isFile() || unsafeWriteBits || stat.size !== expectedBytes.length) return false
   let bytes: Buffer
   try {
     bytes = readFileSync(targetPath)
