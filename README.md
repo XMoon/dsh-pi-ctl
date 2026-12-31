@@ -16,7 +16,7 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
   由该 [Native SDK](https://github.com/XMoon/dsh-pi-tui/blob/main/docs/user/native-client.md)
   判定 DSH Runtime 与 Host wire 兼容性；不兼容时保留实际错误及非零退出。
   旧版仍可使用官方启动、管理及安装检查入口，不受 Native 准入限制。
-  0.2.0 的 `session fork`、`file list`、`interaction`、Schedule/MCP 等能力以及长等待行为需要 PiTUI 0.7.1；
+  0.2.1 的 `session fork`、`file list`、`interaction`、Schedule/MCP 等能力以及长等待行为需要 PiTUI 0.7.1；
   旧 SDK 缺少对应方法时返回 `CTL_SDK_CAPABILITY`（退出 4）。仅 API 2 支持的能力与参数
   （`queue resume`，`workspace env update` / `workspace env check`，
   `file read` / `file list` 的 `--host-id`，
@@ -28,7 +28,7 @@ DeepSeek Harness PiTUI 的统一命令行入口，提供交互式启动、安装
   且 Host 支持所需的 Remote 身份 schema。API 1 Profile 保留本地 Native 能力；
   缺少 Remote 导出时返回 `CTL_SDK_CAPABILITY`（退出 4），绝不回退到本地。
 
-0.2.0 推荐配对：PiTUI 0.8.0 + DSH `0.4.0-rc.1`（Native API 2）；
+0.2.1 推荐配对：PiTUI 0.8.1 + DSH `0.4.0-rc.2`（Native API 2）；
 PiTUI 0.6.0–0.7.x 的 API 1 Profile 继续受支持（包括 PiTUI 0.7.1 + DSH `0.3.0-rc.5`）。
 
 ## 安装
@@ -105,7 +105,7 @@ dsh-pi-ctl tui --session my-project --preset standard
 DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于委派命令。
 
 在 macOS、Linux 或 Windows 的交互终端中，本地 TUI 启动默认使用受管快速启动：只要所选 Profile
-已安装并启用 PiTUI、具备所需内部能力（`supervisorFastOverlay === 1`）且实时只读投影通过即可；
+已安装并启用 PiTUI、具备所需内部能力（`supervisorFastOverlay === 1`，PiTUI 0.8.1 起提供）且实时只读投影通过即可；
 支持 `link:`、`file:`、`workspace:` 本地开发与本地包安装，不限定 DSH、PiTUI 或 Node 的精确版本。
 快启动通过所选 Profile 已安装 PiTUI 的只读投影计算并发布不可变 overlay，再委派官方 DSH 启动；
 不附加 Native SDK、不修改用户 Profile/Home/patch。其他不支持平台、非 TTY、缺少所需能力、
@@ -124,7 +124,7 @@ Supervisor 侧会关闭除启动行与显式 CLI `--patch` 触及行外的所有
 `~/.config/dsh-pi-ctl/startup-overlays/v1/`），不受 `--config` 影响；文件内容寻址、不可变、
 仅属主可读写，可跨启动复用，且 OSC 7577 Program Resume 依赖并校验它。不要在有 Program
 Resume 依赖时手动清理；仅在确认无依赖后自行删除该缓存目录，CLI 不自动清理。预检缓存/辅助模块
-失败只输出简短、不含路径/密钥/完整参数或 Profile 名的诊断，并单次回退完整启动。
+失败只输出简短、不含路径/密钥/完整参数或 Profile 名的诊断，并单次回退完整启动。Windows 支持快速启动，但不使用 OSC 7577。
 
 ## 配置和连接
 
@@ -479,7 +479,7 @@ API 1 或缺少 `resumeQueue` 返回 `CTL_SDK_CAPABILITY`（退出 4），`unkno
 不添加 `--parent`。
 
 `job list ID` 返回该 Session 自有及 unowned Job 的一次 whole-set roster。
-在 DSH `0.4.0-rc.1`（Native API 2）下，`observeJobs` 仅列出非 attached（detached）的
+在 DSH `0.4.0-rc.2`（Native API 2）下，`observeJobs` 仅列出非 attached（detached）的
 Session-owned 与 unowned jobs；attached foreground job 在 detach 前省略。
 `job follow ID JOB [--from BYTE]` 输出 NDJSON 的 opened/output/status；
 `job logs ID JOB [--from BYTE]` 在达到打开时的 output.total 后释放观察

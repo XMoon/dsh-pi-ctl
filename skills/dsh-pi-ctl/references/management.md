@@ -62,7 +62,7 @@ credentials or silently substitute an untrusted mirror.
 Local interactive TUI delegation on macOS, Linux or Windows defaults to managed fast startup only
 when stdin/stdout/stderr are all TTYs; the local (not Remote) `tui` route uses only
 recognized interactive arguments; the selected Profile declares and enables PiTUI, whose
-package resolves from the Profile and exposes `supervisorFastOverlay === 1`; the helper
+package resolves from the Profile and exposes `supervisorFastOverlay === 1` (PiTUI 0.8.1+); the helper
 module exports schema version 1 and a supported projection; and the live read-only
 projection returns an eligible overlay.
 There is no exact DSH/PiTUI/Node version or release-install restriction (`link:`, `file:`
@@ -208,7 +208,7 @@ Sessions are refused (`CTL_SESSION_ARCHIVED`, exit 1), API 1 or a missing
 `resumeQueue` returns `CTL_SDK_CAPABILITY` (exit 4), and `unknown` exits 3 without
 retry; it has no `--parent`.
 `job list ID` includes Session-owned and unowned jobs only. Under DSH
-`0.4.0-rc.1` / Native API 2, `observeJobs` omits attached foreground jobs and
+`0.4.0-rc.2` / Native API 2, `observeJobs` omits attached foreground jobs and
 lists only non-attached (detached) Session-owned and unowned jobs; attached
 jobs appear only after detach.
 `job follow ID JOB --from BYTE` streams authoritative frames; `job logs ID
