@@ -741,6 +741,11 @@ test.skipIf(process.platform === 'win32')('publisher allows 0755 caches and 0644
   const cacheDir = cacheDirOf(allowedEnv)
   for (const dir of [join(cacheDir, '..', '..'), join(cacheDir, '..'), cacheDir]) chmodSync(dir, 0o755)
   expect(publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, allowedEnv)).toEqual({ path: published.path, reused: true })
+  chmodSync(published.path, 0o664)
+  const healed = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, allowedEnv)
+  expect(healed).toEqual({ path: published.path, reused: false })
+  expect(statSync(published.path).mode & 0o777).toBe(0o600)
+  expect(readFileSync(published.path, 'utf8')).toBe(SAMPLE_CONTENT)
 
   for (const mode of [0o775, 0o777]) {
     const unsafeEnv = { XDG_CONFIG_HOME: join(scene.root, `mode-${mode.toString(8)}-xdg`) }
