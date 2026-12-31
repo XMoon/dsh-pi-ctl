@@ -122,7 +122,7 @@ No-argument launch requires an interactive terminal. Put CTL global options
 before `tui`; following arguments are passed unchanged to official DSH/PiTUI.
 Use `tui --help` for upstream help. CTL `--json` is not for delegated commands.
 
-In an interactive terminal on macOS or Linux, local TUI launches default to
+In an interactive terminal on macOS, Linux or Windows, local TUI launches default to
 managed fast startup whenever the selected Profile has PiTUI installed and
 enabled, it exposes the required internal capabilities
 (`supervisorFastOverlay === 1` and `osc7577ManagedOverlayHandoff === 1`), and
@@ -131,7 +131,7 @@ installs via `link:`, `file:` and `workspace:` are supported, with no exact DSH,
 PiTUI or Node version restriction. Fast startup computes and publishes an
 immutable overlay through the installed PiTUI package's read-only projection,
 then delegates to official DSH launch without Native SDK attach or changes to
-the user Profile, Home or patches. Other platforms (such as Windows), non-TTY
+the user Profile, Home or patches. Other unsupported platforms, non-TTY
 runs, missing capabilities, ineligible projections, and arguments outside the
 safely recognized local interactive form fall back silently to full launch.
 Global `--no-fast` must precede the route and forces full startup; there is no

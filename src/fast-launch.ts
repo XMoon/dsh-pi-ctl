@@ -270,7 +270,7 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
 
   if (route.entry !== 'tui' || target.kind !== 'local') return full
   if (isTTY !== true) return full
-  if (!(platform === 'darwin' || platform === 'linux')) return full
+  if (!(platform === 'darwin' || platform === 'linux' || platform === 'win32')) return full
   const parsedArgs = parseLocalTuiFastArgs(route.args, cwd)
   if (!parsedArgs.eligible) return full
 

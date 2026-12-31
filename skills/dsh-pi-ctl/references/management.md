@@ -59,7 +59,7 @@ credentials or silently substitute an untrusted mirror.
 
 ## Fast local TUI launch
 
-Local interactive TUI delegation on macOS or Linux defaults to managed fast startup only
+Local interactive TUI delegation on macOS, Linux or Windows defaults to managed fast startup only
 when stdin/stdout/stderr are all TTYs; the local (not Remote) `tui` route uses only
 recognized interactive arguments; the selected Profile declares and enables PiTUI, whose
 package resolves from the Profile and exposes `supervisorFastOverlay === 1` and
