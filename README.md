@@ -105,20 +105,20 @@ dsh-pi-ctl tui --session my-project --preset standard
 DSH/PiTUI。使用 `tui --help` 查看上游帮助；CTL `--json` 不适用于委派命令。
 
 在 macOS、Linux 或 Windows 的交互终端中，本地 TUI 启动默认使用受管快速启动：只要所选 Profile
-已安装并启用 PiTUI、具备所需内部能力（`supervisorFastOverlay === 1` 与
-`osc7577ManagedOverlayHandoff === 1`）且实时只读投影通过即可；支持 `link:`、`file:`、
-`workspace:` 本地开发与本地包安装，不限定 DSH、PiTUI 或 Node 的精确版本。快启动通过
-所选 Profile 已安装 PiTUI 的只读投影计算并发布不可变 overlay，再委派官方 DSH 启动；
-不附加 Native SDK、不修改用户 Profile/Home/patch。其他不支持平台、非 TTY、缺少
-所需能力、投影不适用或参数不属于可安全识别的本地交互形态时，静默回退完整启动。
+已安装并启用 PiTUI、具备所需内部能力（`supervisorFastOverlay === 1`）且实时只读投影通过即可；
+支持 `link:`、`file:`、`workspace:` 本地开发与本地包安装，不限定 DSH、PiTUI 或 Node 的精确版本。
+快启动通过所选 Profile 已安装 PiTUI 的只读投影计算并发布不可变 overlay，再委派官方 DSH 启动；
+不附加 Native SDK、不修改用户 Profile/Home/patch。其他不支持平台、非 TTY、缺少所需能力、
+投影不适用或参数不属于可安全识别的本地交互形态时，静默回退完整启动。
 全局 `--no-fast` 必须放在路由前，强制完整启动；不提供 `--fast` 或 TOML 配置键。
 
 官方 launcher 前缀中可重复的 `--patch <path>` / `--patch=<path>` 原样保留并继续优先于
 受管 overlay（受管 `--patch` 插在用户参数之前）；只有前缀位置的 `--patch` 才允许快速启动。
 `--`、帮助/版本、配置转储、`--from-default-profile`、`--profile`、迟到的 `--patch`、
-冲突的 `--session`/`-c`、`--relogin`、Remote 和其他未知参数均保持完整启动。若快速启动保留了
-未知/自定义或用户 patch 触及的插件行，启动前在 stderr 提示一次；如自定义插件启动失败，
-保留原参数重试 `dsh-pi-ctl --no-fast`。干净的 stock Profile 不输出额外提示。
+冲突的 `--session`/`-c`、`--relogin`、Remote 和其他未知参数均保持完整启动。快速启动时，
+Supervisor 侧会关闭除启动行与显式 CLI `--patch` 触及行外的所有非启动行；Host 与 Client
+仍完整加载全部插件，显式 CLI `--patch` 保持优先。如果外层 Supervisor 也需要加载这些非启动行，
+请保留原参数使用 `dsh-pi-ctl --no-fast`。成功的快速启动不输出额外 stderr 提示。
 
 受管缓存持久保存在 `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/`（未设置时
 `~/.config/dsh-pi-ctl/startup-overlays/v1/`），不受 `--config` 影响；文件内容寻址、不可变、

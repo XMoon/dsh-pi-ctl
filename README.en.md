@@ -124,9 +124,8 @@ Use `tui --help` for upstream help. CTL `--json` is not for delegated commands.
 
 In an interactive terminal on macOS, Linux or Windows, local TUI launches default to
 managed fast startup whenever the selected Profile has PiTUI installed and
-enabled, it exposes the required internal capabilities
-(`supervisorFastOverlay === 1` and `osc7577ManagedOverlayHandoff === 1`), and
-its live read-only projection succeeds. Local development and local package
+enabled, it exposes the required internal capability (`supervisorFastOverlay === 1`),
+and its live read-only projection succeeds. Local development and local package
 installs via `link:`, `file:` and `workspace:` are supported, with no exact DSH,
 PiTUI or Node version restriction. Fast startup computes and publishes an
 immutable overlay through the installed PiTUI package's read-only projection,
@@ -143,10 +142,11 @@ managed `--patch` is inserted before user arguments); only prefix-position
 `--patch` enables fast startup. `--`, help/version, config dumps,
 `--from-default-profile`, `--profile`, a late `--patch`, conflicting
 `--session`/`-c`, `--relogin`, Remote targets and other unknown arguments keep
-full launch. When fast startup retains unknown/custom or user-patched rows, it
-prints one upfront stderr notice; if a custom plugin fails to start, retry
-`dsh-pi-ctl --no-fast` with the original arguments. A clean stock Profile emits
-no extra notice.
+full launch. Under fast startup, the Supervisor disables all non-startup rows
+except rows touched by an explicit CLI `--patch`; Host and Client still load
+all plugins, and explicit CLI `--patch` keeps precedence. Use
+`dsh-pi-ctl --no-fast` with the original arguments if the outer Supervisor also
+needs those rows. Successful fast startup prints no extra stderr notice.
 
 The managed cache is durable at `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/`
 (or `~/.config/dsh-pi-ctl/startup-overlays/v1/` when XDG is unset) and is

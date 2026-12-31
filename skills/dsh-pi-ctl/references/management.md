@@ -62,9 +62,9 @@ credentials or silently substitute an untrusted mirror.
 Local interactive TUI delegation on macOS, Linux or Windows defaults to managed fast startup only
 when stdin/stdout/stderr are all TTYs; the local (not Remote) `tui` route uses only
 recognized interactive arguments; the selected Profile declares and enables PiTUI, whose
-package resolves from the Profile and exposes `supervisorFastOverlay === 1` and
-`osc7577ManagedOverlayHandoff === 1`; the helper module exports schema version 1 and a
-supported projection; and the live read-only projection returns an eligible overlay.
+package resolves from the Profile and exposes `supervisorFastOverlay === 1`; the helper
+module exports schema version 1 and a supported projection; and the live read-only
+projection returns an eligible overlay.
 There is no exact DSH/PiTUI/Node version or release-install restriction (`link:`, `file:`
 and `workspace:` local installs are accepted). Otherwise launch falls back silently to
 full official startup. Fast startup performs a read-only projection through the installed
@@ -77,10 +77,12 @@ subcommand or TOML key. Repeatable official launcher-prefix `--patch <path>` /
 `--patch`, so user patches retain precedence over the managed overlay. A late
 `--patch` after app arguments, `--`, help/version, config dumps, `--profile`,
 `--from-default-profile`, `--relogin`, conflicting `--session`/`-c`, Remote
-targets and unknown arguments stay full. When fast startup retains unknown or
-custom rows or rows protected by user patches, it prints one upfront stderr
-notice; if a custom plugin fails, retry `dsh-pi-ctl --no-fast` with the original
-arguments. Clean stock Profiles stay silent.
+targets and unknown arguments stay full. Successful fast startup prints no
+upfront stderr notice. Under fast startup, the Supervisor disables all
+non-startup rows except rows touched by an explicit CLI `--patch`; Host and
+Client still load all plugins, and explicit CLI `--patch` keeps precedence. Use
+`dsh-pi-ctl --no-fast` with the original arguments if the outer Supervisor also
+needs those rows.
 
 The durable immutable cache lives at
 `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/` (or
