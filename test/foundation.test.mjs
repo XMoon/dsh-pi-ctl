@@ -314,6 +314,23 @@ test('missing or malformed explicit config and unsafe profile fail before any at
   expect(scene.calls()).toEqual([])
 })
 
+test('invalid profile in config.toml fails closed even when CLI or environment overrides it', () => {
+  const invalid = `profile = "../evil"\ndsh_home=${JSON.stringify(scene.dshHome)}\ndsh_anchor=${JSON.stringify(scene.anchor)}\n`
+  writeFileSync(scene.config, invalid)
+  for (const [name, args, env] of [
+    ['cli', ['--profile', scene.profile], {}],
+    ['environment', [], { DSH_PI_CTL_PROFILE: scene.profile }],
+  ]) {
+    const result = scene.run(['--config', scene.config, ...args, '--json', 'doctor'], env)
+    expect(result.status, name + result.stdout + result.stderr).toBe(2)
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: 'error', code: 'CTL_PROFILE_REQUIRED' })
+    expect(scene.calls()).toEqual([])
+  }
+  const set = scene.run(['--config', scene.config, '--json', 'config', 'set', 'dsh_home', '/tmp/other'])
+  expect(set.status).toBe(2)
+  expect(readFileSync(scene.config, 'utf8')).toBe(invalid)
+})
+
 test('a resolved ancestor SDK cannot substitute for the selected profile installation', () => {
   const ancestor = join(scene.dshHome, 'node_modules', '@xmoon76', 'dsh-pi-tui')
   mkdirSync(dirname(ancestor), { recursive: true })

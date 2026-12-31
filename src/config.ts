@@ -129,7 +129,7 @@ function readConfig(path: string, explicit: boolean): StoredConfig {
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (key === 'profile' || key === 'dsh_home' || key === 'dsh_anchor') {
       if (typeof value !== 'string' || value.trim() === '') throw configFieldError(`${path}: invalid configuration field`)
-      result[key] = value
+      result[key] = key === 'profile' ? validProfile(value) : value
     } else if (key === 'default_host') {
       if (typeof value !== 'string' || !validHostKey(value)) throw configFieldError(`${path}: invalid configuration field`)
       result.default_host = value
@@ -153,9 +153,13 @@ export function configPath(options: GlobalOptions, env: NodeJS.ProcessEnv = proc
 export function loadConfig(options: GlobalOptions, env: NodeJS.ProcessEnv = process.env, allowCreate = false): Config {
   const path = configPath(options, env)
   const file = readConfig(path, options.config !== undefined && !allowCreate)
-  const profile = options.profile ?? env.DSH_PI_CTL_PROFILE ?? file.profile
+  const profile = options.profile !== undefined
+    ? validProfile(options.profile)
+    : env.DSH_PI_CTL_PROFILE !== undefined
+      ? validProfile(env.DSH_PI_CTL_PROFILE)
+      : file.profile
   return {
-    profile: profile === undefined ? undefined : validProfile(profile),
+    profile,
     host: options.host,
     configPath: path,
     dshHome: options.dshHome ?? env.DSH_HOME ?? file.dsh_home,
