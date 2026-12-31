@@ -110,8 +110,8 @@ function existingOverlayMatches(targetPath: string, expectedBytes: Buffer): bool
   let bytes: Buffer
   try {
     bytes = readFileSync(targetPath)
-  } catch (error) {
-    throw cacheError(error, 'inspect', 'failed to inspect managed overlay cache')
+  } catch {
+    return false
   }
   return Buffer.compare(bytes, expectedBytes) === 0
 }

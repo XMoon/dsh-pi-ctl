@@ -112,7 +112,7 @@ function manifestProblems(release: Release, runtime: Runtime): string[] {
     try { peer = manifest(req.resolve(name + '/package.json')) }
     catch (error) {
       const code = codeOf(error)
-      const missing = code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND' || code === 'ERR_PACKAGE_PATH_NOT_EXPORTED'
+      const missing = code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND'
       if (missing) {
         if (!release.peerDependenciesMeta?.[name]?.optional) problems.push(`Required DSH peer unavailable: ${name}`)
       } else {

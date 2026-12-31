@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { consumer } from './support/consumer.mjs'
 
 let scene
@@ -459,6 +461,24 @@ test('contribution I/O errors keep errno and AbortError is not misreported as UT
   await expect(readContributionOptions({ systemPromptFile: join(scene.root, 'missing') }, controller.signal))
     .rejects.toMatchObject({ name: 'AbortError' })
   expect(methods()).toEqual([])
+})
+
+test('stdin errors report sanitized error code/message with control characters escaped', () => {
+  const script = `import { interaction } from ${JSON.stringify(pathToFileURL(resolve('dist/interaction.js')).href)}
+const owner = interaction('one', { questions: true }, new AbortController().signal, () => {})
+process.stdin.emit('error', Object.assign(new Error('read failed\\u001b[31m detail'), { code: 'EIO' }))
+process.stdout.write(JSON.stringify(owner.result) + '\\n')
+owner.dispose()
+`
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 })
+  expect(result.error).toBeUndefined()
+  expect(result.status, result.stderr).toBe(0)
+  const terminal = JSON.parse(result.stdout)
+  expect(terminal).toMatchObject({ kind: 'unavailable', code: 'CTL_INTERACTION_INPUT_FAILED' })
+  expect(terminal.message).toContain('EIO')
+  expect(terminal.message).toContain('read failed')
+  expect(terminal.message).toContain('\\u001b')
+  expect(terminal.message).not.toContain('\u001b')
 })
 
 test('SDK scoped acquisition refusal never falls back or submits, and diagnostics do not leak configuration', async () => {

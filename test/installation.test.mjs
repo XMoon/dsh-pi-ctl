@@ -245,6 +245,30 @@ test('manifestProblems distinguishes missing optional peers from corrupt peer me
   ]))
 })
 
+test('manifestProblems reports restrictive peer exports instead of treating them as missing', () => {
+  const data = JSON.parse(readFileSync(metadata, 'utf8'))
+  data.pack.versions['0.5.9'].peerDependencies = { '@deepseek-ai/dsh-agent': '>=0.2.2-rc.3' }
+  data.pack.versions['0.5.9'].peerDependenciesMeta = { '@deepseek-ai/dsh-agent': { optional: true } }
+  const peer = join(dirname(dirname(scene.anchor)), 'dsh-agent')
+  mkdirSync(peer, { recursive: true })
+  writeFileSync(join(peer, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/dsh-agent', version: '0.2.2-rc.5', exports: { '.': './index.mjs' },
+  }))
+  writeFileSync(metadata, JSON.stringify(data))
+  for (const required of [false, true]) {
+    if (required) {
+      delete data.pack.versions['0.5.9'].peerDependenciesMeta
+      writeFileSync(metadata, JSON.stringify(data))
+    }
+    const result = run(['--json', 'upgrade', '--check'])
+    expect(result.status, result.stdout + result.stderr).toBe(1)
+    expect(body(result).value.compatible).toBe(false)
+    expect(body(result).value.problems).toEqual(expect.arrayContaining([
+      expect.stringMatching(/DSH peer @deepseek-ai\/dsh-agent could not be read \(ERR_PACKAGE_PATH_NOT_EXPORTED\)/),
+    ]))
+  }
+})
+
 test('smartInstall rejects --force with --check before selecting a Profile or network IO', async () => {
   await expect(smartInstall({ configPath: scene.config, stored: {}, sources: {} }, {
     check: true, force: true, upgrade: false, human: false, extra: [],

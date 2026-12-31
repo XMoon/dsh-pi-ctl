@@ -765,6 +765,17 @@ test('publisher atomically overwrites mismatched or corrupted cache bytes to sel
   }
 })
 
+test.skipIf(process.platform === 'win32' || typeof process.getuid !== 'function' || process.getuid() === 0)('publisher self-heals unreadable target cache files by atomic rename', () => {
+  const env = { XDG_CONFIG_HOME: join(scene.root, 'unreadable-target-xdg') }
+  const first = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
+  chmodSync(first.path, 0o000)
+  const healed = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
+  expect(healed).toEqual({ path: first.path, reused: false })
+  expect(readFileSync(first.path, 'utf8')).toBe(SAMPLE_CONTENT)
+  expect(statSync(first.path).mode & 0o777).toBe(0o600)
+  expect(readdirSync(dirname(first.path))).toEqual([SAMPLE_FILENAME])
+})
+
 test.skipIf(process.platform === 'win32' || typeof process.getuid !== 'function' || process.getuid() === 0)('cache failures preserve sanitized errno diagnostics without paths or args', async () => {
   const cacheDir = cacheDirOf(scene.env)
   mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
