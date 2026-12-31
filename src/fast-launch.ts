@@ -12,15 +12,13 @@ import {
   rmSync,
   writeSync,
 } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { configPath, type HostTarget, type SelectedConfig } from './config.js'
 import type { Delegation } from './delegation.js'
 import { manifest, profileEnvironment, profileInstallation, SDK, type Runtime } from './discovery.js'
 import { codeOf } from './errors.js'
 import { interactive } from './profiles.js'
-
-const FAST_LAUNCH_RETAINED_HINT = 'dsh-pi-ctl: fast startup retained custom or user-patched rows; if a custom plugin fails to start, retry with: dsh-pi-ctl --no-fast (keeping your original arguments).\n'
 
 export type ParsedLocalTuiFastArgs =
   | { readonly eligible: true; readonly userOverlayPaths: readonly string[] }
@@ -170,11 +168,6 @@ export function publishManagedOverlay(
   } catch {
     throw new FastLaunchCacheError('failed to inspect managed overlay cache')
   }
-  if (basename(canonicalV1Dir) !== 'v1'
-    || basename(dirname(canonicalV1Dir)) !== 'startup-overlays'
-    || basename(dirname(dirname(canonicalV1Dir))) !== 'dsh-pi-ctl') {
-    throw new FastLaunchCacheError('managed overlay cache directory is not a regular directory')
-  }
   const targetPath = join(canonicalV1Dir, filename)
   const expectedBytes = Buffer.from(content, 'utf8')
   if (verifyExistingOverlayFile(targetPath, expectedBytes) === 'match') return { path: targetPath, reused: true }
@@ -206,12 +199,6 @@ export function publishManagedOverlay(
         throw new FastLaunchCacheError('managed overlay cache conflict')
       }
       throw new FastLaunchCacheError('failed to publish managed overlay')
-    }
-    try {
-      if (realpathSync(targetPath) !== targetPath) throw new FastLaunchCacheError('managed overlay cache conflict')
-    } catch (error) {
-      if (error instanceof FastLaunchCacheError) throw error
-      throw new FastLaunchCacheError('managed overlay cache conflict')
     }
     return { path: targetPath, reused: false }
   } finally {
@@ -250,8 +237,6 @@ interface ProjectionResult {
   readonly kind: string
   readonly filename?: string
   readonly content?: string
-  readonly retainedUnknownIds: readonly string[]
-  readonly protectedUserTouchedIds: readonly string[]
 }
 
 type ComputeProjection = (input: ProjectionInput) => ProjectionResult
@@ -287,8 +272,7 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
     if (realpathSync(installation.profileRequire.resolve(SDK + '/package.json')) !== installation.sdkManifest) return full
     const pituiPkg = manifest(installation.sdkManifest)
     const caps = pituiPkg.dshPiTuiInternalCapabilities
-    if (caps === null || typeof caps !== 'object'
-      || caps.supervisorFastOverlay !== 1 || caps.osc7577ManagedOverlayHandoff !== 1) return full
+    if (caps === null || typeof caps !== 'object' || caps.supervisorFastOverlay !== 1) return full
   } catch {
     return full
   }
@@ -334,7 +318,7 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
     diagnostic('overlay-validation')
     return full
   }
-  const { filename, content, retainedUnknownIds, protectedUserTouchedIds } = result
+  const { filename, content } = result
 
   let published: { readonly path: string; readonly reused: boolean }
   try {
@@ -342,9 +326,6 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
   } catch {
     diagnostic('cache')
     return full
-  }
-  if (retainedUnknownIds.length > 0 || protectedUserTouchedIds.length > 0) {
-    writeStderr(FAST_LAUNCH_RETAINED_HINT)
   }
   return { kind: 'fast', runtime, overlayPath: published.path, reused: published.reused }
 }

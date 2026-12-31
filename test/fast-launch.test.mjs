@@ -9,7 +9,6 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -34,7 +33,6 @@ const SAMPLE_CONTENT = JSON.stringify([{ id: 'row-a', name: '@fixture/row-a', di
 const SAMPLE_SHA = createHash('sha256').update(SAMPLE_CONTENT, 'utf8').digest('hex')
 const SAMPLE_FILENAME = 'overlay-' + SAMPLE_SHA.slice(0, 16) + '.json'
 const ELIGIBLE_HOST = { platform: 'linux' }
-const RETAINED_HINT = 'dsh-pi-ctl: fast startup retained custom or user-patched rows; if a custom plugin fails to start, retry with: dsh-pi-ctl --no-fast (keeping your original arguments).\n'
 const cacheDirOf = env => join(env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays', 'v1')
 const launcherSource = trace => `import { appendFileSync } from 'node:fs'
 const record = {
@@ -65,8 +63,6 @@ export function computeSupervisorOverlayProjection(input) {
     filename: 'overlay-' + sha256.slice(0, 16) + '.json',
     content,
     entries: [{ id: 'row-a', name: '@fixture/row-a', disabled: true }],
-    retainedUnknownIds: mode.retainedUnknownIds ?? [],
-    protectedUserTouchedIds: mode.protectedUserTouchedIds ?? [],
   }
   return { ...result, ...(mode.override ?? {}) }
 }
@@ -393,7 +389,6 @@ test('unsupported platform, non-TTY, routes, args and capabilities fall back sil
   const pituiPackage = JSON.parse(readFileSync(scene.sdkManifestPath, 'utf8'))
   for (const [name, mutate] of [
     ['missing fast capability', pkg => { delete pkg.dshPiTuiInternalCapabilities.supervisorFastOverlay }],
-    ['missing handoff capability', pkg => { pkg.dshPiTuiInternalCapabilities.osc7577ManagedOverlayHandoff = 0 }],
     ['missing capabilities', pkg => { delete pkg.dshPiTuiInternalCapabilities }],
     ['null capabilities', pkg => { pkg.dshPiTuiInternalCapabilities = null }],
   ]) {
@@ -414,6 +409,17 @@ test('unsupported platform, non-TTY, routes, args and capabilities fall back sil
   expect(undeclared.stderr).toBe('')
   expect(traceOf(scene)).toEqual([])
   expect(existsSync(cacheDirOf(scene.env))).toBe(false)
+})
+
+test('fast startup still qualifies when osc7577ManagedOverlayHandoff is absent', async () => {
+  const pituiPackage = JSON.parse(readFileSync(scene.sdkManifestPath, 'utf8'))
+  delete pituiPackage.dshPiTuiInternalCapabilities.osc7577ManagedOverlayHandoff
+  writeFileSync(scene.sdkManifestPath, JSON.stringify(pituiPackage))
+  const { result, stderr } = await prepare(scene)
+  expect(result.kind).toBe('fast')
+  expect(stderr).toBe('')
+  expect(traceOf(scene)).toHaveLength(1)
+  expect(existsSync(cacheDirOf(scene.env))).toBe(true)
 })
 
 test('DSH source dependencies do not block fast startup', async () => {
@@ -532,34 +538,39 @@ test('projection ineligible falls back silently; thrown errors and invalid shape
   expect(readFileSync(accepted.result.overlayPath, 'utf8')).toBe(largeContent)
 })
 
-test('retained unknown or user-touched rows emit exactly one upfront --no-fast hint without leaking inputs', async () => {
-  writeFileSync(scene.modePath, JSON.stringify({ retainedUnknownIds: ['custom-row'], protectedUserTouchedIds: [] }))
+test('fast startup stays silent with extra projected rows or explicit user --patch arguments', async () => {
+  const extraContent = JSON.stringify([
+    { id: 'row-a', name: '@fixture/row-a', disabled: true },
+    { id: 'custom-row', name: '@fixture/custom-row', disabled: true },
+    { id: 'patched-row', name: '@fixture/patched-row', disabled: true },
+  ]) + '\n'
+  const extraFilename = 'overlay-' + createHash('sha256').update(extraContent, 'utf8').digest('hex').slice(0, 16) + '.json'
+  writeFileSync(scene.modePath, JSON.stringify({
+    content: extraContent,
+    override: { entries: JSON.parse(extraContent) },
+  }))
+  const extra = await prepare(scene)
+  expect(extra.result.kind).toBe('fast')
+  expect(extra.stderr).toBe('')
+  expect(extra.result.overlayPath).toBe(join(cacheDirOf(scene.env), extraFilename))
+  expect(readFileSync(extra.result.overlayPath, 'utf8')).toBe(extraContent)
+
   const sensitiveRoute = { prefix: [], entry: 'tui', args: ['--patch', 'secret-user.yml', '--session', 'secret-session'], implicit: false }
-  const unknown = await prepare(scene, { route: sensitiveRoute })
-  expect(unknown.result.kind).toBe('fast')
-  expect(unknown.stderr).toBe(RETAINED_HINT)
-  expect(unknown.stderr).not.toMatch(/secret|\.ctl-test|chosen/)
+  writeFileSync(scene.modePath, JSON.stringify({}))
+  const userPatch = await prepare(scene, { route: sensitiveRoute })
+  expect(userPatch.result.kind).toBe('fast')
+  expect(userPatch.stderr).toBe('')
+  expect(userPatch.stderr).not.toMatch(/secret|\.ctl-test|chosen/)
+  expect(userPatch.result.overlayPath).toBe(join(cacheDirOf(scene.env), SAMPLE_FILENAME))
+  expect(traceOf(scene)[1].input.userOverlayPaths).toEqual([join(scene.root, 'secret-user.yml')])
 
-  const firstPath = unknown.result.overlayPath
-  rmSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays'), { recursive: true })
-  writeFileSync(scene.modePath, JSON.stringify({ retainedUnknownIds: [], protectedUserTouchedIds: ['patched-row'] }))
-  const touched = await prepare(scene)
-  expect(touched.result.kind).toBe('fast')
-  expect(touched.stderr).toBe(RETAINED_HINT)
-  expect(touched.result.overlayPath).toBe(firstPath)
-
-  rmSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays'), { recursive: true })
-  writeFileSync(scene.modePath, JSON.stringify({ retainedUnknownIds: ['a'], protectedUserTouchedIds: ['b'] }))
-  const both = await prepare(scene)
-  expect(both.result.kind).toBe('fast')
-  expect(both.stderr).toBe(RETAINED_HINT)
-  expect(both.stderr.split('\n').filter(Boolean)).toHaveLength(1)
-
-  rmSync(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays'), { recursive: true })
-  writeFileSync(scene.modePath, JSON.stringify({ retainedUnknownIds: [], protectedUserTouchedIds: [] }))
-  const clean = await prepare(scene)
-  expect(clean.result.kind).toBe('fast')
-  expect(clean.stderr).toBe('')
+  writeFileSync(scene.modePath, JSON.stringify({
+    content: extraContent,
+    override: { entries: JSON.parse(extraContent) },
+  }))
+  const both = await prepare(scene, { route: sensitiveRoute })
+  expect(both.result).toMatchObject({ kind: 'fast', reused: true, overlayPath: extra.result.overlayPath })
+  expect(both.stderr).toBe('')
 })
 
 test('publishManagedOverlay creates owner-only cache files, reuses hits by inode and ignores --config', async () => {
