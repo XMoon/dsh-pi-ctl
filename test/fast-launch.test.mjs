@@ -14,9 +14,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { consumer } from './support/consumer.mjs'
 import { runInPty } from './support/pty.mjs'
 import { loadConfig } from '../dist/config.js'
@@ -293,6 +293,88 @@ test('prepareFastTuiLaunch uses the real host facts and stays full silently when
   }
 })
 
+test.skipIf(process.platform === 'win32')('launcher Node authority decides fast qualification without dsh_anchor in both directions', async () => {
+  const originalPath = process.env.PATH
+  const fakeDir = join(scene.root, 'fake-node-bin')
+  mkdirSync(fakeDir)
+  const fakeNode = join(fakeDir, 'node')
+  try {
+    process.env.PATH = fakeDir + delimiter + (originalPath ?? '')
+    writeFileSync(fakeNode, '#!/bin/sh\nprintf \'%s\\n\' "26.13.1"\n', { mode: 0o755 })
+    chmodSync(fakeNode, 0o755)
+    const unqualifiedEnv = { ...scene.env, XDG_CONFIG_HOME: join(scene.root, 'xdg-26') }
+    const unqualified = await prepare(scene, {
+      config: { ...scene.selected, dshAnchor: undefined },
+      nodeVersion: undefined,
+      env: unqualifiedEnv,
+    })
+    expect(unqualified.result.kind).toBe('full')
+    expect(unqualified.stderr).toBe('')
+    expect(traceOf(scene)).toEqual([])
+    expect(existsSync(cacheDirOf(unqualifiedEnv))).toBe(false)
+
+    writeFileSync(fakeNode, '#!/bin/sh\nprintf \'%s\\n\' "24.22.3"\n', { mode: 0o755 })
+    chmodSync(fakeNode, 0o755)
+    const qualifiedEnv = { ...scene.env, XDG_CONFIG_HOME: join(scene.root, 'xdg-24') }
+    const qualified = await prepare(scene, {
+      config: { ...scene.selected, dshAnchor: undefined },
+      nodeVersion: undefined,
+      env: qualifiedEnv,
+    })
+    expect(qualified.result.kind).toBe('fast')
+    expect(qualified.stderr).toBe('')
+    expect(traceOf(scene)).toHaveLength(1)
+    expect(existsSync(cacheDirOf(qualifiedEnv))).toBe(true)
+  } finally {
+    process.env.PATH = originalPath
+  }
+})
+
+test.skipIf(process.platform === 'win32')('CTL Node differing from the actual launcher Node follows the launcher authority', () => {
+  const fakeDir = join(scene.root, 'fake-node-bin')
+  mkdirSync(fakeDir)
+  const fakeNode = join(fakeDir, 'node')
+  writeFileSync(fakeNode, '#!/bin/sh\nprintf \'%s\\n\' "24.22.3"\n', { mode: 0o755 })
+  chmodSync(fakeNode, 0o755)
+  const preload = join(scene.root, 'force-ctl-node.mjs')
+  writeFileSync(preload, 'Object.defineProperty(process.versions, "node", { value: "26.13.1", enumerable: true, configurable: true })\n')
+  const worker = join(scene.root, 'prepare-worker.mjs')
+  writeFileSync(worker, `import { readFileSync } from 'node:fs'
+import { prepareFastTuiLaunch } from ${JSON.stringify(pathToFileURL(resolve('dist/fast-launch.js')).href)}
+const input = JSON.parse(readFileSync(process.argv[2], 'utf8'))
+const stderr = []
+const result = await prepareFastTuiLaunch({ ...input, writeStderr: text => stderr.push(text) })
+process.stdout.write(JSON.stringify({ kind: result.kind, stderr }))
+`)
+  const env = { ...scene.env, XDG_CONFIG_HOME: join(scene.root, 'child-xdg') }
+  const request = join(scene.root, 'prepare-request.json')
+  writeFileSync(request, JSON.stringify({
+    route: { prefix: [], entry: 'tui', args: [], implicit: true },
+    config: { ...scene.selected, dshAnchor: undefined },
+    target: { kind: 'local' },
+    runtime: scene.runtime,
+    env,
+    cwd: scene.root,
+    isTTY: true,
+    platform: 'linux',
+    arch: 'x64',
+  }))
+  const childEnv = {
+    ...Object.fromEntries(Object.entries(scene.env).filter(([, value]) => value !== undefined)),
+    PATH: fakeDir + delimiter + (process.env.PATH ?? ''),
+  }
+  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, worker, request], {
+    encoding: 'utf8',
+    env: childEnv,
+    timeout: 15_000,
+  })
+  expect(result.error).toBeUndefined()
+  expect(result.status, result.stderr).toBe(0)
+  expect(JSON.parse(result.stdout)).toEqual({ kind: 'fast', stderr: [] })
+  expect(traceOf(scene)).toHaveLength(1)
+  expect(existsSync(cacheDirOf(env))).toBe(true)
+})
+
 test('platform, arch, Node, DSH and PiTUI version gates fall back silently without projection or cache', async () => {
   const cases = [
     ['windows', { platform: 'win32', arch: 'x64' }],
@@ -502,14 +584,16 @@ test('publishManagedOverlay creates owner-only cache files, reuses hits by inode
       expect(statSync(directory).uid).toBe(process.getuid())
     }
   }
-  const inode = statSync(first.path).ino
+  const before = statSync(first.path, { bigint: true })
   const second = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
   expect(second).toEqual({ path: first.path, reused: true })
-  expect(statSync(second.path).ino).toBe(inode)
+  const after = statSync(second.path, { bigint: true })
+  expect(after.ino).toBe(before.ino)
+  expect(after.mtimeNs).toBe(before.mtimeNs)
   expect(readdirSync(dir)).toEqual([SAMPLE_FILENAME])
 
   const isolated = await prepare(scene)
-  expect(isolated.result.overlayPath.startsWith(join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl', 'startup-overlays', 'v1'))).toBe(true)
+  expect(isolated.result.overlayPath).toBe(join(realpathSync(cacheDirOf(scene.env)), SAMPLE_FILENAME))
   expect(existsSync(join(dirname(scene.config), 'startup-overlays'))).toBe(false)
 })
 

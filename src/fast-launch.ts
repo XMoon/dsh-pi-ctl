@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url'
 import semver from 'semver'
 import { configPath, type HostTarget, type SelectedConfig } from './config.js'
 import type { Delegation } from './delegation.js'
-import { manifest, profileEnvironment, profileInstallation, SDK, type Runtime } from './discovery.js'
+import { launcherNodeVersion, manifest, profileEnvironment, profileInstallation, SDK, type Runtime } from './discovery.js'
 import { codeOf } from './errors.js'
 import { interactive } from './profiles.js'
 
@@ -272,7 +272,6 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
   const cwd = input.cwd ?? process.cwd()
   const platform = input.platform ?? process.platform
   const arch = input.arch ?? process.arch
-  const nodeVersion = input.nodeVersion ?? process.versions.node
   const isTTY = input.isTTY ?? interactive(false)
   const writeStderr = input.writeStderr ?? ((text: string) => { process.stderr.write(text) })
   const full: FastTuiLaunchResult = { kind: 'full', runtime }
@@ -283,10 +282,19 @@ export async function prepareFastTuiLaunch(input: PrepareFastTuiLaunchInput): Pr
   if (route.entry !== 'tui' || target.kind !== 'local') return full
   if (isTTY !== true) return full
   if (!(platform === 'darwin' || (platform === 'linux' && arch === 'x64'))) return full
-  if (!QUALIFIED_NODE_VERSIONS.has(nodeVersion)) return full
   if (!QUALIFIED_DSH_VERSIONS.has(runtime.dshVersion)) return full
   const parsedArgs = parseLocalTuiFastArgs(route.args, cwd)
   if (!parsedArgs.eligible) return full
+  let nodeVersion: string
+  if (input.nodeVersion !== undefined) nodeVersion = input.nodeVersion
+  else {
+    try {
+      nodeVersion = launcherNodeVersion(config, runtime)
+    } catch {
+      return full
+    }
+  }
+  if (!QUALIFIED_NODE_VERSIONS.has(nodeVersion)) return full
 
   let environment: Awaited<ReturnType<typeof profileEnvironment>>
   let local: ReturnType<typeof profileInstallation>
