@@ -16,7 +16,7 @@ function isString(value: unknown): value is string {
 }
 
 function isFiniteInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value)
+  return typeof value === 'number' && Number.isInteger(value)
 }
 
 function bounded(value: string, limit: number): { value: string; truncated: boolean } {

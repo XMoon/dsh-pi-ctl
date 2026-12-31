@@ -333,7 +333,6 @@ for (const entry of ['install', 'upgrade'] as const) {
         extra = [requested, ...extra]
         requested = undefined
       }
-      if (opts.force && opts.check) throw inputError('--force cannot be used with --check.')
       const options = program.opts<GlobalOptions>()
       if (options.json && !opts.check) throw inputError('Use --json with --check; the official installer owns its output.')
       output(await smartInstall(loadConfig(options, process.env, !opts.check), {

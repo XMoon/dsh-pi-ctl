@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import semver from 'semver'
 import { SDK, manifest } from './discovery.js'
-import { CliError, inputError } from './errors.js'
+import { CliError, codeOf, inputError, messageOf } from './errors.js'
 
 export const defaultRegistry = 'https://registry.npmjs.org/'
 const defaultMatrixRoot = 'https://raw.githubusercontent.com/XMoon/dsh-pi-tui/'
@@ -110,8 +110,14 @@ function manifestProblems(release: Release, runtime: Runtime): string[] {
     if (!name.startsWith('@deepseek-ai/')) continue // Non-runtime peers are owned by the package manager.
     let peer
     try { peer = manifest(req.resolve(name + '/package.json')) }
-    catch {
-      if (!release.peerDependenciesMeta?.[name]?.optional) problems.push(`Required DSH peer unavailable: ${name}`)
+    catch (error) {
+      const code = codeOf(error)
+      const missing = code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND'
+      if (missing) {
+        if (!release.peerDependenciesMeta?.[name]?.optional) problems.push(`Required DSH peer unavailable: ${name}`)
+      } else {
+        problems.push(`DSH peer ${name} could not be read${code === undefined ? '' : ` (${code})`}: ${messageOf(error)}`)
+      }
       continue
     }
     if (peer.name !== name || typeof peer.version !== 'string' || !semver.satisfies(peer.version, range, { includePrerelease: true }) ||
@@ -131,12 +137,21 @@ export async function compatibility(
   const pack = (await fetchJson<Packument>(sources.registry + encodeURIComponent(SDK), signal))!
   const latest = pack['dist-tags']?.latest
   if (!latest) throw new CliError('CTL_RELEASE_METADATA', 'npm latest tag is unavailable')
-  published(pack, latest, sources.registry)
+  const releases = new Map<string, Release>()
+  const releaseOf = (version: string): Release => {
+    let release = releases.get(version)
+    if (release === undefined) {
+      release = published(pack, version, sources.registry)
+      releases.set(version, release)
+    }
+    return release
+  }
+  releaseOf(latest)
   if (semver.prerelease(latest)) throw new CliError('CTL_RELEASE_METADATA', 'The npm latest tag is not a stable release; stable compatibility cannot be established')
   const stable = (await releaseMatrix(latest, signal, sources.matrixRoot))!
   const selected = requested === undefined ? latest : semver.valid(requested) ? requested : pack['dist-tags']?.[requested]
   if (!selected) throw inputError(`Unknown release version or npm dist-tag: ${JSON.stringify(requested)}`)
-  published(pack, selected, sources.registry)
+  const selectedRelease = releaseOf(selected)
   const authoritative = selected === latest ? stable : await releaseMatrix(selected, signal, sources.matrixRoot, true)
   const matrix = authoritative ?? stable
   const row = rowFor(matrix, runtime.dshVersion)
@@ -157,14 +172,14 @@ export async function compatibility(
     candidates = Object.keys(pack.versions).filter(v => semver.valid(v) && matchesLine(v, lastRow.tui) && semver.lte(v, latest))
       .sort(semver.rcompare)
   }
-  const checked = candidates.map(version => ({ version, problems: manifestProblems(published(pack, version, sources.registry), runtime) }))
+  const checked = candidates.map(version => ({ version, problems: manifestProblems(releaseOf(version), runtime) }))
   const match = checked.find(candidate => candidate.problems.length === 0) ?? checked[0]
   const untestedDsh = inCurrentWindow && match !== undefined && match.problems.length === 0
   const target = match?.version ?? (force ? selected : undefined)
   const noMatchReason = `No published compatible ${requested === undefined ? 'PiTUI release' : 'requested release'} for DSH ${runtime.dshVersion}`
   const problems = match?.problems ?? (
     force
-      ? [noMatchReason, ...manifestProblems(published(pack, selected, sources.registry), runtime)]
+      ? [noMatchReason, ...manifestProblems(selectedRelease, runtime)]
       : [noMatchReason]
   )
   const recommended = stable.current.upgradeDsh

@@ -454,20 +454,19 @@ test.skipIf(process.platform === 'win32')('link: and file: PiTUI packages linked
   expect(existsSync(join(cacheDirOf(scene.env), SAMPLE_FILENAME))).toBe(true)
 })
 
-test.skipIf(process.platform === 'win32')('outside-package supervisor-overlay symlink fails closed with a secret-free diagnostic', async () => {
+test.skipIf(process.platform === 'win32')('symlinked supervisor-overlay helper in the trusted PiTUI package qualifies', async () => {
   const target = join(scene.sdkDir, 'supervisor-overlay.mjs')
   const outside = join(scene.root, 'outside-overlay.mjs')
   renameSync(target, outside)
   symlinkSync(outside, target)
-  const outsidePackage = await prepare(scene, {
+  const linked = await prepare(scene, {
     route: { prefix: [], entry: 'tui', args: ['--patch', 'secret-user-path.yml'], implicit: false },
   })
-  expect(outsidePackage.result.kind).toBe('full')
-  expect(outsidePackage.stderr).toBe('dsh-pi-ctl: fast startup unavailable (helper-import); continuing with full launch.\n')
-  expect(outsidePackage.stderr).not.toContain(scene.root)
-  expect(outsidePackage.stderr).not.toContain('secret-user-path')
-  expect(traceOf(scene)).toEqual([])
-  expect(existsSync(cacheDirOf(scene.env))).toBe(false)
+  expect(linked.result.kind).toBe('fast')
+  expect(linked.stderr).toBe('')
+  expect(linked.stderr).not.toContain(scene.root)
+  expect(traceOf(scene)).toHaveLength(1)
+  expect(existsSync(cacheDirOf(scene.env))).toBe(true)
 })
 
 test('missing export and invalid helper exports emit one secret-free helper-import diagnostic', async () => {
@@ -478,7 +477,7 @@ test('missing export and invalid helper exports emit one secret-free helper-impo
   writeFileSync(packagePath, JSON.stringify(pkg))
   const missingExport = await prepare(scene, { route: { prefix: [], entry: 'tui', args: ['--patch', 'secret.yml'], implicit: false } })
   expect(missingExport.result.kind).toBe('full')
-  expect(missingExport.stderr).toBe('dsh-pi-ctl: fast startup unavailable (helper-import); continuing with full launch.\n')
+  expect(missingExport.stderr).toBe('dsh-pi-ctl: fast startup unavailable (helper-import:err_package_path_not_exported); continuing with full launch.\n')
   expect(missingExport.stderr).not.toContain('secret.yml')
   expect(missingExport.stderr).not.toContain(scene.root)
   expect(existsSync(cacheDirOf(scene.env))).toBe(false)
@@ -490,6 +489,19 @@ test('missing export and invalid helper exports emit one secret-free helper-impo
   const wrongExport = await prepare(scene)
   expect(wrongExport.result.kind).toBe('full')
   expect(wrongExport.stderr).toBe('dsh-pi-ctl: fast startup unavailable (helper-import); continuing with full launch.\n')
+  expect(existsSync(cacheDirOf(scene.env))).toBe(false)
+})
+
+test('helper import failures preserve sanitized module error codes without paths', async () => {
+  const helper = join(scene.sdkDir, 'supervisor-overlay.mjs')
+  writeFileSync(helper, "import './missing-helper-module.mjs'\nexport const SUPERVISOR_OVERLAY_SCHEMA_VERSION = 1\nexport function computeSupervisorOverlayProjection() { return { kind: 'eligible' } }\n")
+  const { result, stderr } = await prepare(scene, {
+    route: { prefix: [], entry: 'tui', args: ['--patch', 'secret-user.yml'], implicit: false },
+  })
+  expect(result.kind).toBe('full')
+  expect(stderr).toBe('dsh-pi-ctl: fast startup unavailable (helper-import:err_module_not_found); continuing with full launch.\n')
+  expect(stderr).not.toContain(scene.root)
+  expect(stderr).not.toContain('secret-user.yml')
   expect(existsSync(cacheDirOf(scene.env))).toBe(false)
 })
 
@@ -536,6 +548,37 @@ test('projection ineligible falls back silently; thrown errors and invalid shape
   expect(accepted.result.kind).toBe('fast')
   expect(accepted.stderr).toBe('')
   expect(readFileSync(accepted.result.overlayPath, 'utf8')).toBe(largeContent)
+})
+
+test('DSH_PI_CTL_DEBUG=1 prints sanitized skipped reasons while default stays silent', async () => {
+  const debugEnv = { ...scene.env, DSH_PI_CTL_DEBUG: '1' }
+  for (const [name, overrides, expected] of [
+    ['non-tty', { isTTY: false }, 'non-tty'],
+    ['platform', { platform: 'freebsd' }, 'platform'],
+    ['args', { route: { prefix: [], entry: 'tui', args: ['--patch', 'secret-user.yml', '--help'], implicit: false } }, 'args'],
+  ]) {
+    const { result, stderr } = await prepare(scene, { ...overrides, env: debugEnv })
+    expect(result.kind, name).toBe('full')
+    expect(stderr, name).toBe(`dsh-pi-ctl: fast startup skipped (${expected}); continuing with full launch.\n`)
+    expect(stderr, name).not.toContain(scene.root)
+    expect(stderr, name).not.toContain('secret-user')
+    expect(existsSync(cacheDirOf(scene.env)), name).toBe(false)
+  }
+  const silent = await prepare(scene, { isTTY: false })
+  expect(silent.stderr).toBe('')
+
+  writeFileSync(scene.modePath, JSON.stringify({ ineligible: true }))
+  const ineligible = await prepare(scene, { env: debugEnv })
+  expect(ineligible.result.kind).toBe('full')
+  expect(ineligible.stderr).toBe('dsh-pi-ctl: fast startup skipped (bundle-incompatible); continuing with full launch.\n')
+  expect(existsSync(cacheDirOf(scene.env))).toBe(false)
+
+  const pkg = JSON.parse(readFileSync(scene.sdkManifestPath, 'utf8'))
+  delete pkg.dshPiTuiInternalCapabilities.supervisorFastOverlay
+  writeFileSync(scene.sdkManifestPath, JSON.stringify(pkg))
+  const noCapability = await prepare(scene, { env: debugEnv })
+  expect(noCapability.result.kind).toBe('full')
+  expect(noCapability.stderr).toBe('dsh-pi-ctl: fast startup skipped (capability); continuing with full launch.\n')
 })
 
 test('fast startup stays silent with extra projected rows or explicit user --patch arguments', async () => {
@@ -644,7 +687,7 @@ process.stdout.write(JSON.stringify(result))
   expect(readFileSync(expected, 'utf8')).toBe(SAMPLE_CONTENT)
 })
 
-test.skipIf(process.platform === 'win32')('publisher fails closed on symlinked cache dirs and target files without clobbering', () => {
+test.skipIf(process.platform === 'win32')('publisher allows dotfiles/stow symlinked cache dirs and targets', () => {
   const env = { XDG_CONFIG_HOME: join(scene.root, 'link-xdg') }
   const ctlDir = join(env.XDG_CONFIG_HOME, 'dsh-pi-ctl')
   const overlays = join(ctlDir, 'startup-overlays')
@@ -654,10 +697,11 @@ test.skipIf(process.platform === 'win32')('publisher fails closed on symlinked c
   mkdirSync(outside, { mode: 0o700 })
   writeFileSync(join(outside, 'sentinel'), 'outside')
   symlinkSync(outside, overlays, 'dir')
-  expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)).toThrowError(FastLaunchCacheError)
-  expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)).toThrowError('managed overlay cache directory is not a regular directory')
-  expect(readdirSync(outside).sort()).toEqual(['sentinel'])
-  expect(lstatSync(overlays).isSymbolicLink()).toBe(true)
+  const linked = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
+  expect(linked.reused).toBe(false)
+  expect(linked.path).toBe(join(realpathSync(outside), 'v1', SAMPLE_FILENAME))
+  expect(readFileSync(linked.path, 'utf8')).toBe(SAMPLE_CONTENT)
+  expect(readFileSync(join(outside, 'sentinel'), 'utf8')).toBe('outside')
 
   const fileEnv = { XDG_CONFIG_HOME: join(scene.root, 'file-xdg') }
   const fileDir = cacheDirOf(fileEnv)
@@ -665,15 +709,22 @@ test.skipIf(process.platform === 'win32')('publisher fails closed on symlinked c
   for (const dir of [join(fileDir, '..', '..'), join(fileDir, '..'), fileDir]) chmodSync(dir, 0o700)
   const outsideFile = join(scene.root, 'outside-file.json')
   writeFileSync(outsideFile, SAMPLE_CONTENT, { mode: 0o600 })
-  const target = join(fileDir, SAMPLE_FILENAME)
+  chmodSync(outsideFile, 0o644)
+  const target = join(realpathSync(fileDir), SAMPLE_FILENAME)
   symlinkSync(outsideFile, target)
-  expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, fileEnv)).toThrowError('managed overlay cache conflict')
+  expect(publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, fileEnv)).toEqual({ path: target, reused: true })
   expect(lstatSync(target).isSymbolicLink()).toBe(true)
   expect(readFileSync(outsideFile, 'utf8')).toBe(SAMPLE_CONTENT)
+
+  writeFileSync(outsideFile, 'outside wrong', { mode: 0o644 })
+  expect(publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, fileEnv)).toEqual({ path: target, reused: false })
+  expect(lstatSync(target).isSymbolicLink()).toBe(false)
+  expect(readFileSync(target, 'utf8')).toBe(SAMPLE_CONTENT)
+  expect(readFileSync(outsideFile, 'utf8')).toBe('outside wrong')
   expect(readdirSync(fileDir)).toEqual([SAMPLE_FILENAME])
 })
 
-test.skipIf(process.platform === 'win32')('publisher allows 0755 ctlDir but rejects group/world-writable ctlDir and loose cache modes without clobbering', () => {
+test.skipIf(process.platform === 'win32')('publisher allows 0755 caches and 0644 files but rejects group/world-writable v1', () => {
   const allowedEnv = { XDG_CONFIG_HOME: join(scene.root, 'mode-allowed-xdg') }
   const allowedCtl = join(allowedEnv.XDG_CONFIG_HOME, 'dsh-pi-ctl')
   mkdirSync(allowedCtl, { recursive: true, mode: 0o755 })
@@ -684,50 +735,61 @@ test.skipIf(process.platform === 'win32')('publisher allows 0755 ctlDir but reje
   expect(statSync(published.path).mode & 0o777).toBe(0o600)
   expect(statSync(join(allowedCtl, 'startup-overlays')).mode & 0o777).toBe(0o700)
   expect(statSync(join(allowedCtl, 'startup-overlays', 'v1')).mode & 0o777).toBe(0o700)
+  chmodSync(published.path, 0o644)
+  expect(publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, allowedEnv)).toEqual({ path: published.path, reused: true })
+  expect(readFileSync(published.path, 'utf8')).toBe(SAMPLE_CONTENT)
+  const cacheDir = cacheDirOf(allowedEnv)
+  for (const dir of [join(cacheDir, '..', '..'), join(cacheDir, '..'), cacheDir]) chmodSync(dir, 0o755)
+  expect(publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, allowedEnv)).toEqual({ path: published.path, reused: true })
 
   for (const mode of [0o775, 0o777]) {
-    const unsafeDirEnv = { XDG_CONFIG_HOME: join(scene.root, `mode-${mode.toString(8)}-xdg`) }
-    const ctlDir = join(unsafeDirEnv.XDG_CONFIG_HOME, 'dsh-pi-ctl')
-    mkdirSync(ctlDir, { recursive: true, mode })
-    chmodSync(ctlDir, mode)
-    expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, unsafeDirEnv)).toThrowError('unsafe managed overlay cache permissions')
-    expect(existsSync(join(ctlDir, 'startup-overlays'))).toBe(false)
+    const unsafeEnv = { XDG_CONFIG_HOME: join(scene.root, `mode-${mode.toString(8)}-xdg`) }
+    const unsafeDir = cacheDirOf(unsafeEnv)
+    mkdirSync(unsafeDir, { recursive: true, mode })
+    chmodSync(unsafeDir, mode)
+    expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, unsafeEnv)).toThrowError(FastLaunchCacheError)
+    expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, unsafeEnv)).toThrowError('unsafe managed overlay cache permissions')
+    expect(readdirSync(unsafeDir)).toEqual([])
   }
-
-  for (const [name, looseDir] of [
-    ['overlays', 'startup-overlays'],
-    ['v1', join('startup-overlays', 'v1')],
-  ]) {
-    const looseEnv = { XDG_CONFIG_HOME: join(scene.root, `loose-${name}-xdg`) }
-    const ctlDir = join(looseEnv.XDG_CONFIG_HOME, 'dsh-pi-ctl')
-    const targetDir = join(ctlDir, looseDir)
-    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
-    for (const dir of [ctlDir, ...(name === 'v1' ? [join(ctlDir, 'startup-overlays')] : [])]) chmodSync(dir, 0o700)
-    chmodSync(targetDir, 0o755)
-    expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, looseEnv), name).toThrowError('unsafe managed overlay cache permissions')
-    expect(readdirSync(targetDir), name).toEqual([])
-  }
-
-  const fileEnv = { XDG_CONFIG_HOME: join(scene.root, 'mode-file-xdg') }
-  const fileDir = cacheDirOf(fileEnv)
-  mkdirSync(fileDir, { recursive: true, mode: 0o700 })
-  for (const dir of [join(fileDir, '..', '..'), join(fileDir, '..'), fileDir]) chmodSync(dir, 0o700)
-  const target = join(fileDir, SAMPLE_FILENAME)
-  writeFileSync(target, SAMPLE_CONTENT, { mode: 0o644 })
-  chmodSync(target, 0o644)
-  expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, fileEnv)).toThrowError('managed overlay cache conflict')
-  expect(readFileSync(target, 'utf8')).toBe(SAMPLE_CONTENT)
-  expect(readdirSync(fileDir)).toEqual([SAMPLE_FILENAME])
 })
 
-test('publisher rejects pre-existing mismatched bytes without overwriting', () => {
-  const env = { XDG_CONFIG_HOME: join(scene.root, 'conflict-xdg') }
+test('publisher atomically overwrites mismatched or corrupted cache bytes to self-heal', () => {
+  const env = { XDG_CONFIG_HOME: join(scene.root, 'heal-xdg') }
   const first = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
-  const mutated = 'X' + SAMPLE_CONTENT.slice(1)
-  writeFileSync(first.path, mutated)
-  expect(() => publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)).toThrowError('managed overlay cache conflict')
-  expect(readFileSync(first.path, 'utf8')).toBe(mutated)
+  for (const corrupted of ['X' + SAMPLE_CONTENT.slice(1), 'corrupt']) {
+    writeFileSync(first.path, corrupted, { mode: 0o644 })
+    const healed = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
+    expect(healed).toEqual({ path: first.path, reused: false })
+    expect(readFileSync(first.path, 'utf8')).toBe(SAMPLE_CONTENT)
+    expect(readdirSync(dirname(first.path))).toEqual([SAMPLE_FILENAME])
+  }
+})
+
+test.skipIf(process.platform === 'win32' || typeof process.getuid !== 'function' || process.getuid() === 0)('publisher self-heals unreadable target cache files by atomic rename', () => {
+  const env = { XDG_CONFIG_HOME: join(scene.root, 'unreadable-target-xdg') }
+  const first = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
+  chmodSync(first.path, 0o000)
+  const healed = publishManagedOverlay(SAMPLE_FILENAME, SAMPLE_CONTENT, env)
+  expect(healed).toEqual({ path: first.path, reused: false })
+  expect(readFileSync(first.path, 'utf8')).toBe(SAMPLE_CONTENT)
+  expect(statSync(first.path).mode & 0o777).toBe(0o600)
   expect(readdirSync(dirname(first.path))).toEqual([SAMPLE_FILENAME])
+})
+
+test.skipIf(process.platform === 'win32' || typeof process.getuid !== 'function' || process.getuid() === 0)('cache failures preserve sanitized errno diagnostics without paths or args', async () => {
+  const cacheDir = cacheDirOf(scene.env)
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
+  chmodSync(cacheDir, 0o500)
+  try {
+    const { result, stderr } = await prepare(scene, {
+      route: { prefix: [], entry: 'tui', args: ['--patch', 'secret-user.yml', '--session', 'secret-session'], implicit: false },
+    })
+    expect(result.kind).toBe('full')
+    expect(stderr).toBe('dsh-pi-ctl: fast startup unavailable (cache:eacces); continuing with full launch.\n')
+    expect(stderr).not.toMatch(/secret|\.ctl-test|chosen/)
+  } finally {
+    chmodSync(cacheDir, 0o700)
+  }
 })
 
 const ptyOsEligible = process.platform === 'darwin' || process.platform === 'linux'
@@ -817,24 +879,20 @@ test.runIf(ptyOsEligible)('real CLI keeps non-fast TUI args on the full launch p
 test.runIf(ptyOsEligible)('real CLI PTY cache failure prints one secret-free diagnostic and falls through once', { timeout: 60_000 }, () => {
   scene.close()
   scene = fastScene()
-  const ctlDir = join(scene.env.XDG_CONFIG_HOME, 'dsh-pi-ctl')
-  const outside = join(scene.root, 'outside-cache')
-  mkdirSync(ctlDir, { recursive: true, mode: 0o700 })
-  chmodSync(ctlDir, 0o700)
-  mkdirSync(outside, { mode: 0o700 })
-  writeFileSync(join(outside, 'sentinel'), 'outside')
-  symlinkSync(outside, join(ctlDir, 'startup-overlays'), 'dir')
+  const v1 = cacheDirOf(scene.env)
+  mkdirSync(dirname(v1), { recursive: true, mode: 0o700 })
+  writeFileSync(v1, 'not a directory')
   const result = runCliPty(scene, ['--config', scene.config, 'tui', '--patch', 'private-user.yml', '--session', 'secret-session'])
   expect(result.timedOut, result.stderr).toBe(false)
   expect(result.status, result.stderr + result.stdout).toBe(7)
-  expect(result.stderr).toBe('dsh-pi-ctl: fast startup unavailable (cache); continuing with full launch.\n')
+  expect(result.stderr).toBe('dsh-pi-ctl: fast startup unavailable (cache:eexist); continuing with full launch.\n')
   expect(result.stderr).not.toMatch(/private-user|secret-session|\.ctl-test|chosen/)
   expect(JSON.parse(result.stdout.trim()).argv).toEqual([
     '--profile', scene.profile, '--patch', 'private-user.yml', '--session', 'secret-session',
   ])
   expect(launchesOf(scene)).toHaveLength(1)
   expect(traceOf(scene)).toHaveLength(1)
-  expect(readdirSync(outside).sort()).toEqual(['sentinel'])
+  expect(readFileSync(v1, 'utf8')).toBe('not a directory')
 })
 
 test('real CLI outside a TTY stays full with zero overlay on every platform', () => {

@@ -30,7 +30,8 @@ export async function profileInventory(config: Config) {
       dir = runtime.resolveProfileDir(validProfile(name), runtime.dshHome)
       profile = runtime.readProfileManifest('dsh-pi-ctl', dir)
     } catch (error) {
-      items.push({ name, selectable: false, reason: messageOf(error) })
+      const code = codeOf(error)
+      items.push({ name, selectable: false, reason: code === undefined ? messageOf(error) : `${code}: ${messageOf(error)}` })
       continue
     }
     const declared = Object.hasOwn(profile.dependencies ?? {}, SDK)
@@ -41,10 +42,17 @@ export async function profileInventory(config: Config) {
       if (!declared || !enabled) throw new Error('PiTUI must be declared and enabled')
       const installed = installedPiTui(dir)
       let nativeExport = false
-      try { installed.profileRequire.resolve(SDK + '/native-client'); nativeExport = true } catch { /* optional export */ }
+      try {
+        installed.profileRequire.resolve(SDK + '/native-client')
+        nativeExport = true
+      } catch (error) {
+        const code = codeOf(error)
+        if (code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED' && code !== 'MODULE_NOT_FOUND') throw error
+      }
       items.push({ name, version: installed.sdkVersion, selectable: true, nativeExport })
     } catch (error) {
-      items.push({ name, selectable: false, reason: messageOf(error) })
+      const code = codeOf(error)
+      items.push({ name, selectable: false, reason: code === undefined ? messageOf(error) : `${code}: ${messageOf(error)}` })
     }
   }
   return { dshHome: runtime.dshHome, items }

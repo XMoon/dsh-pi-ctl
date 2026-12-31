@@ -133,6 +133,8 @@ then delegates to official DSH launch without Native SDK attach or changes to
 the user Profile, Home or patches. Other unsupported platforms, non-TTY
 runs, missing capabilities, ineligible projections, and arguments outside the
 safely recognized local interactive form fall back silently to full launch.
+Set `DSH_PI_CTL_DEBUG=1` to print a sanitized skipped reason to stderr on
+those silent fallbacks; the default stays silent.
 Global `--no-fast` must precede the route and forces full startup; there is no
 `--fast` flag or TOML configuration key.
 
@@ -150,13 +152,20 @@ needs those rows. Successful fast startup prints no extra stderr notice.
 
 The managed cache is durable at `$XDG_CONFIG_HOME/dsh-pi-ctl/startup-overlays/v1/`
 (or `~/.config/dsh-pi-ctl/startup-overlays/v1/` when XDG is unset) and is
-independent of `--config`; files are content-addressed, immutable and
-owner-only, reusable across launches, and inspected/reused by OSC 7577 Program
-Resume. Do not manually remove it while any Program Resume may depend on it;
-delete the cache directory yourself only after confirming no such dependency,
-since CTL never cleans it automatically. Preflight cache/helper failures print
-one short secret-free diagnostic (no paths, keys, full argv or Profile names)
-and fall through once to full launch. Windows supports fast startup but does not use OSC 7577.
+independent of `--config`; files are content-addressed, reusable across launches,
+and inspected/reused by OSC 7577 Program Resume. New directories are created
+with `0700` and same-directory temporary files with `0600`, then published by
+atomic `rename`; mismatched or corrupted existing cache content is atomically
+overwritten to self-heal. As a private user cache it tolerates dotfiles/stow
+symlinks and existing `0755` directories or `0644` files; POSIX rejects only
+group/world-writable cache directories (and non-directories). Do not manually
+remove it while any Program Resume may depend on it; delete the cache directory
+yourself only after confirming no such dependency, since CTL never cleans it
+automatically. Preflight cache/helper failures print one short secret-free
+diagnostic (no paths, keys, full argv or Profile names) preserving a sanitized
+error code (such as `cache:eacces`, `cache:unsafe-permissions` or
+`helper-import:err_module_not_found`), and fall through once to full launch.
+Windows supports fast startup but does not use OSC 7577.
 
 `daemon`, `web`, `acp` and `plugin` also delegate to the official CLI. Put CTL
 global options first; the remaining arguments and exit status belong to DSH.
@@ -174,6 +183,8 @@ or preconfigured Profile. The default configuration is
 `$XDG_CONFIG_HOME/dsh-pi-ctl/config.toml`, or
 `~/.config/dsh-pi-ctl/config.toml` when XDG is unset. No project-local
 configuration search occurs.
+Configuration syntax errors report the line, column and a sanitized reason
+without echoing TOML contents or credentials.
 
 ```toml
 profile = "pi-tui-dev"
@@ -776,7 +787,8 @@ dsh-pi-ctl skills show --files
 
 `skills show --files` lists `SKILL.md` and `references/*.md`; `skills show <relative-file>`
 reads any listed relative file (defaulting to `SKILL.md`) as UTF-8 text; explicit `--json`
-returns `{ path, encoding: 'utf8', data }`. Install and update manage this multi-file skill
+returns `{ path, encoding: 'utf8', data }`. `show`/`--files` read only the requested file or
+directory listing on demand without hashing the whole bundle, and tolerate packaged symlinks. Install and update manage this multi-file skill
 directory and its `files` installation marker from the current CLI package, migrate existing
 single-file installations smoothly via `skills update`, offline and without DSH. They do not
 promise live reload by a running agent.
