@@ -35,7 +35,7 @@ never restarts the Host; non-interactive untested in-window DSH `install`/`upgra
 `DSH_PI_CTL_COMPAT_MATRIX_ROOT`; CLI wins) only for user-authorized HTTP(S) sources, never
 credentials or an untrusted mirror. Full rules: [references/management.md](references/management.md).
 Local interactive TUI launch on macOS, Linux and Windows defaults to fast startup when the
-selected Profile's installed PiTUI exposes the required internal capabilities and its live read-only
+selected Profile's installed PiTUI exposes the required internal capability (`supervisorFastOverlay === 1`, PiTUI 0.8.1+) and its live read-only
 projection succeeds (including `link:`/`file:` local installs, without exact version pins);
 global `--no-fast` before the route forces full startup. Details: [references/management.md](references/management.md).
 

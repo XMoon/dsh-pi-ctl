@@ -21,7 +21,7 @@ Host startup, or private Session storage access.
   decides DSH runtime and Host wire compatibility; failures retain their actual
   error and nonzero exit. Official launch, management and installation checks
   remain available for older versions independently of Native admission.
-  The 0.2.0 `session fork`, `file list`, `interaction`, Schedule/MCP capabilities
+  The 0.2.1 `session fork`, `file list`, `interaction`, Schedule/MCP capabilities
   and long-wait behavior require PiTUI 0.7.1; an old SDK missing a method returns
   `CTL_SDK_CAPABILITY` (exit 4). API-2-only capabilities and parameters
   (`queue resume`, `workspace env update` / `workspace env check`,
@@ -35,7 +35,7 @@ Host startup, or private Session storage access.
   API 1 Profiles retain their Local Native capabilities; a missing Remote
   export returns `CTL_SDK_CAPABILITY` (exit 4) and never falls back to Local.
 
-Recommended pairing for 0.2.0: PiTUI 0.8.0 + DSH `0.4.0-rc.1` on Native API 2;
+Recommended pairing for 0.2.1: PiTUI 0.8.1 + DSH `0.4.0-rc.2` on Native API 2;
 API 1 Profiles on PiTUI 0.6.0–0.7.x remain supported, including PiTUI 0.7.1 +
 DSH `0.3.0-rc.5`.
 
@@ -124,7 +124,7 @@ Use `tui --help` for upstream help. CTL `--json` is not for delegated commands.
 
 In an interactive terminal on macOS, Linux or Windows, local TUI launches default to
 managed fast startup whenever the selected Profile has PiTUI installed and
-enabled, it exposes the required internal capability (`supervisorFastOverlay === 1`),
+enabled, it exposes the required internal capability (`supervisorFastOverlay === 1`, available from PiTUI 0.8.1),
 and its live read-only projection succeeds. Local development and local package
 installs via `link:`, `file:` and `workspace:` are supported, with no exact DSH,
 PiTUI or Node version restriction. Fast startup computes and publishes an
@@ -156,7 +156,7 @@ Resume. Do not manually remove it while any Program Resume may depend on it;
 delete the cache directory yourself only after confirming no such dependency,
 since CTL never cleans it automatically. Preflight cache/helper failures print
 one short secret-free diagnostic (no paths, keys, full argv or Profile names)
-and fall through once to full launch.
+and fall through once to full launch. Windows supports fast startup but does not use OSC 7577.
 
 `daemon`, `web`, `acp` and `plugin` also delegate to the official CLI. Put CTL
 global options first; the remaining arguments and exit status belong to DSH.
@@ -595,7 +595,7 @@ archive set before opening, refuses archived Sessions (`CTL_SESSION_ARCHIVED`, e
 `unknown` (exit 3). It adds no `--parent` option.
 
 `job list ID` obtains one official whole-set roster of Session-owned and
-unowned Jobs. Under DSH `0.4.0-rc.1` (Native API 2), `observeJobs` lists only
+unowned Jobs. Under DSH `0.4.0-rc.2` (Native API 2), `observeJobs` lists only
 non-attached (detached) Session-owned and unowned jobs; attached foreground
 jobs are omitted until detach. `job follow ID JOB [--from BYTE]` emits opened/output/status
 NDJSON. `job logs ID JOB [--from BYTE]` releases observation once it reaches
